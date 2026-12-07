@@ -40,6 +40,7 @@
   .row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
   .ctl{display:flex;flex-direction:column;gap:2px;min-width:120px}
   .master-fx{margin-top:12px}
+  .presets{margin-top:12px;gap:8px}
   .ctl output{color:var(--text);font-weight:bold}
   /* ステップ表示 */
   .steps{display:flex;gap:4px;margin-top:10px}
@@ -108,6 +109,9 @@
           <option value="32">32ステップ</option>
         </select>
       </div>
+    </div>
+    <div class="row presets" id="presetLibrary" role="group" aria-labelledby="presetLabel">
+      <label id="presetLabel">プリセットライブラリ</label>
     </div>
     <div class="steps" id="stepDots" aria-label="ステップ表示"></div>
     <div class="status" id="status"></div>
@@ -667,7 +671,71 @@ function buildPianoRoll(id, rollId, lowestMidi){
   }
 }
 
-/* ---------- デモパターン ---------- */
+/* ---------- デモパターンとプリセット ---------- */
+// 1小節分の0始まりのステップ。音程の組は [ステップ, MIDIノート番号]。
+var PRESETS = [
+  {
+    name: 'ハウス', bpm: 124,
+    drums: { kick: [0, 4, 8, 12], clap: [4, 12], hihat: [2, 6, 10, 14] },
+    synth: [[2, 60], [2, 64], [2, 67], [7, 64], [10, 62], [10, 65], [10, 69], [14, 67]],
+    bass: [[0, 45], [3, 45], [6, 48], [8, 43], [11, 43], [14, 40]],
+  },
+  {
+    name: 'テクノ', bpm: 138,
+    drums: { kick: [0, 4, 8, 12], snare: [4, 12], hihat: [2, 5, 6, 9, 10, 13, 14, 15], tom: [11, 15] },
+    synth: [[0, 66], [3, 66], [6, 69], [7, 66], [10, 73], [13, 69], [15, 64]],
+    bass: [[2, 42], [5, 42], [6, 42], [10, 42], [13, 40], [14, 42]],
+  },
+  {
+    name: 'ヒップホップ', bpm: 90,
+    drums: { kick: [0, 3, 7, 10], snare: [4, 12], hihat: [0, 2, 6, 8, 10, 14, 15] },
+    synth: [[0, 63], [0, 67], [0, 70], [6, 67], [8, 61], [8, 65], [8, 68], [13, 70]],
+    bass: [[0, 48], [3, 48], [7, 43], [8, 49], [11, 44], [15, 46]],
+  },
+  {
+    name: 'チル', bpm: 76,
+    drums: { kick: [0, 9], clap: [4, 12], hihat: [2, 7, 10, 15] },
+    synth: [[0, 64], [2, 67], [4, 71], [6, 74], [8, 65], [10, 69], [12, 72], [14, 76]],
+    bass: [[0, 48], [6, 43], [8, 41], [14, 48]],
+  },
+];
+
+function loadPreset(preset){
+  if (!confirm('「' + preset.name + '」を読み込むと、現在のパターンは上書きされます。続けますか？')) return;
+
+  state.bpm = preset.bpm;
+  $('bpm').value = state.bpm;
+  $('bpmVal').textContent = state.bpm;
+  state.drums.forEach(function(drum){
+    var hits = preset.drums[drum.id] || [];
+    drum.steps = drum.steps.map(function(_, step){ return hits.includes(step % DEFAULT_STEPS); });
+  });
+  var synthOffset = baseMidi() - BASE_MIDI;
+  state.synth.notes = {};
+  state.bass.notes = {};
+  for (var offset = 0; offset < MAX_STEPS; offset += DEFAULT_STEPS){
+    preset.synth.forEach(function(note){
+      state.synth.notes[(note[1] + synthOffset) + ':' + (note[0] + offset)] = true;
+    });
+    preset.bass.forEach(function(note){
+      state.bass.notes[note[1] + ':' + (note[0] + offset)] = true;
+    });
+  }
+  refreshSequence();
+  setStatus('「' + preset.name + '」を読み込みました。');
+}
+
+function bindPresetLibrary(){
+  var library = $('presetLibrary');
+  PRESETS.forEach(function(preset){
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = preset.name + ' (' + preset.bpm + ' BPM)';
+    button.onclick = function(){ loadPreset(preset); };
+    library.appendChild(button);
+  });
+}
+
 function loadDemo(){
   state.drums.forEach(function(d){ d.steps.fill(false); });
   state.synth.notes = {};
@@ -1077,6 +1145,7 @@ function bind(){
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
   $('btnStop').onclick = stopPlay;
   $('btnDemo').onclick = loadDemo;
+  bindPresetLibrary();
   $('btnClear').onclick = function(){ if (confirm('現在のパターンをすべて消しますか？')) clearPattern(); };
   $('btnExport').onclick = exportWav;
   $('btnExportMidi').onclick = exportMidi;
@@ -1159,7 +1228,7 @@ function bind(){
   document.addEventListener('keydown', function(e){
     var active = document.activeElement;
     if (e.code === 'Space' && !/INPUT|SELECT|TEXTAREA/.test(active.tagName) &&
-        !active.matches('#btnProjectExport, #btnProjectImport')){
+        !active.matches('#btnProjectExport, #btnProjectImport, #presetLibrary button')){
       e.preventDefault();
       playing ? stopPlay() : startPlay();
     }
