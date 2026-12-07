@@ -39,6 +39,7 @@
     border-radius:6px;padding:5px 6px;font-size:13px}
   .row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
   .ctl{display:flex;flex-direction:column;gap:2px;min-width:120px}
+  .master-fx{margin-top:12px}
   .ctl output{color:var(--text);font-weight:bold}
   /* ステップ表示 */
   .steps{display:flex;gap:4px;margin-top:10px}
@@ -172,6 +173,18 @@
       <div class="ctl"><label>リバーブ量 <output id="reverbVal">25%</output></label>
         <input type="range" id="reverbMix" min="0" max="100" value="25"></div>
     </div>
+    <div class="row master-fx" role="group" aria-label="コンプレッサー">
+      <label><input type="checkbox" id="compressorEnabled"> コンプレッサー</label>
+      <div class="ctl"><label for="compressorStrength">強さ <output id="compressorStrengthVal">50%</output></label>
+        <input type="range" id="compressorStrength" min="0" max="100" value="50"></div>
+    </div>
+    <div class="row master-fx" role="group" aria-label="コーラス">
+      <label><input type="checkbox" id="chorusEnabled"> コーラス</label>
+      <div class="ctl"><label for="chorusDepth">深さ <output id="chorusDepthVal">3.0 ms</output></label>
+        <input type="range" id="chorusDepth" min="0" max="8" step="0.1" value="3"></div>
+      <div class="ctl"><label for="chorusRate">速さ <output id="chorusRateVal">0.8 Hz</output></label>
+        <input type="range" id="chorusRate" min="0.1" max="5" step="0.1" value="0.8"></div>
+    </div>
   </section>
 
   <!-- プロジェクト -->
@@ -231,10 +244,15 @@ function emptyBass(){
   return { notes: {}, vol: 0.6, pan: 0, mute: false, solo: false };
 }
 
+var DEFAULT_COMPRESSOR = { enabled: false, strength: 50 };
+var DEFAULT_CHORUS = { enabled: false, depth: 3, rate: 0.8 };
+
 var state = {
   stepCount: DEFAULT_STEPS,
   bpm: 120, swing: 0.15, master: 0.8,
   delayMix: 0.2, delayTime: 0.28, delayFeedback: 0.35, reverbMix: 0.25,
+  compressor: Object.assign({}, DEFAULT_COMPRESSOR),
+  chorus: Object.assign({}, DEFAULT_CHORUS),
   drums: emptyDrums(),
   synth: { notes: {}, waveform: 'sawtooth', octave: 0,
            vol: 0.7, pan: 0, mute: false, solo: false },
@@ -383,7 +401,25 @@ function playPitchedNote(c, g, id, midi, time, duration){
              delayNode, delayFb, applyFx } */
 function buildGraph(c){
   var master = c.createGain();
+  var compressor = c.createDynamicsCompressor();
+  var compressorEnabled = false;
   master.connect(c.destination);
+  compressor.connect(c.destination);
+
+  var chorusDelay = c.createDelay(0.05);
+  chorusDelay.delayTime.value = 0.02;
+  var chorusLfo = c.createOscillator();
+  var chorusDepth = c.createGain();
+  var chorusWet = c.createGain();
+  chorusLfo.connect(chorusDepth);
+  chorusDepth.connect(chorusDelay.delayTime);
+  chorusLfo.start();
+
+  var mix = c.createGain();
+  mix.connect(master);
+  mix.connect(chorusDelay);
+  chorusDelay.connect(chorusWet);
+  chorusWet.connect(master);
 
   var delaySend = c.createGain();
   var delay = c.createDelay(1.5);
@@ -393,19 +429,19 @@ function buildGraph(c){
   var delayWet = c.createGain(); delayWet.gain.value = 0.9;
   delaySend.connect(delay);
   delay.connect(damp); damp.connect(fb); fb.connect(delay);
-  delay.connect(delayWet); delayWet.connect(master);
+  delay.connect(delayWet); delayWet.connect(mix);
 
   var reverbSend = c.createGain();
   var verb = c.createConvolver();
   verb.buffer = impulseResponse(c);
   var verbWet = c.createGain(); verbWet.gain.value = 1;
-  reverbSend.connect(verb); verb.connect(verbWet); verbWet.connect(master);
+  reverbSend.connect(verb); verb.connect(verbWet); verbWet.connect(mix);
 
   function trackInput(vol, pan){
     var g = c.createGain(); g.gain.value = vol;
     var p = c.createStereoPanner ? c.createStereoPanner() : null;
-    if (p){ p.pan.value = pan; g.connect(p); p.connect(master); p.connect(delaySend); p.connect(reverbSend); }
-    else { g.connect(master); g.connect(delaySend); g.connect(reverbSend); }
+    if (p){ p.pan.value = pan; g.connect(p); p.connect(mix); p.connect(delaySend); p.connect(reverbSend); }
+    else { g.connect(mix); g.connect(delaySend); g.connect(reverbSend); }
     return { gain: g, pan: p };
   }
 
@@ -422,6 +458,19 @@ function buildGraph(c){
     reverbSend.gain.value = state.reverbMix * 0.9;
     delay.delayTime.value = state.delayTime;
     fb.gain.value = state.delayFeedback;
+
+    var strength = state.compressor.strength / 100;
+    compressor.threshold.value = -40 * strength;
+    compressor.ratio.value = 1 + 11 * strength;
+    if (compressorEnabled !== state.compressor.enabled){
+      master.disconnect();
+      compressorEnabled = state.compressor.enabled;
+      master.connect(compressorEnabled ? compressor : c.destination);
+    }
+
+    chorusDepth.gain.value = state.chorus.depth / 1000;
+    chorusLfo.frequency.value = state.chorus.rate;
+    chorusWet.gain.value = state.chorus.enabled ? 0.35 : 0;
   }
   applyFx();
   return { master: master, drumIn: drumIn, pitchedIn: pitchedIn,
@@ -675,6 +724,8 @@ function serializeProject(){
     bpm: state.bpm, swing: state.swing, master: state.master,
     delayMix: state.delayMix, delayTime: state.delayTime,
     delayFeedback: state.delayFeedback, reverbMix: state.reverbMix,
+    compressor: Object.assign({}, state.compressor),
+    chorus: Object.assign({}, state.chorus),
     drums: state.drums.map(function(d){
       return { id: d.id, steps: d.steps.slice(), mute: d.mute, solo: d.solo, vol: d.vol, pan: d.pan };
     }),
@@ -691,6 +742,8 @@ function applyProject(p){
   state.bpm = p.bpm; state.swing = p.swing; state.master = p.master;
   state.delayMix = p.delayMix; state.delayTime = p.delayTime;
   state.delayFeedback = p.delayFeedback; state.reverbMix = p.reverbMix;
+  state.compressor = Object.assign({}, DEFAULT_COMPRESSOR, p.compressor);
+  state.chorus = Object.assign({}, DEFAULT_CHORUS, p.chorus);
   p.drums.forEach(function(pd, i){
     var d = state.drums[i];
     if (!d || d.id !== pd.id) return;
@@ -782,6 +835,15 @@ function parseProject(json){
     throw new Error('ステップ数は16または32にしてください。');
   }
   var storedSteps = legacy ? DEFAULT_STEPS : MAX_STEPS;
+  var compressor = project.compressor;
+  var chorus = project.chorus;
+  if ((compressor !== undefined &&
+       (!compressor || typeof compressor.enabled !== 'boolean' || !inRange(compressor.strength, 0, 100))) ||
+      (chorus !== undefined &&
+       (!chorus || typeof chorus.enabled !== 'boolean' ||
+        !inRange(chorus.depth, 0, 8) || !inRange(chorus.rate, 0.1, 5)))){
+    throw new Error('コンプレッサーまたはコーラスの設定が不正です。');
+  }
   if (!Array.isArray(project.drums) || project.drums.length !== DRUMS.length){
     throw new Error('ドラムトラックの形式が不正です。');
   }
@@ -884,6 +946,20 @@ function exportWav(){
 
 /* ---------- コントロール同期 ---------- */
 function panLabel(v){ return v === 0 ? '中央' : (v < 0 ? '左' + (-v) : '右' + v); }
+var masterFxSliders = [
+  { effect: 'compressor', key: 'strength', id: 'compressorStrength', decimals: 0, unit: '%' },
+  { effect: 'chorus', key: 'depth', id: 'chorusDepth', decimals: 1, unit: ' ms' },
+  { effect: 'chorus', key: 'rate', id: 'chorusRate', decimals: 1, unit: ' Hz' },
+];
+function syncMasterFxControls(){
+  $('compressorEnabled').checked = state.compressor.enabled;
+  $('chorusEnabled').checked = state.chorus.enabled;
+  masterFxSliders.forEach(function(slider){
+    var value = state[slider.effect][slider.key];
+    $(slider.id).value = value;
+    $(slider.id + 'Val').textContent = value.toFixed(slider.decimals) + slider.unit;
+  });
+}
 function syncControls(){
   $('bpm').value = state.bpm; $('bpmVal').textContent = state.bpm;
   $('swing').value = Math.round(state.swing * 100);
@@ -898,6 +974,7 @@ function syncControls(){
   $('delayFbVal').textContent = Math.round(state.delayFeedback * 100) + '%';
   $('reverbMix').value = Math.round(state.reverbMix * 100);
   $('reverbVal').textContent = Math.round(state.reverbMix * 100) + '%';
+  syncMasterFxControls();
   $('waveform').value = state.synth.waveform;
   $('octave').value = String(state.synth.octave);
   ['synth', 'bass'].forEach(syncPitchedMixer);
@@ -947,6 +1024,20 @@ function bind(){
   $('delayTime').oninput = function(){ state.delayTime = +$('delayTime').value / 100; $('delayTimeVal').textContent = state.delayTime.toFixed(2) + '秒'; if (graph) graph.applyFx(); };
   $('delayFb').oninput = function(){ state.delayFeedback = +$('delayFb').value / 100; $('delayFbVal').textContent = $('delayFb').value + '%'; if (graph) graph.applyFx(); };
   $('reverbMix').oninput = function(){ state.reverbMix = +$('reverbMix').value / 100; $('reverbVal').textContent = $('reverbMix').value + '%'; if (graph) graph.applyFx(); };
+
+  ['compressor', 'chorus'].forEach(function(effect){
+    $(effect + 'Enabled').onchange = function(){
+      state[effect].enabled = this.checked;
+      if (graph) graph.applyFx();
+    };
+  });
+  masterFxSliders.forEach(function(slider){
+    $(slider.id).oninput = function(){
+      state[slider.effect][slider.key] = +this.value;
+      syncMasterFxControls();
+      if (graph) graph.applyFx();
+    };
+  });
 
   $('waveform').onchange = function(){ state.synth.waveform = $('waveform').value; };
   $('octave').onchange = function(){
