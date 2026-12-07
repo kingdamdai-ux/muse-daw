@@ -94,6 +94,8 @@
     <div class="row">
       <button id="btnPlay" class="primary">▶ 再生</button>
       <button id="btnStop">■ 停止</button>
+      <button id="btnUndo" disabled>元に戻す</button>
+      <button id="btnRedo" disabled>やり直す</button>
       <div class="ctl"><label>BPM <output id="bpmVal">120</output></label>
         <input type="range" id="bpm" min="60" max="180" step="1" value="120"></div>
       <div class="ctl"><label>スウィング <output id="swingVal">15%</output></label>
@@ -593,20 +595,20 @@ function buildDrumGrid(){
     muteBtn.className = 'ms small'; muteBtn.textContent = 'M';
     muteBtn.title = 'ミュート';
     muteBtn.classList.toggle('on-m', d.mute);
-    muteBtn.onclick = function(){ d.mute = !d.mute; muteBtn.classList.toggle('on-m', d.mute); };
+    muteBtn.onclick = trackEdit(function(){ d.mute = !d.mute; muteBtn.classList.toggle('on-m', d.mute); });
     var soloBtn = document.createElement('button');
     soloBtn.className = 'ms small'; soloBtn.textContent = 'S';
     soloBtn.title = 'ソロ';
     soloBtn.classList.toggle('on-s', d.solo);
-    soloBtn.onclick = function(){ d.solo = !d.solo; soloBtn.classList.toggle('on-s', d.solo); };
+    soloBtn.onclick = trackEdit(function(){ d.solo = !d.solo; soloBtn.classList.toggle('on-s', d.solo); });
     var vol = document.createElement('input');
     vol.type = 'range'; vol.min = 0; vol.max = 100; vol.value = Math.round(d.vol * 100);
     vol.className = 'mini'; vol.title = '音量';
-    vol.oninput = function(){ d.vol = vol.value / 100; if (graph) graph.drumIn[d.id].gain.gain.value = d.vol; };
+    bindRange(vol, function(){ d.vol = vol.value / 100; if (graph) graph.drumIn[d.id].gain.gain.value = d.vol; });
     var pan = document.createElement('input');
     pan.type = 'range'; pan.min = -100; pan.max = 100; pan.value = Math.round(d.pan * 100);
     pan.className = 'mini'; pan.title = 'パン（左←→右）';
-    pan.oninput = function(){ d.pan = pan.value / 100; if (graph && graph.drumIn[d.id].pan) graph.drumIn[d.id].pan.pan.value = d.pan; };
+    bindRange(pan, function(){ d.pan = pan.value / 100; if (graph && graph.drumIn[d.id].pan) graph.drumIn[d.id].pan.pan.value = d.pan; });
     rh.appendChild(nameBtn); rh.appendChild(muteBtn); rh.appendChild(soloBtn);
     rh.appendChild(vol); rh.appendChild(pan);
     grid.appendChild(rh);
@@ -617,11 +619,11 @@ function buildDrumGrid(){
         c.dataset.step = step;
         c.setAttribute('aria-label', label + ' ステップ' + (step + 1));
         if (d.steps[step]) c.classList.add('on');
-        c.onclick = function(){
+        c.onclick = trackEdit(function(){
           d.steps[step] = !d.steps[step];
           c.classList.toggle('on', d.steps[step]);
           if (d.steps[step]){ ensureCtx(); playDrum(ctx, graph.drumIn[d.id].gain, d.id, ctx.currentTime + 0.02); }
-        };
+        });
         grid.appendChild(c);
       })(st);
     }
@@ -655,14 +657,14 @@ function buildPianoRoll(id, rollId, lowestMidi){
           c.setAttribute('aria-label', midiName(midi) + ' ステップ' + (step + 1));
           var k = midi + ':' + step;
           if (track.notes[k]) c.classList.add('synth-on');
-          c.onclick = function(){
+          c.onclick = trackEdit(function(){
             if (track.notes[k]){ delete track.notes[k]; c.classList.remove('synth-on'); }
             else {
               track.notes[k] = true; c.classList.add('synth-on');
               ensureCtx();
               playPitchedNote(ctx, graph, id, midi, ctx.currentTime + 0.02, 0.3);
             }
-          };
+          });
           row.appendChild(c);
         })(st);
       }
@@ -731,7 +733,7 @@ function bindPresetLibrary(){
     var button = document.createElement('button');
     button.type = 'button';
     button.textContent = preset.name + ' (' + preset.bpm + ' BPM)';
-    button.onclick = function(){ loadPreset(preset); };
+    button.onclick = trackEdit(function(){ loadPreset(preset); });
     library.appendChild(button);
   });
 }
@@ -787,7 +789,7 @@ function loadProjects(){
   catch (e){ return {}; }
 }
 function saveProjects(obj){ localStorage.setItem(LS_KEY, JSON.stringify(obj)); }
-function serializeProject(){
+function projectSnapshot(){
   return {
     stepCount: state.stepCount,
     bpm: state.bpm, swing: state.swing, master: state.master,
@@ -803,8 +805,10 @@ function serializeProject(){
              mute: state.synth.mute, solo: state.synth.solo },
     bass: { notes: Object.keys(state.bass.notes), vol: state.bass.vol, pan: state.bass.pan,
             mute: state.bass.mute, solo: state.bass.solo },
-    savedAt: new Date().toISOString(),
   };
+}
+function serializeProject(){
+  return Object.assign(projectSnapshot(), { savedAt: new Date().toISOString() });
 }
 function applyProject(p){
   state.stepCount = p.stepCount === MAX_STEPS ? MAX_STEPS : DEFAULT_STEPS;
@@ -844,6 +848,72 @@ function applyProject(p){
   syncControls();
   refreshSequence();
 }
+/* ---------- 編集履歴 ---------- */
+var HISTORY_LIMIT = 50;
+var undoStack = [], redoStack = [];
+var pendingRange = null;
+
+function snapshotJson(){
+  return JSON.stringify(projectSnapshot());
+}
+
+function syncHistoryControls(){
+  $('btnUndo').disabled = !undoStack.length && !pendingRange;
+  $('btnRedo').disabled = !redoStack.length || !!pendingRange;
+}
+
+function recordEdit(before){
+  if (before === snapshotJson()) return;
+  undoStack.push(before);
+  if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
+  redoStack.length = 0;
+}
+
+function finishRangeEdit(){
+  if (!pendingRange) return;
+  var before = pendingRange.before;
+  pendingRange = null;
+  recordEdit(before);
+  syncHistoryControls();
+}
+
+function editProject(edit){
+  finishRangeEdit();
+  var before = snapshotJson();
+  try { edit(); }
+  finally {
+    recordEdit(before);
+    syncHistoryControls();
+  }
+}
+
+function trackEdit(edit){
+  return function(){
+    editProject(edit.bind(this));
+  };
+}
+
+function bindRange(input, update){
+  input.oninput = function(){
+    if (!pendingRange || pendingRange.input !== input){
+      finishRangeEdit();
+      pendingRange = { input: input, before: snapshotJson() };
+      syncHistoryControls();
+    }
+    update.call(input);
+  };
+  input.onchange = input.onblur = finishRangeEdit;
+}
+
+function restoreHistory(from, to, message){
+  finishRangeEdit();
+  if (!from.length) return;
+  to.push(snapshotJson());
+  applyProject(JSON.parse(from.pop()));
+  syncHistoryControls();
+  setStatus(message);
+}
+
 function renderProjectList(){
   var all = loadProjects();
   var ul = $('projectList');
@@ -862,7 +932,7 @@ function renderProjectList(){
     dt.textContent = all[name].savedAt ? new Date(all[name].savedAt).toLocaleString('ja-JP') : '';
     var loadBtn = document.createElement('button');
     loadBtn.className = 'small'; loadBtn.textContent = '読み込む';
-    loadBtn.onclick = function(){ applyProject(all[name]); setStatus('「' + name + '」を読み込みました。'); };
+    loadBtn.onclick = trackEdit(function(){ applyProject(all[name]); setStatus('「' + name + '」を読み込みました。'); });
     var delBtn = document.createElement('button');
     delBtn.className = 'small danger'; delBtn.textContent = '削除';
     delBtn.onclick = function(){
@@ -963,7 +1033,7 @@ async function importProject(file){
   } finally {
     button.disabled = false;
   }
-  applyProject(project);
+  editProject(function(){ applyProject(project); });
   status.textContent = 'JSONをインポートしました。';
 }
 
@@ -1144,15 +1214,17 @@ function syncPitchedMixer(id){
 function bind(){
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
   $('btnStop').onclick = stopPlay;
-  $('btnDemo').onclick = loadDemo;
+  $('btnUndo').onclick = function(){ restoreHistory(undoStack, redoStack, '元に戻しました。'); };
+  $('btnRedo').onclick = function(){ restoreHistory(redoStack, undoStack, 'やり直しました。'); };
+  $('btnDemo').onclick = trackEdit(loadDemo);
   bindPresetLibrary();
-  $('btnClear').onclick = function(){ if (confirm('現在のパターンをすべて消しますか？')) clearPattern(); };
+  $('btnClear').onclick = function(){ if (confirm('現在のパターンをすべて消しますか？')) editProject(clearPattern); };
   $('btnExport').onclick = exportWav;
   $('btnExportMidi').onclick = exportMidi;
-  $('stepCount').onchange = function(){
+  $('stepCount').onchange = trackEdit(function(){
     state.stepCount = +this.value;
     refreshSequence();
-  };
+  });
   $('btnProjectExport').onclick = exportProject;
   $('btnProjectImport').onclick = function(){ $('projectFile').click(); };
   $('projectFile').onchange = function(){
@@ -1161,30 +1233,30 @@ function bind(){
     if (file) importProject(file);
   };
 
-  $('bpm').oninput = function(){ state.bpm = +$('bpm').value; $('bpmVal').textContent = state.bpm; };
-  $('swing').oninput = function(){ state.swing = +$('swing').value / 100; $('swingVal').textContent = $('swing').value + '%'; };
-  $('master').oninput = function(){ state.master = +$('master').value / 100; $('masterVal').textContent = $('master').value + '%'; if (graph) graph.applyFx(); };
-  $('delayMix').oninput = function(){ state.delayMix = +$('delayMix').value / 100; $('delayMixVal').textContent = $('delayMix').value + '%'; if (graph) graph.applyFx(); };
-  $('delayTime').oninput = function(){ state.delayTime = +$('delayTime').value / 100; $('delayTimeVal').textContent = state.delayTime.toFixed(2) + '秒'; if (graph) graph.applyFx(); };
-  $('delayFb').oninput = function(){ state.delayFeedback = +$('delayFb').value / 100; $('delayFbVal').textContent = $('delayFb').value + '%'; if (graph) graph.applyFx(); };
-  $('reverbMix').oninput = function(){ state.reverbMix = +$('reverbMix').value / 100; $('reverbVal').textContent = $('reverbMix').value + '%'; if (graph) graph.applyFx(); };
+  bindRange($('bpm'), function(){ state.bpm = +$('bpm').value; $('bpmVal').textContent = state.bpm; });
+  bindRange($('swing'), function(){ state.swing = +$('swing').value / 100; $('swingVal').textContent = $('swing').value + '%'; });
+  bindRange($('master'), function(){ state.master = +$('master').value / 100; $('masterVal').textContent = $('master').value + '%'; if (graph) graph.applyFx(); });
+  bindRange($('delayMix'), function(){ state.delayMix = +$('delayMix').value / 100; $('delayMixVal').textContent = $('delayMix').value + '%'; if (graph) graph.applyFx(); });
+  bindRange($('delayTime'), function(){ state.delayTime = +$('delayTime').value / 100; $('delayTimeVal').textContent = state.delayTime.toFixed(2) + '秒'; if (graph) graph.applyFx(); });
+  bindRange($('delayFb'), function(){ state.delayFeedback = +$('delayFb').value / 100; $('delayFbVal').textContent = $('delayFb').value + '%'; if (graph) graph.applyFx(); });
+  bindRange($('reverbMix'), function(){ state.reverbMix = +$('reverbMix').value / 100; $('reverbVal').textContent = $('reverbMix').value + '%'; if (graph) graph.applyFx(); });
 
   ['compressor', 'chorus'].forEach(function(effect){
-    $(effect + 'Enabled').onchange = function(){
+    $(effect + 'Enabled').onchange = trackEdit(function(){
       state[effect].enabled = this.checked;
       if (graph) graph.applyFx();
-    };
+    });
   });
   masterFxSliders.forEach(function(slider){
-    $(slider.id).oninput = function(){
+    bindRange($(slider.id), function(){
       state[slider.effect][slider.key] = +this.value;
       syncMasterFxControls();
       if (graph) graph.applyFx();
-    };
+    });
   });
 
-  $('waveform').onchange = function(){ state.synth.waveform = $('waveform').value; };
-  $('octave').onchange = function(){
+  $('waveform').onchange = trackEdit(function(){ state.synth.waveform = this.value; });
+  $('octave').onchange = trackEdit(function(){
     var next = +$('octave').value, delta = next - state.synth.octave;
     state.synth.octave = next;
     var moved = {};
@@ -1195,24 +1267,24 @@ function bind(){
     }
     state.synth.notes = moved;
     buildPianoRoll('synth', 'pianoRoll', baseMidi());
-  };
+  });
   ['synth', 'bass'].forEach(function(id){
-    $(id + 'Vol').oninput = function(){
+    bindRange($(id + 'Vol'), function(){
       state[id].vol = +this.value / 100;
       syncPitchedMixer(id);
-    };
-    $(id + 'Pan').oninput = function(){
+    });
+    bindRange($(id + 'Pan'), function(){
       state[id].pan = +this.value / 100;
       syncPitchedMixer(id);
-    };
-    $(id + 'Mute').onclick = function(){
+    });
+    $(id + 'Mute').onclick = trackEdit(function(){
       state[id].mute = !state[id].mute;
       syncPitchedMixer(id);
-    };
-    $(id + 'Solo').onclick = function(){
+    });
+    $(id + 'Solo').onclick = trackEdit(function(){
       state[id].solo = !state[id].solo;
       syncPitchedMixer(id);
-    };
+    });
   });
 
   $('btnSave').onclick = function(){
@@ -1227,10 +1299,22 @@ function bind(){
 
   document.addEventListener('keydown', function(e){
     var active = document.activeElement;
-    if (e.code === 'Space' && !/INPUT|SELECT|TEXTAREA/.test(active.tagName) &&
-        !active.matches('#btnProjectExport, #btnProjectImport, #presetLibrary button')){
+    if (e.defaultPrevented || e.isComposing || active.isContentEditable ||
+        active.matches('textarea, input:not([type=range]):not([type=checkbox]):not([type=file])')) return;
+
+    if (!e.altKey && e.ctrlKey !== e.metaKey && e.key.toLowerCase() === 'z'){
       e.preventDefault();
-      playing ? stopPlay() : startPlay();
+      if (!e.repeat){
+        if (e.shiftKey) restoreHistory(redoStack, undoStack, 'やり直しました。');
+        else restoreHistory(undoStack, redoStack, '元に戻しました。');
+      }
+      return;
+    }
+
+    if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #presetLibrary button')){
+      e.preventDefault();
+      if (!e.repeat) $('btnPlay').click();
     }
   });
 }
