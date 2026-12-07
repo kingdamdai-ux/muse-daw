@@ -52,7 +52,9 @@
   /* グリッド共通 */
   .grid{display:grid;gap:3px;align-items:center}
   .cell{width:100%;aspect-ratio:1/1;min-width:22px;border:1px solid var(--line);
-    background:var(--cell);border-radius:4px;padding:0;cursor:pointer}
+    background:var(--cell);border-radius:4px;padding:0;cursor:pointer;position:relative}
+  .off-grid-hit{position:absolute;top:20%;bottom:20%;width:3px;border-radius:2px;
+    background:#fff;transform:translateX(-50%);pointer-events:none}
   .cell:hover{border-color:var(--muted)}
   .cell.on{background:var(--cell-on);border-color:var(--cell-on)}
   .cell.now{outline:2px solid #fff;outline-offset:-2px}
@@ -121,6 +123,12 @@
         <option value="6">1/8</option>
         <option value="4">1/8 3連符</option>
       </select>
+      <label for="quantizeStrength">クオンタイズの強さ</label>
+      <select id="quantizeStrength">
+        <option value="1">100%</option>
+        <option value="0.5">50%</option>
+      </select>
+      <button id="btnQuantize">クオンタイズ</button>
       <label for="loopStart">ループ開始 A</label>
       <select id="loopStart"></select>
       <label for="loopEnd">ループ終了 B（含む）</label>
@@ -264,7 +272,7 @@ function stepDur(){ return 60 / state.bpm / 4; } // 16分音符1つ分(秒)
 
 function emptyDrums(){
   return DRUMS.map(function(d){
-    return { id: d.id, steps: new Array(MAX_TICKS).fill(false),
+    return { id: d.id, steps: new Array(MAX_TICKS).fill(false), fractionalHits: [],
              mute: false, solo: false, vol: 0.9, pan: 0 };
   });
 }
@@ -292,13 +300,16 @@ var state = {
 // ピアノロールの notes は { "midi:tick": true } の集合
 
 function baseMidi(){ return BASE_MIDI + state.synth.octave * 12; }
-function notesAt(track, tick){
-  var out = [];
-  for (var k in track.notes){
-    var parts = k.split(':');
-    if (+parts[1] === tick) out.push(+parts[0]);
-  }
-  return out;
+function forEachNote(track, visit){
+  Object.keys(track.notes).forEach(function(key){
+    var parts = key.split(':');
+    visit(+parts[0], +parts[1]);
+  });
+}
+function drumHitPositions(drum){
+  var hits = drum.fractionalHits.slice();
+  drum.steps.forEach(function(on, tick){ if (on) hits.push(tick); });
+  return hits;
 }
 function anySolo(){
   return state.synth.solo || state.bass.solo ||
@@ -523,16 +534,24 @@ function ensureCtx(){
 function scheduleTick(c, g, tick, time){
   var duration = stepDur();
   var tt = time + (tick % (2 * TICKS_PER_STEP) === TICKS_PER_STEP ? state.swing * duration : 0);
+  var tickDuration = duration / TICKS_PER_STEP;
   var soloActive = anySolo();
   state.drums.forEach(function(d){
-    if (d.steps[tick] && trackAudible(d, soloActive))
-      playDrum(c, g.drumIn[d.id].gain, d.id, tt);
+    if (!trackAudible(d, soloActive)) return;
+    if (d.steps[tick]) playDrum(c, g.drumIn[d.id].gain, d.id, tt);
+    d.fractionalHits.forEach(function(position){
+      if (position >= tick && position < tick + 1){
+        playDrum(c, g.drumIn[d.id].gain, d.id, time + (position - tick) * tickDuration);
+      }
+    });
   });
   ['synth', 'bass'].forEach(function(id){
     var track = state[id];
     if (!trackAudible(track, soloActive)) return;
-    notesAt(track, tick).forEach(function(m){
-      playPitchedNote(c, g, id, m, tt, duration * 0.95);
+    forEachNote(track, function(midi, position){
+      if (position < tick || position >= tick + 1) return;
+      var start = position === tick ? tt : time + (position - tick) * tickDuration;
+      playPitchedNote(c, g, id, midi, start, duration * 0.95);
     });
   });
 }
@@ -634,6 +653,21 @@ function gridColumnCount(){
   return state.stepCount * TICKS_PER_STEP / state.gridSnap;
 }
 
+function markOffGridHits(cell, hits, tick){
+  var end = tick + state.gridSnap;
+  var offsets = hits.filter(function(position){ return position > tick && position < end; });
+  offsets.forEach(function(position){
+    var marker = document.createElement('span');
+    marker.className = 'off-grid-hit';
+    marker.style.left = (position - tick) / state.gridSnap * 100 + '%';
+    marker.setAttribute('aria-hidden', 'true');
+    cell.appendChild(marker);
+  });
+  if (offsets.length){
+    cell.setAttribute('aria-label', cell.getAttribute('aria-label') + '、グリッド外 ' + offsets.length + '件');
+  }
+}
+
 function buildDrumGrid(){
   var grid = $('drumGrid');
   grid.innerHTML = '';
@@ -651,6 +685,7 @@ function buildDrumGrid(){
   }
   state.drums.forEach(function(d, di){
     var label = DRUMS[di].label;
+    var hits = drumHitPositions(d);
     var rh = document.createElement('div');
     rh.className = 'rowhead';
     var nameBtn = document.createElement('button');
@@ -684,6 +719,7 @@ function buildDrumGrid(){
         c.dataset.tick = tick;
         c.setAttribute('aria-label', label + ' グリッド位置 ' + (tick / state.gridSnap + 1));
         if (d.steps[tick]) c.classList.add('on');
+        markOffGridHits(c, hits, tick);
         c.onclick = trackEdit(function(){
           d.steps[tick] = !d.steps[tick];
           c.classList.toggle('on', d.steps[tick]);
@@ -699,9 +735,15 @@ function buildPianoRoll(id, rollId, lowestMidi){
   var track = state[id];
   var roll = $(rollId);
   roll.innerHTML = '';
+  var positionsByMidi = new Map();
+  forEachNote(track, function(midi, tick){
+    if (!positionsByMidi.has(midi)) positionsByMidi.set(midi, []);
+    positionsByMidi.get(midi).push(tick);
+  });
   var top = lowestMidi + ROWS - 1;
   for (var m = top; m >= lowestMidi; m--){
     (function(midi){
+      var hits = positionsByMidi.get(midi) || [];
       var row = document.createElement('div');
       row.className = 'pianorow';
       var key = document.createElement('button');
@@ -722,6 +764,7 @@ function buildPianoRoll(id, rollId, lowestMidi){
           c.setAttribute('aria-label', midiName(midi) + ' グリッド位置 ' + (tick / state.gridSnap + 1));
           var k = midi + ':' + tick;
           if (track.notes[k]) c.classList.add('synth-on');
+          markOffGridHits(c, hits, tick);
           c.onclick = trackEdit(function(){
             if (track.notes[k]){ delete track.notes[k]; c.classList.remove('synth-on'); }
             else {
@@ -775,6 +818,7 @@ function loadPreset(preset){
   $('bpmVal').textContent = state.bpm;
   state.drums.forEach(function(drum){
     var hits = preset.drums[drum.id] || [];
+    drum.fractionalHits = [];
     drum.steps = drum.steps.map(function(_, tick){
       return tick % TICKS_PER_STEP === 0 && hits.includes(tick / TICKS_PER_STEP % DEFAULT_STEPS);
     });
@@ -806,7 +850,10 @@ function bindPresetLibrary(){
 }
 
 function loadDemo(){
-  state.drums.forEach(function(d){ d.steps.fill(false); });
+  state.drums.forEach(function(d){
+    d.steps.fill(false);
+    d.fractionalHits = [];
+  });
   state.synth.notes = {};
   state.bass.notes = {};
   var on = function(id, steps){ var d = state.drums.find(function(x){ return x.id === id; }); steps.forEach(function(s){ d.steps[s * TICKS_PER_STEP] = true; }); };
@@ -827,12 +874,53 @@ function loadDemo(){
   setStatus('デモパターンを読み込みました。「▶ 再生」を押してください。');
 }
 function clearPattern(){
-  state.drums.forEach(function(d){ d.steps.fill(false); });
+  state.drums.forEach(function(d){
+    d.steps.fill(false);
+    d.fractionalHits = [];
+  });
   state.synth.notes = {};
   state.bass.notes = {};
   refreshGrids();
   setStatus('パターンをクリアしました。');
 }
+function quantizePattern(){
+  var strength = +$('quantizeStrength').value;
+  var snap = state.gridSnap;
+  var visibleEnd = state.stepCount * TICKS_PER_STEP;
+  var changed = false;
+
+  function quantizePosition(tick){
+    if (tick % snap === 0) return tick;
+    // 短いパターンで隠れている後半のノートも、その範囲内で補正する。
+    var end = tick < visibleEnd ? visibleEnd : MAX_TICKS;
+    var nearest = Math.min(Math.round(tick / snap) * snap, end - snap);
+    var position = strength === 1 ? nearest : (tick + nearest) / 2;
+    if (position !== tick) changed = true;
+    return position;
+  }
+
+  state.drums.forEach(function(drum){
+    var hits = new Set(drumHitPositions(drum).map(quantizePosition));
+    drum.steps.fill(false);
+    drum.fractionalHits = [];
+    hits.forEach(function(tick){
+      if (Number.isInteger(tick)) drum.steps[tick] = true;
+      else drum.fractionalHits.push(tick);
+    });
+    drum.fractionalHits.sort(function(a, b){ return a - b; });
+  });
+  ['synth', 'bass'].forEach(function(id){
+    var track = state[id];
+    var notes = {};
+    forEachNote(track, function(midi, tick){
+      notes[midi + ':' + quantizePosition(tick)] = true;
+    });
+    track.notes = notes;
+  });
+  if (changed) refreshGrids();
+  setStatus(changed ? 'クオンタイズしました。' : '補正するノートはありません。');
+}
+
 function refreshGrids(){
   markedColumn = -1;
   buildDrumGrid();
@@ -879,7 +967,9 @@ function projectSnapshot(){
     compressor: Object.assign({}, state.compressor),
     chorus: Object.assign({}, state.chorus),
     drums: state.drums.map(function(d){
-      return { id: d.id, steps: d.steps.slice(), mute: d.mute, solo: d.solo, vol: d.vol, pan: d.pan };
+      var track = { id: d.id, steps: d.steps.slice(), mute: d.mute, solo: d.solo, vol: d.vol, pan: d.pan };
+      if (d.fractionalHits.length) track.fractionalHits = d.fractionalHits.slice();
+      return track;
     }),
     synth: { notes: Object.keys(state.synth.notes), waveform: state.synth.waveform,
              octave: state.synth.octave, vol: state.synth.vol, pan: state.synth.pan,
@@ -914,6 +1004,7 @@ function applyProject(p){
     var d = state.drums[i];
     if (!d || d.id !== pd.id) return;
     d.steps.fill(false);
+    d.fractionalHits = (pd.fractionalHits || []).slice().sort(function(a, b){ return a - b; });
     pd.steps.slice(0, MAX_TICKS / tickScale).forEach(function(on, position){
       d.steps[position * tickScale] = on;
     });
@@ -1047,12 +1138,14 @@ function validMixer(track){
   return track && inRange(track.vol, 0, 1) && inRange(track.pan, -1, 1) &&
     typeof track.mute === 'boolean' && typeof track.solo === 'boolean';
 }
-function validNotes(notes, minMidi, maxMidi, storedPositions){
+function validNotes(notes, minMidi, maxMidi, storedPositions, allowFractional){
   return Array.isArray(notes) && notes.every(function(note){
-    if (typeof note !== 'string' || !/^(0|[1-9]\d*):(0|[1-9]\d*)$/.test(note)) return false;
+    if (typeof note !== 'string') return false;
     var parts = note.split(':').map(Number);
-    return note === parts.join(':') && inRange(parts[0], minMidi, maxMidi) &&
-      inRange(parts[1], 0, storedPositions - 1);
+    var midi = parts[0], position = parts[1];
+    return parts.length === 2 && note === parts.join(':') &&
+      Number.isInteger(midi) && inRange(midi, minMidi, maxMidi) &&
+      (allowFractional || Number.isInteger(position)) && position >= 0 && position < storedPositions;
   });
 }
 function validLoop(loop, steps){
@@ -1078,7 +1171,8 @@ function parseProject(json){
     throw new Error('グリッドまたはループ範囲の設定が不正です。');
   }
   var storedPositions = legacy ? DEFAULT_STEPS : MAX_STEPS;
-  if (project.ticksPerStep === TICKS_PER_STEP) storedPositions *= TICKS_PER_STEP;
+  var tickFormat = project.ticksPerStep === TICKS_PER_STEP;
+  if (tickFormat) storedPositions *= TICKS_PER_STEP;
   var compressor = project.compressor;
   var chorus = project.chorus;
   if ((compressor !== undefined &&
@@ -1094,20 +1188,24 @@ function parseProject(json){
   project.drums = DRUMS.map(function(drum){
     var track = project.drums.find(function(track){ return track && track.id === drum.id; });
     if (!validMixer(track) || !Array.isArray(track.steps) || track.steps.length !== storedPositions ||
-        !track.steps.every(function(step){ return typeof step === 'boolean'; })){
+        !track.steps.every(function(step){ return typeof step === 'boolean'; }) ||
+        (track.fractionalHits !== undefined && (!tickFormat || !Array.isArray(track.fractionalHits) ||
+          !track.fractionalHits.every(function(tick){
+            return typeof tick === 'number' && tick >= 0 && tick < storedPositions && !Number.isInteger(tick);
+          }) || new Set(track.fractionalHits).size !== track.fractionalHits.length))){
       throw new Error('ドラムトラックの形式が不正です。');
     }
     return track;
   });
   var synth = project.synth;
-  if (!validMixer(synth) || !validNotes(synth.notes, 24, 108, storedPositions) ||
+  if (!validMixer(synth) || !validNotes(synth.notes, 24, 108, storedPositions, tickFormat) ||
       !['sawtooth', 'square', 'triangle', 'sine'].includes(synth.waveform) ||
       ![-1, 0, 1].includes(synth.octave)){
     throw new Error('シンセトラックの形式が不正です。');
   }
   var bass = project.bass;
   if (bass !== undefined &&
-      (!validMixer(bass) || !validNotes(bass.notes, BASS_BASE_MIDI, BASS_BASE_MIDI + ROWS - 1, storedPositions))){
+      (!validMixer(bass) || !validNotes(bass.notes, BASS_BASE_MIDI, BASS_BASE_MIDI + ROWS - 1, storedPositions, tickFormat))){
     throw new Error('ベーストラックの形式が不正です。');
   }
   return project;
@@ -1213,23 +1311,25 @@ function encodeMidi(){
   var tempo = Math.round(60000000 / state.bpm);
   var gmDrums = { kick: 36, snare: 38, hihat: 42, clap: 39, tom: 45 };
 
-  function noteTrack(name, channel, getNotes){
+  function noteTrack(name, channel, positions){
     var bytes = [0, 0xff, 0x03, name.length];
     for (var i = 0; i < name.length; i++) bytes.push(name.charCodeAt(i));
     var lastTick = 0;
 
     var events = [];
     var nextNoteOn = new Map();
-    for (var position = positionCount - 1; position >= 0; position--){
-      var tick = position * ticksPerPosition;
-      getNotes(position).forEach(function(note){
-        // 同じピッチが重なる場合は、次の発音時に先にノートオフを送る。
-        var next = nextNoteOn.get(note) ?? endTick;
-        events.push({ tick: tick, status: 0x90, note: note, velocity: 100 });
-        events.push({ tick: Math.min(tick + ticksPerStep, next), status: 0x80, note: note, velocity: 0 });
-        nextNoteOn.set(note, tick);
-      });
-    }
+    positions.sort(function(a, b){ return b.position - a.position; });
+    positions.forEach(function(event){
+      if (event.position >= positionCount) return;
+      var tick = Math.min(Math.round(event.position * ticksPerPosition), endTick - 1);
+      var note = event.note;
+      // 同じピッチが重なる場合は、次の発音時に先にノートオフを送る。
+      var next = nextNoteOn.get(note) ?? endTick;
+      if (next === tick) return;
+      events.push({ tick: tick, status: 0x90, note: note, velocity: 100 });
+      events.push({ tick: Math.min(tick + ticksPerStep, next), status: 0x80, note: note, velocity: 0 });
+      nextNoteOn.set(note, tick);
+    });
     events.sort(function(a, b){ return a.tick - b.tick || a.status - b.status; });
     events.forEach(function(event){
       bytes.push(...midiDelta(event.tick - lastTick), event.status | channel, event.note, event.velocity);
@@ -1242,15 +1342,22 @@ function encodeMidi(){
 
   var tempoTrack = [0, 0xff, 0x51, 3, tempo >> 16, (tempo >> 8) & 0xff, tempo & 0xff];
   tempoTrack.push(...midiDelta(endTick), 0xff, 0x2f, 0);
+  var drumPositions = state.drums.flatMap(function(drum){
+    return drumHitPositions(drum).map(function(position){
+      return { note: gmDrums[drum.id], position: position };
+    });
+  });
+  function pitchedPositions(track){
+    var positions = [];
+    forEachNote(track, function(note, position){ positions.push({ note: note, position: position }); });
+    return positions;
+  }
   return new Blob([
     midiChunk('MThd', [0, 1, 0, 4, ticksPerQuarter >> 8, ticksPerQuarter & 0xff]),
     midiChunk('MTrk', tempoTrack),
-    noteTrack('Drums', 9, function(tick){
-      return state.drums.filter(function(d){ return d.steps[tick]; })
-                        .map(function(d){ return gmDrums[d.id]; });
-    }),
-    noteTrack('Synth', 0, function(tick){ return notesAt(state.synth, tick); }),
-    noteTrack('Bass', 1, function(tick){ return notesAt(state.bass, tick); }),
+    noteTrack('Drums', 9, drumPositions),
+    noteTrack('Synth', 0, pitchedPositions(state.synth)),
+    noteTrack('Bass', 1, pitchedPositions(state.bass)),
   ], { type: 'audio/midi' });
 }
 
@@ -1339,6 +1446,7 @@ function bind(){
     state.gridSnap = +this.value;
     refreshGridControls();
   });
+  $('btnQuantize').onclick = trackEdit(quantizePattern);
   $('btnSetLoop').onclick = trackEdit(function(){
     var range = { start: +$('loopStart').value, end: +$('loopEnd').value };
     if (!validLoop(range, state.stepCount)){
@@ -1442,7 +1550,7 @@ function bind(){
     }
 
     if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
-        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #btnSetLoop, #btnClearLoop, #presetLibrary button')){
+        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #btnQuantize, #btnSetLoop, #btnClearLoop, #presetLibrary button')){
       e.preventDefault();
       if (!e.repeat) $('btnPlay').click();
     }
