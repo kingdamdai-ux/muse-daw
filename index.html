@@ -173,7 +173,11 @@
     <div class="row">
       <input type="text" id="projectName" placeholder="プロジェクト名（例：デモ曲1）" size="28">
       <button id="btnSave" class="primary">保存する</button>
+      <button id="btnProjectExport">エクスポート</button>
+      <button id="btnProjectImport">インポート</button>
+      <input type="file" id="projectFile" accept=".json,application/json" hidden>
     </div>
+    <div class="status" id="projectFileStatus" role="status"></div>
     <ul id="projectList"></ul>
   </section>
 
@@ -670,6 +674,11 @@ function applyProject(p){
     d.steps = pd.steps.slice(0, STEPS);
     while (d.steps.length < STEPS) d.steps.push(false);
     d.mute = !!pd.mute; d.solo = !!pd.solo; d.vol = pd.vol; d.pan = pd.pan;
+    if (graph){
+      var input = graph.drumIn[d.id];
+      input.gain.gain.value = d.vol;
+      if (input.pan) input.pan.pan.value = d.pan;
+    }
   });
   var s = state.synth, ps = p.synth;
   s.notes = {};
@@ -719,6 +728,84 @@ function renderProjectList(){
     li.appendChild(nm); li.appendChild(dt); li.appendChild(loadBtn); li.appendChild(delBtn);
     ul.appendChild(li);
   });
+}
+
+/* ---------- プロジェクトのJSON入出力 ---------- */
+function inRange(value, min, max){
+  return Number.isFinite(value) && value >= min && value <= max;
+}
+function validMixer(track){
+  return track && inRange(track.vol, 0, 1) && inRange(track.pan, -1, 1) &&
+    typeof track.mute === 'boolean' && typeof track.solo === 'boolean';
+}
+function validNotes(notes, minMidi, maxMidi){
+  return Array.isArray(notes) && notes.every(function(note){
+    if (typeof note !== 'string' || !/^(0|[1-9]\d*):(0|[1-9]\d*)$/.test(note)) return false;
+    var parts = note.split(':').map(Number);
+    return note === parts.join(':') && inRange(parts[0], minMidi, maxMidi) &&
+      inRange(parts[1], 0, STEPS - 1);
+  });
+}
+function parseProject(json){
+  var project = JSON.parse(json);
+  if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 60, 180) ||
+      !inRange(project.swing, 0, 0.5) || !inRange(project.master, 0, 1) ||
+      !inRange(project.delayMix, 0, 1) || !inRange(project.delayTime, 0.05, 0.8) ||
+      !inRange(project.delayFeedback, 0, 0.85) || !inRange(project.reverbMix, 0, 1)){
+    throw new Error('テンポ、スウィング、またはエフェクト設定が不正です。');
+  }
+  if (!Array.isArray(project.drums) || project.drums.length !== DRUMS.length){
+    throw new Error('ドラムトラックの形式が不正です。');
+  }
+  project.drums = DRUMS.map(function(drum){
+    var track = project.drums.find(function(track){ return track && track.id === drum.id; });
+    if (!validMixer(track) || !Array.isArray(track.steps) || track.steps.length !== STEPS ||
+        !track.steps.every(function(step){ return typeof step === 'boolean'; })){
+      throw new Error('ドラムトラックの形式が不正です。');
+    }
+    return track;
+  });
+  var synth = project.synth;
+  if (!validMixer(synth) || !validNotes(synth.notes, 24, 108) ||
+      !['sawtooth', 'square', 'triangle', 'sine'].includes(synth.waveform) ||
+      ![-1, 0, 1].includes(synth.octave)){
+    throw new Error('シンセトラックの形式が不正です。');
+  }
+  var bass = project.bass;
+  if (bass !== undefined &&
+      (!validMixer(bass) || !validNotes(bass.notes, BASS_BASE_MIDI, BASS_BASE_MIDI + ROWS - 1))){
+    throw new Error('ベーストラックの形式が不正です。');
+  }
+  return project;
+}
+function exportProject(){
+  var json = JSON.stringify(serializeProject(), null, 2);
+  var url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  var link = document.createElement('a');
+  var name = ($('projectName').value.trim() || 'muse-daw-project').replace(/[\\/:*?"<>|]/g, '_');
+  link.href = url;
+  link.download = name + '.json';
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 5000);
+  $('projectFileStatus').textContent = 'JSONをエクスポートしました。';
+}
+async function importProject(file){
+  var status = $('projectFileStatus');
+  var button = $('btnProjectImport');
+  button.disabled = true;
+  status.textContent = 'JSONを読み込んでいます…';
+  try {
+    var json = await file.text();
+    var project = parseProject(json);
+  } catch (err){
+    var detail = err instanceof SyntaxError ? 'JSONの構文が不正です。' : err.message;
+    status.textContent = 'インポートに失敗しました。' + detail;
+    return;
+  } finally {
+    button.disabled = false;
+  }
+  applyProject(project);
+  status.textContent = 'JSONをインポートしました。';
 }
 
 /* ---------- WAV書き出し ---------- */
@@ -813,6 +900,13 @@ function bind(){
   $('btnDemo').onclick = loadDemo;
   $('btnClear').onclick = function(){ if (confirm('現在のパターンをすべて消しますか？')) clearPattern(); };
   $('btnExport').onclick = exportWav;
+  $('btnProjectExport').onclick = exportProject;
+  $('btnProjectImport').onclick = function(){ $('projectFile').click(); };
+  $('projectFile').onchange = function(){
+    var file = this.files[0];
+    this.value = '';
+    if (file) importProject(file);
+  };
 
   $('bpm').oninput = function(){ state.bpm = +$('bpm').value; $('bpmVal').textContent = state.bpm; };
   $('swing').oninput = function(){ state.swing = +$('swing').value / 100; $('swingVal').textContent = $('swing').value + '%'; };
@@ -865,7 +959,9 @@ function bind(){
   };
 
   document.addEventListener('keydown', function(e){
-    if (e.code === 'Space' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)){
+    var active = document.activeElement;
+    if (e.code === 'Space' && !/INPUT|SELECT|TEXTAREA/.test(active.tagName) &&
+        !active.matches('#btnProjectExport, #btnProjectImport')){
       e.preventDefault();
       playing ? stopPlay() : startPlay();
     }
