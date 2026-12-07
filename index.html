@@ -100,6 +100,7 @@
       <button id="btnDemo">デモパターンを読み込む</button>
       <button id="btnClear">パターンをクリア</button>
       <button id="btnExport">WAV書き出し</button>
+      <button id="btnExportMidi">MIDI書き出し</button>
       <div>
         <label for="stepCount">ステップ数</label>
         <select id="stepCount">
@@ -211,7 +212,7 @@
 /* ============================================================
    muse-daw — 単一ファイルのブラウザDAW
    構成: 状態(state) / 音声エンジン / UI構築 / スケジューラ /
-         WAV書き出し / プロジェクト保存
+         WAV・MIDI書き出し / プロジェクト保存
    ============================================================ */
 /* ---------- 定数・状態 ---------- */
 var DEFAULT_STEPS = 16;
@@ -944,6 +945,79 @@ function exportWav(){
   });
 }
 
+/* ---------- MIDI書き出し ---------- */
+function midiDelta(ticks){
+  var bytes = [ticks & 0x7f];
+  while ((ticks >>>= 7) > 0) bytes.unshift((ticks & 0x7f) | 0x80);
+  return bytes;
+}
+
+function midiChunk(type, data){
+  var chunk = new Uint8Array(8 + data.length);
+  for (var i = 0; i < 4; i++) chunk[i] = type.charCodeAt(i);
+  new DataView(chunk.buffer).setUint32(4, data.length);
+  chunk.set(data, 8);
+  return chunk;
+}
+
+function encodeMidi(){
+  var ticksPerQuarter = 480;
+  var ticksPerStep = ticksPerQuarter / 4;
+  var endTick = state.stepCount * ticksPerStep;
+  var tempo = Math.round(60000000 / state.bpm);
+  var gmDrums = { kick: 36, snare: 38, hihat: 42, clap: 39, tom: 45 };
+
+  function noteTrack(name, channel, getNotes){
+    var bytes = [0, 0xff, 0x03, name.length];
+    for (var i = 0; i < name.length; i++) bytes.push(name.charCodeAt(i));
+    var lastTick = 0;
+
+    function writeNotes(tick, status, notes, velocity){
+      notes.forEach(function(note){
+        bytes.push(...midiDelta(tick - lastTick), status | channel, note, velocity);
+        lastTick = tick;
+      });
+    }
+
+    var previous = [];
+    for (var step = 0; step < state.stepCount; step++){
+      var tick = step * ticksPerStep;
+      // 同じ音が連続するときも、前のノートを先に終了する。
+      writeNotes(tick, 0x80, previous, 0);
+      previous = getNotes(step);
+      writeNotes(tick, 0x90, previous, 100);
+    }
+    writeNotes(endTick, 0x80, previous, 0);
+    // 末尾が休符でも選択中のステップ数までトラックを保持する。
+    bytes.push(...midiDelta(endTick - lastTick), 0xff, 0x2f, 0);
+    return midiChunk('MTrk', bytes);
+  }
+
+  var tempoTrack = [0, 0xff, 0x51, 3, tempo >> 16, (tempo >> 8) & 0xff, tempo & 0xff];
+  tempoTrack.push(...midiDelta(endTick), 0xff, 0x2f, 0);
+  return new Blob([
+    midiChunk('MThd', [0, 1, 0, 4, ticksPerQuarter >> 8, ticksPerQuarter & 0xff]),
+    midiChunk('MTrk', tempoTrack),
+    noteTrack('Drums', 9, function(step){
+      return state.drums.filter(function(d){ return d.steps[step]; })
+                        .map(function(d){ return gmDrums[d.id]; });
+    }),
+    noteTrack('Synth', 0, function(step){ return notesAt(state.synth, step); }),
+    noteTrack('Bass', 1, function(step){ return notesAt(state.bass, step); }),
+  ], { type: 'audio/midi' });
+}
+
+function exportMidi(){
+  var name = ($('projectName').value.trim() || 'muse-daw-loop').replace(/[\\/:*?"<>|]/g, '_') + '.mid';
+  var url = URL.createObjectURL(encodeMidi());
+  var link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 5000);
+  setStatus('MIDIを書き出しました（' + name + '）。');
+}
+
 /* ---------- コントロール同期 ---------- */
 function panLabel(v){ return v === 0 ? '中央' : (v < 0 ? '左' + (-v) : '右' + v); }
 var masterFxSliders = [
@@ -1005,6 +1079,7 @@ function bind(){
   $('btnDemo').onclick = loadDemo;
   $('btnClear').onclick = function(){ if (confirm('現在のパターンをすべて消しますか？')) clearPattern(); };
   $('btnExport').onclick = exportWav;
+  $('btnExportMidi').onclick = exportMidi;
   $('stepCount').onchange = function(){
     state.stepCount = +this.value;
     refreshSequence();
