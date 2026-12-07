@@ -137,6 +137,19 @@
     <div class="scroll"><div id="pianoRoll"></div></div>
   </section>
 
+  <section aria-label="ベース">
+    <h2>ベース <small>— ピアノロール（C2〜B3 × 16ステップ）</small></h2>
+    <div class="row" style="margin-bottom:10px">
+      <div class="ctl"><label>音量 <output id="bassVolVal">60%</output></label>
+        <input type="range" id="bassVol" aria-label="ベース音量" min="0" max="100" value="60"></div>
+      <div class="ctl"><label>パン <output id="bassPanVal">中央</output></label>
+        <input type="range" id="bassPan" aria-label="ベースパン" min="-100" max="100" value="0"></div>
+      <button id="bassMute" class="ms">ミュート</button>
+      <button id="bassSolo" class="ms">ソロ</button>
+    </div>
+    <div class="scroll"><div id="bassRoll"></div></div>
+  </section>
+
   <!-- エフェクト -->
   <section aria-label="エフェクト">
     <h2>エフェクト / マスター</h2>
@@ -187,6 +200,7 @@ var DRUMS = [
 ];
 var NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 var BASE_MIDI = 60; // C4。オクターブ設定で ±12 ずつ移動
+var BASS_BASE_MIDI = 36; // C2
 var ROWS = 24;      // ピアノロールは2オクターブ
 
 function midiName(m){ return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1); }
@@ -201,37 +215,35 @@ function emptyDrums(){
   });
 }
 
+function emptyBass(){
+  return { notes: {}, vol: 0.6, pan: 0, mute: false, solo: false };
+}
+
 var state = {
   bpm: 120, swing: 0.15, master: 0.8,
   delayMix: 0.2, delayTime: 0.28, delayFeedback: 0.35, reverbMix: 0.25,
   drums: emptyDrums(),
   synth: { notes: {}, waveform: 'sawtooth', octave: 0,
            vol: 0.7, pan: 0, mute: false, solo: false },
+  bass: emptyBass(),
 };
-// synth.notes は { "midi:step": true } の集合
+// ピアノロールの notes は { "midi:step": true } の集合
 
 function baseMidi(){ return BASE_MIDI + state.synth.octave * 12; }
-function synthNotesAt(step){
+function notesAt(track, step){
   var out = [];
-  for (var k in state.synth.notes){
+  for (var k in track.notes){
     var parts = k.split(':');
     if (+parts[1] === step) out.push(+parts[0]);
   }
   return out;
 }
 function anySolo(){
-  if (state.synth.solo) return true;
-  return state.drums.some(function(d){ return d.solo; });
+  return state.synth.solo || state.bass.solo ||
+    state.drums.some(function(d){ return d.solo; });
 }
-function drumAudible(d){
-  if (d.mute) return false;
-  var s = anySolo();
-  return !s || d.solo;
-}
-function synthAudible(){
-  if (state.synth.mute) return false;
-  var s = anySolo();
-  return !s || state.synth.solo;
+function trackAudible(track, soloActive){
+  return !track.mute && (!soloActive || track.solo);
 }
 
 /* ---------- 音声エンジン ---------- */
@@ -330,11 +342,11 @@ function playDrum(c, dest, voice, t){
 }
 
 /* シンセ1音。オシレータ + ローパス + ADSR */
-function playSynth(c, dest, midi, t, dur, waveform){
+function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance){
   var o = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain();
   o.type = waveform;
   o.frequency.value = midiFreq(midi);
-  f.type = 'lowpass'; f.frequency.value = 3200; f.Q.value = 4;
+  f.type = 'lowpass'; f.frequency.value = cutoff; f.Q.value = resonance;
   var a = 0.008, d = Math.min(0.12, dur * 0.5), peak = 0.5;
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(peak, t + a);
@@ -345,8 +357,16 @@ function playSynth(c, dest, midi, t, dur, waveform){
   o.start(t); o.stop(t + dur + 0.08);
 }
 
+function playPitchedNote(c, g, id, midi, time, duration){
+  var dest = g.pitchedIn[id].gain;
+  if (id === 'bass')
+    playSynth(c, dest, midi, time, duration, 'triangle', 320, 0.7);
+  else
+    playSynth(c, dest, midi, time, duration, state.synth.waveform, 3200, 4);
+}
+
 /* グラフ構築。ライブ用・オフライン用で共通。
-   戻り値: { master, drumIn: {id: GainNode}, synthIn, delaySend, reverbSend,
+   戻り値: { master, drumIn: {id: GainNode}, pitchedIn, delaySend, reverbSend,
              delayNode, delayFb, applyFx } */
 function buildGraph(c){
   var master = c.createGain();
@@ -378,7 +398,10 @@ function buildGraph(c){
 
   var drumIn = {};
   state.drums.forEach(function(d){ drumIn[d.id] = trackInput(d.vol, d.pan); });
-  var synthIn = trackInput(state.synth.vol, state.synth.pan);
+  var pitchedIn = {
+    synth: trackInput(state.synth.vol, state.synth.pan),
+    bass: trackInput(state.bass.vol, state.bass.pan),
+  };
 
   function applyFx(){
     master.gain.value = state.master;
@@ -388,7 +411,7 @@ function buildGraph(c){
     fb.gain.value = state.delayFeedback;
   }
   applyFx();
-  return { master: master, drumIn: drumIn, synthIn: synthIn,
+  return { master: master, drumIn: drumIn, pitchedIn: pitchedIn,
            delaySend: delaySend, reverbSend: reverbSend,
            delayNode: delay, delayFb: fb, applyFx: applyFx };
 }
@@ -407,15 +430,18 @@ function ensureCtx(){
 function scheduleStep(c, g, step, t){
   var tt = t;
   if (step % 2 === 1) tt = t + state.swing * stepDur();
+  var soloActive = anySolo();
   state.drums.forEach(function(d){
-    if (d.steps[step] && drumAudible(d))
+    if (d.steps[step] && trackAudible(d, soloActive))
       playDrum(c, g.drumIn[d.id].gain, d.id, tt);
   });
-  if (synthAudible()){
-    synthNotesAt(step).forEach(function(m){
-      playSynth(c, g.synthIn.gain, m, tt, stepDur() * 0.95, state.synth.waveform);
+  ['synth', 'bass'].forEach(function(id){
+    var track = state[id];
+    if (!trackAudible(track, soloActive)) return;
+    notesAt(track, step).forEach(function(m){
+      playPitchedNote(c, g, id, m, tt, stepDur() * 0.95);
     });
-  }
+  });
 }
 
 /* ---------- スケジューラ ---------- */
@@ -533,11 +559,12 @@ function buildDrumGrid(){
   });
 }
 
-function buildPianoRoll(){
-  var roll = $('pianoRoll');
+function buildPianoRoll(id, rollId, lowestMidi){
+  var track = state[id];
+  var roll = $(rollId);
   roll.innerHTML = '';
-  var top = baseMidi() + ROWS - 1;
-  for (var m = top; m >= baseMidi(); m--){
+  var top = lowestMidi + ROWS - 1;
+  for (var m = top; m >= lowestMidi; m--){
     (function(midi){
       var row = document.createElement('div');
       row.className = 'pianorow';
@@ -547,7 +574,7 @@ function buildPianoRoll(){
       key.title = 'クリックで試聴';
       key.onclick = function(){
         ensureCtx();
-        playSynth(ctx, graph.synthIn.gain, midi, ctx.currentTime + 0.02, 0.3, state.synth.waveform);
+        playPitchedNote(ctx, graph, id, midi, ctx.currentTime + 0.02, 0.3);
       };
       row.appendChild(key);
       for (var st = 0; st < STEPS; st++){
@@ -558,13 +585,13 @@ function buildPianoRoll(){
           c.style.flex = '1';
           c.setAttribute('aria-label', midiName(midi) + ' ステップ' + (step + 1));
           var k = midi + ':' + step;
-          if (state.synth.notes[k]) c.classList.add('synth-on');
+          if (track.notes[k]) c.classList.add('synth-on');
           c.onclick = function(){
-            if (state.synth.notes[k]){ delete state.synth.notes[k]; c.classList.remove('synth-on'); }
+            if (track.notes[k]){ delete track.notes[k]; c.classList.remove('synth-on'); }
             else {
-              state.synth.notes[k] = true; c.classList.add('synth-on');
+              track.notes[k] = true; c.classList.add('synth-on');
               ensureCtx();
-              playSynth(ctx, graph.synthIn.gain, midi, ctx.currentTime + 0.02, 0.3, state.synth.waveform);
+              playPitchedNote(ctx, graph, id, midi, ctx.currentTime + 0.02, 0.3);
             }
           };
           row.appendChild(c);
@@ -579,6 +606,7 @@ function buildPianoRoll(){
 function loadDemo(){
   state.drums.forEach(function(d){ d.steps.fill(false); });
   state.synth.notes = {};
+  state.bass.notes = {};
   var on = function(id, steps){ var d = state.drums.find(function(x){ return x.id === id; }); steps.forEach(function(s){ d.steps[s] = true; }); };
   on('kick',  [0, 4, 8, 12]);
   on('snare', [4, 12]);
@@ -588,6 +616,9 @@ function loadDemo(){
   // シンセ: Am のリフ (C4=60基準)
   var riff = [[0,60],[2,64],[4,67],[6,69],[8,67],[10,64],[12,65],[14,62]];
   riff.forEach(function(n){ state.synth.notes[n[1] + ':' + n[0]] = true; });
+  // ベース: A2を軸に、E2とG2で変化をつける
+  var bassRiff = [[0,45],[3,45],[4,45],[7,40],[8,45],[11,45],[12,45],[14,43]];
+  bassRiff.forEach(function(n){ state.bass.notes[n[1] + ':' + n[0]] = true; });
   state.synth.waveform = 'sawtooth';
   $('waveform').value = 'sawtooth';
   refreshGrids();
@@ -596,10 +627,15 @@ function loadDemo(){
 function clearPattern(){
   state.drums.forEach(function(d){ d.steps.fill(false); });
   state.synth.notes = {};
+  state.bass.notes = {};
   refreshGrids();
   setStatus('パターンをクリアしました。');
 }
-function refreshGrids(){ buildDrumGrid(); buildPianoRoll(); }
+function refreshGrids(){
+  buildDrumGrid();
+  buildPianoRoll('synth', 'pianoRoll', baseMidi());
+  buildPianoRoll('bass', 'bassRoll', BASS_BASE_MIDI);
+}
 
 /* ---------- プロジェクト保存 (localStorage) ---------- */
 var LS_KEY = 'muse-daw-projects-v1';
@@ -619,6 +655,8 @@ function serializeProject(){
     synth: { notes: Object.keys(state.synth.notes), waveform: state.synth.waveform,
              octave: state.synth.octave, vol: state.synth.vol, pan: state.synth.pan,
              mute: state.synth.mute, solo: state.synth.solo },
+    bass: { notes: Object.keys(state.bass.notes), vol: state.bass.vol, pan: state.bass.pan,
+            mute: state.bass.mute, solo: state.bass.solo },
     savedAt: new Date().toISOString(),
   };
 }
@@ -640,6 +678,15 @@ function applyProject(p){
   s.octave = ps.octave || 0;
   s.vol = ps.vol != null ? ps.vol : 0.7;
   s.pan = ps.pan || 0; s.mute = !!ps.mute; s.solo = !!ps.solo;
+  state.bass = emptyBass();
+  var bass = p.bass;
+  if (bass){
+    (bass.notes || []).forEach(function(k){ state.bass.notes[k] = true; });
+    if (bass.vol != null) state.bass.vol = bass.vol;
+    state.bass.pan = bass.pan || 0;
+    state.bass.mute = !!bass.mute;
+    state.bass.solo = !!bass.solo;
+  }
   syncControls();
   refreshGrids();
 }
@@ -738,13 +785,25 @@ function syncControls(){
   $('reverbVal').textContent = Math.round(state.reverbMix * 100) + '%';
   $('waveform').value = state.synth.waveform;
   $('octave').value = String(state.synth.octave);
-  $('synthVol').value = Math.round(state.synth.vol * 100);
-  $('synthVolVal').textContent = Math.round(state.synth.vol * 100) + '%';
-  $('synthPan').value = Math.round(state.synth.pan * 100);
-  $('synthPanVal').textContent = panLabel(Math.round(state.synth.pan * 100));
-  $('synthMute').classList.toggle('on-m', state.synth.mute);
-  $('synthSolo').classList.toggle('on-s', state.synth.solo);
+  ['synth', 'bass'].forEach(syncPitchedMixer);
   if (graph) graph.applyFx();
+}
+
+function syncPitchedMixer(id){
+  var track = state[id];
+  var vol = Math.round(track.vol * 100);
+  var pan = Math.round(track.pan * 100);
+  $(id + 'Vol').value = vol;
+  $(id + 'VolVal').textContent = vol + '%';
+  $(id + 'Pan').value = pan;
+  $(id + 'PanVal').textContent = panLabel(pan);
+  $(id + 'Mute').classList.toggle('on-m', track.mute);
+  $(id + 'Solo').classList.toggle('on-s', track.solo);
+  if (graph){
+    var input = graph.pitchedIn[id];
+    input.gain.gain.value = track.vol;
+    if (input.pan) input.pan.pan.value = track.pan;
+  }
 }
 
 /* ---------- イベント結線・初期化 ---------- */
@@ -774,20 +833,26 @@ function bind(){
       moved[m + ':' + p[1]] = true;
     }
     state.synth.notes = moved;
-    buildPianoRoll();
+    buildPianoRoll('synth', 'pianoRoll', baseMidi());
   };
-  $('synthVol').oninput = function(){
-    state.synth.vol = +$('synthVol').value / 100;
-    $('synthVolVal').textContent = $('synthVol').value + '%';
-    if (graph) graph.synthIn.gain.gain.value = state.synth.vol;
-  };
-  $('synthPan').oninput = function(){
-    state.synth.pan = +$('synthPan').value / 100;
-    $('synthPanVal').textContent = panLabel(+$('synthPan').value);
-    if (graph && graph.synthIn.pan) graph.synthIn.pan.pan.value = state.synth.pan;
-  };
-  $('synthMute').onclick = function(){ state.synth.mute = !state.synth.mute; $('synthMute').classList.toggle('on-m', state.synth.mute); };
-  $('synthSolo').onclick = function(){ state.synth.solo = !state.synth.solo; $('synthSolo').classList.toggle('on-s', state.synth.solo); };
+  ['synth', 'bass'].forEach(function(id){
+    $(id + 'Vol').oninput = function(){
+      state[id].vol = +this.value / 100;
+      syncPitchedMixer(id);
+    };
+    $(id + 'Pan').oninput = function(){
+      state[id].pan = +this.value / 100;
+      syncPitchedMixer(id);
+    };
+    $(id + 'Mute').onclick = function(){
+      state[id].mute = !state[id].mute;
+      syncPitchedMixer(id);
+    };
+    $(id + 'Solo').onclick = function(){
+      state[id].solo = !state[id].solo;
+      syncPitchedMixer(id);
+    };
+  });
 
   $('btnSave').onclick = function(){
     var name = $('projectName').value.trim();
