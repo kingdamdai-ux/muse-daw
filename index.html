@@ -154,8 +154,19 @@
       <button id="btnShortcutHelp" aria-haspopup="dialog" aria-keyshortcuts="?">ショートカット</button>
       <div class="ctl"><label>BPM <output id="bpmVal">120</output></label>
         <input type="range" id="bpm" min="60" max="180" step="1" value="120"></div>
-      <div class="ctl"><label>スウィング <output id="swingVal">15%</output></label>
-        <input type="range" id="swing" min="0" max="50" step="1" value="15"></div>
+      <label for="grooveTrack">適用対象</label>
+      <select id="grooveTrack"></select>
+      <div class="ctl"><label for="swing">スウィング <output id="swingVal">57.5%</output></label>
+        <input type="range" id="swing" min="50" max="75" step="0.5" value="57.5"></div>
+      <label for="humanizePreset">ヒューマナイズ</label>
+      <select id="humanizePreset">
+        <option value="lofi">ローファイ</option>
+        <option value="pop">ポップス</option>
+        <option value="rock">ロック</option>
+      </select>
+      <div class="ctl"><label for="humanizeAmount">適用量 <output id="humanizeAmountVal">100%</output></label>
+        <input type="range" id="humanizeAmount" min="0" max="100" step="1" value="100"></div>
+      <button id="btnHumanize" aria-pressed="false">ヒューマナイズ適用</button>
       <button id="btnDemo">デモパターンを読み込む</button>
       <button id="btnClear">パターンをクリア</button>
       <label title="標準形式はミックスが16 bit PCM、ステムが32 bit浮動小数点です">WAV／ステム形式
@@ -758,12 +769,21 @@ function delaySeconds(project){
     ? project.delayTime : 60 / project.bpm * DELAY_BEATS[project.delayDivision];
 }
 
+var DEFAULT_SWING = 0.15;
+var DEFAULT_HUMANIZE = { enabled: false, preset: 'lofi', amount: 100 };
+var HUMANIZE_PRESETS = {
+  lofi: { timing: 0.018, velocity: 16 },
+  pop: { timing: 0.006, velocity: 6 },
+  rock: { timing: 0.011, velocity: 11 },
+};
+var grooveTrack = null;
+
 var state = {
   stepCount: DEFAULT_STEPS,
   gridSnap: TICKS_PER_STEP,
   loop: null,
   harmony: Object.assign({}, DEFAULT_HARMONY),
-  bpm: 120, swing: 0.15, master: 0.8,
+  bpm: 120, swing: DEFAULT_SWING, humanize: DEFAULT_HUMANIZE, master: 0.8,
   metronome: Object.assign({}, DEFAULT_METRONOME),
   delayEnabled: false, delayDivision: 'quarter', delayMix: 0.2, delayTime: 0.28,
   delayFeedback: 0.35, delayCutoff: 3200,
@@ -1468,43 +1488,86 @@ function ensureCtx(){
   return ctx;
 }
 
-/* 16分音符の裏拍にスウィングを適用し、3連符の位置は等間隔に保つ。 */
-function swingDelay(tick, project){
-  return tick % (2 * TICKS_PER_STEP) === TICKS_PER_STEP ? project.swing * stepDur(project) : 0;
+function grooveSwing(project, track){
+  return track?.swing ?? project.swing;
 }
+
+function grooveHumanize(project, track){
+  return track?.humanize ?? project.humanize;
+}
+
+// 発音位置と音色から同じ揺らぎを再現し、ループ・保存・書き出しで揃える。
+function grooveRandom(key, position, salt){
+  var hash = 2166136261 ^ salt;
+  var text = key + ':' + position;
+  for (var index = 0; index < text.length; index++){
+    hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
+  }
+  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
+  return ((hash ^ (hash >>> 16)) >>> 0) / 0xffffffff;
+}
+
+function groovePosition(project, track, key, position, firstTick, endTick){
+  // 16分音符の裏拍に適用し、3連符の位置は維持する。
+  var offset = position % (2 * TICKS_PER_STEP) === TICKS_PER_STEP
+    ? grooveSwing(project, track) * TICKS_PER_STEP : 0;
+  var humanize = grooveHumanize(project, track);
+  if (!humanize.enabled || !humanize.amount) return position + offset;
+  var preset = HUMANIZE_PRESETS[humanize.preset];
+  var jitter = (2 * grooveRandom(key, position, 0) - 1) * preset.timing * humanize.amount / 100;
+  return Math.max(firstTick, Math.min(endTick - 0.001,
+    position + offset + jitter * TICKS_PER_STEP / stepDur(project)));
+}
+
+function grooveVelocity(project, track, key, position, velocity){
+  var humanize = grooveHumanize(project, track);
+  if (!humanize.enabled || !humanize.amount) return velocity;
+  var variation = HUMANIZE_PRESETS[humanize.preset].velocity;
+  var change = (2 * grooveRandom(key, position, 1) - 1) * variation * humanize.amount / 100;
+  return Math.max(1, Math.min(MAX_VELOCITY, Math.round(velocity + change)));
+}
+
 function audibleTracks(tracks){
   var soloActive = anySolo(tracks);
   return tracks.filter(function(track){ return trackAudible(track, soloActive); });
 }
-function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project.tracks)){
+function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project.tracks),
+                      firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP){
   var duration = stepDur(project);
-  var tt = time + swingDelay(tick, project);
   var tickDuration = duration / TICKS_PER_STEP;
   tracks.forEach(function(track){
     if (track.frozen) return;
+    function startTime(key, position){
+      var shifted = groovePosition(project, track, key, position, firstTick, endTick);
+      return Math.max(c.currentTime, time + (shifted - tick) * tickDuration);
+    }
     if (track.type === 'drum'){
       var partSolo = hasPartSolo(track);
       track.parts.forEach(function(part){
         if (!partAudible(part, partSolo)) return;
         var dest = g.inputs.get(part).gain;
-        if (part.steps[tick]) playDrum(c, dest, part.id, tt, drumVelocity(part, tick));
+        function hit(position){
+          var velocity = grooveVelocity(project, track, part.id, position, drumVelocity(part, position));
+          playDrum(c, dest, part.id, startTime(part.id, position), velocity);
+        }
+        if (part.steps[tick]) hit(tick);
         part.fractionalHits.forEach(function(position){
-          if (position >= tick && position < tick + 1){
-            playDrum(c, dest, part.id, time + (position - tick) * tickDuration, drumVelocity(part, position));
-          }
+          if (position >= tick && position < tick + 1) hit(position);
         });
       });
     } else if (track.type === 'sample'){
       Object.entries(track.hits).forEach(function([key, velocity]){
         var position = Number(key);
         if (position < tick || position >= tick + 1) return;
-        playSample(c, g, track, position === tick ? tt : time + (position - tick) * tickDuration, velocity);
+        playSample(c, g, track, startTime('sample', position),
+          grooveVelocity(project, track, 'sample', position, velocity));
       });
     } else {
       forEachNote(track, function(midi, position, velocity){
         if (position < tick || position >= tick + 1) return;
-        var start = position === tick ? tt : time + (position - tick) * tickDuration;
-        playPitchedNote(c, g, track, midi, start, duration * 0.95, velocity);
+        playPitchedNote(c, g, track, midi, startTime(midi, position), duration * 0.95,
+          grooveVelocity(project, track, midi, position, velocity));
       });
     }
   });
@@ -1969,7 +2032,7 @@ function schedulerTick(){
     }
     scheduleAutomation(graph, currentTick, nextTime);
     scheduleFrozenTick(currentTick, nextTime, start, end);
-    scheduleTick(ctx, graph, currentTick, nextTime);
+    scheduleTick(ctx, graph, currentTick, nextTime, state, audibleTracks(state.tracks), start, end);
     scheduledPositions.push({ tick: currentTick, time: nextTime });
     audiblePosition(ctx.currentTime);
     markPosition(currentTick);
@@ -2846,7 +2909,7 @@ function projectSnapshot(){
     midiEnabled: state.midiEnabled,
     gridSnap: state.gridSnap,
     loop: state.loop ? Object.assign({}, state.loop) : null,
-    bpm: state.bpm, swing: state.swing, master: state.master,
+    bpm: state.bpm, swing: state.swing, humanize: state.humanize, master: state.master,
     quality: { ...state.quality },
     wavFormat: state.wavFormat,
     metronome: Object.assign({}, state.metronome),
@@ -2861,6 +2924,8 @@ function projectSnapshot(){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
                    quality: { ...track.quality }, eq: structuredClone(track.eq), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
+      if (track.swing !== undefined) data.swing = track.swing;
+      if (track.humanize) data.humanize = track.humanize;
       if (track.frozen) data.frozen = track.frozen;
       if (track.type === 'drum'){
         data.parts = track.parts.map(function(part){
@@ -2906,7 +2971,9 @@ function applyProject(p){
   state.stepCount = validStepCount(p.stepCount) ? p.stepCount : DEFAULT_STEPS;
   state.gridSnap = GRID_SNAP_OPTIONS.includes(p.gridSnap) ? p.gridSnap : TICKS_PER_STEP;
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
-  state.bpm = p.bpm; state.swing = p.swing; state.master = p.master;
+  state.bpm = p.bpm; state.swing = p.swing ?? DEFAULT_SWING; state.master = p.master;
+  state.humanize = p.humanize ?? DEFAULT_HUMANIZE;
+  grooveTrack = null;
   state.quality = { ...QUALITY_DEFAULTS, ...p.quality };
   state.wavFormat = p.wavFormat ?? 'legacy';
   state.metronome = Object.assign({}, DEFAULT_METRONOME, p.metronome);
@@ -2940,6 +3007,8 @@ function applyProject(p){
     track.vol = saved.vol ?? track.vol;
     track.pan = saved.pan ?? track.pan;
     track.automation = structuredClone(saved.automation ?? {});
+    if (saved.swing !== undefined) track.swing = saved.swing;
+    if (saved.humanize) track.humanize = saved.humanize;
     if (saved.frozen) track.frozen = saved.frozen;
     if (track.type === 'drum'){
       track.parts.forEach(function(part){
@@ -3044,11 +3113,14 @@ function restoreHistory(from, to, message){
   ++projectLoadRequest;
   var trackIndex = state.tracks.indexOf(shortcutTrack);
   var eqIndex = state.tracks.indexOf(activeEqView?.track);
+  var grooveIndex = state.tracks.indexOf(grooveTrack);
   var focusGrid = document.activeElement.matches('.cell');
   var cursor = selectionCursor;
   var trackType = shortcutTrack?.type;
   to.push(projectSnapshot());
   applyProject(from.pop());
+  grooveTrack = state.tracks[grooveIndex] ?? null;
+  syncGrooveTracks();
   var eqTrack = state.tracks[eqIndex];
   if (eqTrack) trackViews.get(eqTrack).section.querySelector('.track-eq').open = true;
   var track = state.tracks[trackIndex];
@@ -3163,10 +3235,20 @@ function validAutomation(curves){
     });
 }
 
+function validHumanize(value){
+  return value === undefined || (value && typeof value.enabled === 'boolean' &&
+    Object.hasOwn(HUMANIZE_PRESETS, value.preset) && Number.isInteger(value.amount) &&
+    inRange(value.amount, 0, 100));
+}
+
+function validGroove(owner){
+  return (owner.swing === undefined || inRange(owner.swing, 0, 0.5)) && validHumanize(owner.humanize);
+}
+
 function parseProject(json){
   var project = JSON.parse(json);
   if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 60, 180) ||
-      !inRange(project.swing, 0, 0.5) || !inRange(project.master, 0, 1) ||
+      !inRange(project.master, 0, 1) ||
       (project.delayMix !== undefined && !inRange(project.delayMix, 0, 1)) ||
       (project.delayTime !== undefined && !inRange(project.delayTime, 0.05, 0.8)) ||
       (project.delayFeedback !== undefined && !inRange(project.delayFeedback, 0, MAX_DELAY_FEEDBACK)) ||
@@ -3179,6 +3261,7 @@ function parseProject(json){
       (project.reverbEnabled !== undefined && typeof project.reverbEnabled !== 'boolean')){
     throw new Error('テンポ、スウィング、またはエフェクト設定が不正です。');
   }
+  if (!validGroove(project)) throw new Error('スウィングまたはヒューマナイズの設定が不正です。');
   if (project.midiEnabled !== undefined && typeof project.midiEnabled !== 'boolean'){
     throw new Error('MIDI入力の設定が不正です。');
   }
@@ -3239,6 +3322,7 @@ function parseProject(json){
           typeof track.mute !== 'boolean' || typeof track.solo !== 'boolean'){
         throw new Error('トラックの形式が不正です。');
       }
+      if (!validGroove(track)) throw new Error('トラックのスウィングまたはヒューマナイズの設定が不正です。');
       if (!validQuality(track.quality, track.type === 'synth' || track.type === 'bass')){
         throw new Error('トラックの音質設定が不正です。');
       }
@@ -3718,9 +3802,11 @@ function syncFreezeControls(track){
   });
 }
 
-function freezeSettings(project){
+function freezeSettings(project, track){
+  var humanize = grooveHumanize(project, track);
   return JSON.stringify([
-    project.bpm, project.swing, project.stepCount, project.loop, project.automationEnabled,
+    project.bpm, grooveSwing(project, track), humanize.enabled && humanize.amount ? humanize : null,
+    project.stepCount, project.loop, project.automationEnabled,
     project.delayEnabled, project.delayDivision, project.delayMix, project.delayTime,
     project.delayFeedback, project.delayCutoff, project.reverbPreset, project.reverbMix, project.reverbEnabled,
   ]);
@@ -3743,7 +3829,7 @@ async function toggleTrackFreeze(track){
     var renderedTrack = copyRenderTrack(track);
     var project = Object.assign({}, state, { tracks: [renderedTrack] });
     var signature = JSON.stringify({ ...track, sample: undefined });
-    var settings = freezeSettings(project);
+    var settings = freezeSettings(project, renderedTrack);
     var fullRender = renderWav(project, project.tracks, wavDuration(project, project.tracks), 'freeze');
     var loop = project.loop;
     var loopRender = loop ? renderWav(project, project.tracks,
@@ -3752,7 +3838,7 @@ async function toggleTrackFreeze(track){
     var frozen = { bpm: project.bpm, stepCount: project.stepCount, wav: await freezeWav(full) };
     if (loop) frozen.loop = { ...loop, wav: await freezeWav(region) };
     if (!state.tracks.includes(track)) return;
-    if (settings !== freezeSettings(state) || signature !== JSON.stringify({ ...track, sample: undefined }) ||
+    if (settings !== freezeSettings(state, track) || signature !== JSON.stringify({ ...track, sample: undefined }) ||
         renderedTrack.sample !== track.sample){
       setStatus('レンダリング中に設定が変わりました。もう一度フリーズしてください。');
       return;
@@ -3825,7 +3911,8 @@ function wavDuration(project, tracks, loop = null){
     var sampleDuration = sampleBuffers.get(track.sample).duration;
     Object.keys(track.hits).map(Number).forEach(function(tick){
       if (tick < firstTick || tick >= tickCount) return;
-      lastSound = Math.max(lastSound, (tick - firstTick) * tickDuration + swingDelay(tick, project) + sampleDuration);
+      var position = groovePosition(project, track, 'sample', tick, firstTick, tickCount);
+      lastSound = Math.max(lastSound, (position - firstTick) * tickDuration + sampleDuration);
     });
   });
   var tail = 2.5;
@@ -3866,7 +3953,7 @@ function renderWav(project, tracks, totalSec, routing = 'mix', loop = null){
   for (var tick = firstTick; tick < end; tick++){
     var time = (tick - firstTick) * tickDuration;
     scheduleAutomation(g, tick, time, project);
-    scheduleTick(off, g, tick, time, project, tracks);
+    scheduleTick(off, g, tick, time, project, tracks, firstTick, end);
   }
   return off.startRendering();
 }
@@ -4024,8 +4111,8 @@ function encodeMidi(){
   var tempo = Math.round(60000000 / state.bpm);
   var gmDrums = { kick: 36, snare: 38, hihat: 42, clap: 39, tom: 45 };
 
-  function noteTrack(name, port, channel, controls, positions){
-    var encodedName = new TextEncoder().encode(name);
+  function noteTrack(track, port, channel, controls, positions){
+    var encodedName = new TextEncoder().encode(track.name);
     var bytes = [0, 0xff, 0x03, ...midiDelta(encodedName.length), ...encodedName];
     if (port) bytes.push(0, 0xff, 0x21, 1, port);
     controls.forEach(function(control){
@@ -4035,10 +4122,15 @@ function encodeMidi(){
 
     var events = [];
     var nextNoteOn = new Map();
-    positions.sort(function(a, b){ return b.position - a.position; });
-    positions.forEach(function(event){
-      if (event.position >= positionCount) return;
-      var tick = Math.min(Math.round(event.position * ticksPerPosition), endTick - 1);
+    positions.filter(function(event){ return event.position < positionCount; }).map(function(event){
+      var position = groovePosition(state, track, event.key, event.position, 0, positionCount);
+      return {
+        tick: Math.min(Math.round(position * ticksPerPosition), endTick - 1),
+        note: event.note,
+        velocity: grooveVelocity(state, track, event.key, event.position, event.velocity),
+      };
+    }).sort(function(a, b){ return b.tick - a.tick; }).forEach(function(event){
+      var tick = event.tick;
       var note = event.note;
       // 同じピッチが重なる場合は、次の発音時に先にノートオフを送る。
       var next = nextNoteOn.get(note) ?? endTick;
@@ -4079,7 +4171,7 @@ function encodeMidi(){
         track.parts.forEach(function(part){
           if (!partAudible(part, partSolo)) return;
           drumHitPositions(part).forEach(function(position){
-            positions.push({ note: gmDrums[part.id], position: position, velocity: drumVelocity(part, position) });
+            positions.push({ key: part.id, note: gmDrums[part.id], position: position, velocity: drumVelocity(part, position) });
           });
         });
       }
@@ -4092,17 +4184,17 @@ function encodeMidi(){
                       [99, 0x1c], [98, note], [6, Math.max(1, midiPan(part.pan))]);
       });
       controls.push([99, 127], [98, 127]);
-      return noteTrack(track.name, drumPort++, 9, controls, positions);
+      return noteTrack(track, drumPort++, 9, controls, positions);
     }
     if (audible){
       forEachNote(track, function(note, position, velocity){
-        positions.push({ note: note, position: position, velocity: velocity });
+        positions.push({ key: note, note: note, position: position, velocity: velocity });
       });
     }
     var port = Math.floor(pitchedCount / 15);
     var channel = pitchedCount++ % 15;
     if (channel >= 9) channel++;
-    return noteTrack(track.name, port, channel, [[7, Math.round(track.vol * 127)], [10, midiPan(track.pan)]], positions);
+    return noteTrack(track, port, channel, [[7, Math.round(track.vol * 127)], [10, midiPan(track.pan)]], positions);
   });
   var count = tracks.length + 1;
   return new Blob([
@@ -4158,11 +4250,68 @@ function syncControls(){
   syncHarmonyControls();
   syncMetronomeControls();
   $('bpm').value = state.bpm; $('bpmVal').textContent = state.bpm;
-  $('swing').value = Math.round(state.swing * 100);
-  $('swingVal').textContent = Math.round(state.swing * 100) + '%';
+  syncGrooveControls();
   syncMasterFaders();
   syncMasterFxControls();
   syncSpatialFxControls();
+}
+
+function syncGrooveControls(){
+  // 保存値は従来どおり、16分音符の長さに対する遅延の割合。
+  $('swing').value = 50 + grooveSwing(state, grooveTrack) * 50;
+  $('swingVal').textContent = $('swing').value + '%';
+  var humanize = grooveHumanize(state, grooveTrack);
+  $('humanizePreset').value = humanize.preset;
+  $('humanizeAmount').value = humanize.amount;
+  $('humanizeAmountVal').textContent = humanize.amount + '%';
+  var mixed = !grooveTrack && state.tracks.some(function(track){
+    var settings = grooveHumanize(state, track);
+    return settings.enabled !== humanize.enabled || (settings.enabled &&
+      (settings.preset !== humanize.preset || settings.amount !== humanize.amount));
+  });
+  var button = $('btnHumanize');
+  button.setAttribute('aria-pressed', mixed ? 'mixed' : String(humanize.enabled));
+  button.textContent = humanize.enabled && !mixed ? 'ヒューマナイズ解除' : 'ヒューマナイズ適用';
+}
+
+function syncGrooveTracks(){
+  if (!state.tracks.includes(grooveTrack)) grooveTrack = null;
+  var select = $('grooveTrack');
+  select.replaceChildren(new Option('全トラック', ''), ...state.tracks.map(function(track, index){
+    return new Option(track.name, index);
+  }));
+  select.value = grooveTrack ? state.tracks.indexOf(grooveTrack) : '';
+  syncGrooveControls();
+}
+
+function updateGroove(key, value){
+  var targets = grooveTrack ? [grooveTrack] : state.tracks;
+  var frozen = targets.filter(function(track){ return track.frozen; });
+  var before = frozen.map(function(track){ return freezeSettings(state, track); });
+  if (grooveTrack){
+    grooveTrack[key] = value;
+  } else {
+    state[key] = value;
+    targets.forEach(function(track){ delete track[key]; });
+  }
+  var thawed = frozen.filter(function(track, index){
+    return before[index] !== freezeSettings(state, track);
+  });
+  if (thawed.length){
+    thawed.forEach(function(track){
+      stopFrozenPlayback(track);
+      delete track.frozen;
+      syncFreezeControls(track);
+    });
+    syncTrackList();
+    syncMidiStatus();
+    setStatus('グルーヴ設定を反映するため、' + thawed.length + 'トラックのフリーズを解除しました。');
+  }
+  syncGrooveControls();
+}
+
+function updateHumanize(changes){
+  updateGroove('humanize', { ...grooveHumanize(state, grooveTrack), ...changes });
 }
 
 function syncSpatialFxControls(){
@@ -4576,6 +4725,7 @@ function mountTrack(track){
       syncTrackName(track, view);
       syncMixerChannels();
       syncRepeatTracks();
+      syncGrooveTracks();
     });
   };
   remove.onclick = trackEdit(function(){
@@ -4637,6 +4787,7 @@ function syncTrackList(){
   if (graph) graph.syncTracks();
   syncMixerChannels();
   syncRepeatTracks();
+  syncGrooveTracks();
   syncAutomationControls();
   $('btnAddTrack').disabled = state.tracks.length >= MAX_TRACKS;
   syncSampleControls();
@@ -4826,7 +4977,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
@@ -4929,7 +5080,17 @@ function bind(){
     $('bpmVal').textContent = state.bpm;
     syncSpatialFxControls();
   });
-  bindRange($('swing'), function(){ state.swing = +$('swing').value / 100; $('swingVal').textContent = $('swing').value + '%'; });
+  $('grooveTrack').onchange = function(){
+    finishRangeEdit();
+    grooveTrack = this.value === '' ? null : state.tracks[Number(this.value)];
+    syncGrooveControls();
+  };
+  bindRange($('swing'), function(){ updateGroove('swing', (+this.value - 50) / 50); });
+  $('humanizePreset').onchange = trackEdit(function(){ updateHumanize({ preset: this.value }); });
+  bindRange($('humanizeAmount'), function(){ updateHumanize({ amount: +this.value }); });
+  $('btnHumanize').onclick = trackEdit(function(){
+    updateHumanize({ enabled: this.getAttribute('aria-pressed') !== 'true' });
+  });
   ['master', 'mixerMaster'].forEach(function(id){
     bindRange($(id), function(){
       state.master = +this.value / 100;
