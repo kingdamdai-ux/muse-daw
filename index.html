@@ -143,6 +143,18 @@
   .mixer-strip h3{margin:0;font-size:13px;line-height:1.4;height:2.8em;overflow-wrap:anywhere;
     display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
   .mixer-fader{display:flex;align-items:center;justify-content:center;gap:12px;height:116px}
+  .launcher-scroll{overflow:auto;margin-top:12px}
+  .launcher-grid{border-collapse:separate;border-spacing:4px;width:max-content;min-width:100%;text-align:left}
+  .launcher-grid th,.launcher-grid td{padding:6px;vertical-align:middle}
+  .launcher-grid thead th,.launcher-grid td{min-width:144px;background:#12151a;border:1px solid var(--line);border-radius:6px}
+  .launcher-grid th:first-child{position:sticky;left:0;z-index:1;min-width:104px;max-width:180px;
+    overflow-wrap:anywhere;background:var(--panel)}
+  .launcher-grid td[data-playing]{border-color:var(--accent2)}
+  .launcher-grid td[data-queued],.launcher-grid th[data-queued]{outline:1px dashed var(--accent);outline-offset:-3px}
+  .launcher-slot{display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .launcher-slot button:first-child{flex:1;max-width:200px;overflow-wrap:anywhere}
+  .launcher-state{display:block;min-height:1.5em;color:var(--muted)}
+  #launcherDialog .row{margin-top:12px}
   .mixer-volume{writing-mode:vertical-lr;direction:rtl;height:100%;accent-color:var(--accent)}
   .mixer-strip meter{writing-mode:vertical-lr;direction:rtl;width:12px;height:100%}
   .mixer-strip label{display:block}
@@ -246,6 +258,19 @@
     </div>
     <div class="steps" id="stepDots" aria-label="ステップ表示"></div>
     <div class="status" id="status" role="status"></div>
+  </section>
+
+  <section id="launcher" aria-labelledby="launcherTitle">
+    <h2 id="launcherTitle">クリップランチャー</h2>
+    <div class="row">
+      <label><input id="performanceMode" type="checkbox"> パフォーマンスモード</label>
+      <button id="btnAddScene" type="button">シーンを追加</button>
+    </div>
+    <p class="small">パターンを小節単位でコピーして登録します。パフォーマンス再生中の起動・停止は次の小節頭に揃います。</p>
+    <div class="launcher-scroll" id="launcherScroll" tabindex="0" role="region" aria-label="トラック × シーン">
+      <table class="launcher-grid" id="launcherGrid"></table>
+    </div>
+    <output id="launcherStatus" class="status" aria-live="polite"></output>
   </section>
 
   <section aria-labelledby="midiHeading">
@@ -612,6 +637,27 @@
   </form>
 </dialog>
 
+<dialog id="launcherDialog" aria-labelledby="launcherDialogTitle">
+  <form id="launcherForm">
+    <h2 id="launcherDialogTitle"></h2>
+    <div id="launcherSceneFields">
+      <label for="launcherSceneName">シーン名</label>
+      <input id="launcherSceneName" type="text">
+    </div>
+    <div id="launcherClipFields">
+      <label for="launcherStartBar">開始小節</label>
+      <select id="launcherStartBar"></select>
+      <label for="launcherBars">小節数</label>
+      <select id="launcherBars"></select>
+    </div>
+    <div class="row">
+      <button id="launcherSave" class="primary" type="submit">保存</button>
+      <button id="launcherRemove" type="button" class="danger">削除</button>
+      <button id="launcherCancel" type="button">キャンセル</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="sectionDialog" aria-labelledby="sectionTitle">
   <h2 id="sectionTitle">セクション</h2>
   <form id="sectionForm">
@@ -724,6 +770,9 @@ var MAX_STEPS = 16 * DEFAULT_STEPS;
 var TICKS_PER_STEP = 3;
 var TICKS_PER_BEAT = 4 * TICKS_PER_STEP;
 var BEATS_PER_BAR = DEFAULT_STEPS * TICKS_PER_STEP / TICKS_PER_BEAT;
+var TICKS_PER_BAR = DEFAULT_STEPS * TICKS_PER_STEP;
+var MAX_SCENES = 32;
+var MAX_SCENE_NAME = 80;
 var MAX_TICKS = MAX_STEPS * TICKS_PER_STEP;
 var GRID_SNAP_OPTIONS = [3, 6, 4];
 var DRUMS = [
@@ -936,6 +985,7 @@ var state = {
   stepCount: DEFAULT_STEPS,
   gridSnap: TICKS_PER_STEP,
   sections: [],
+  scenes: [],
   sectionLoop: null,
   loop: null,
   harmony: Object.assign({}, DEFAULT_HARMONY),
@@ -1911,21 +1961,25 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
 }
 
 function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project.tracks),
-                      firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null, pass = 0){
+                      firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null, pass = 0, clipPlayback = null){
   var duration = stepDur(project);
   var tickDuration = duration / TICKS_PER_STEP;
   tracks.forEach(function(track){
     if (track.frozen) return;
+    function destination(source){
+      return clipPlayback ? clipPlayback.destination(source) : sequenceDestination(c, g.inputs.get(source).gain);
+    }
     function startTime(key, position){
       var shifted = groovePosition(project, track, key, position, firstTick, endTick);
       return Math.max(c.currentTime, time + (shifted - tick) * tickDuration);
     }
     if (track.type === 'drum'){
       var partSolo = hasPartSolo(track);
-      track.parts.forEach(function(part){
-        if (!partAudible(part, partSolo)) return;
-        var dest = sequenceDestination(c, g.inputs.get(part).gain);
+      track.parts.forEach(function(source, index){
+        if (!clipPlayback && !partAudible(source, partSolo)) return;
+        var part = clipPlayback ? clipPlayback.pattern.parts[index] : source;
         forEachDrumHitAtTick(part, tick, function(position){
+          var dest = destination(source);
           forEachDrumStrike(project, track, part, position, firstTick, endTick, pass, function(strike, velocity){
             playDrum(c, dest, part.id, Math.max(c.currentTime, time + (strike - tick) * tickDuration), velocity);
           });
@@ -1939,13 +1993,14 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
           grooveVelocity(project, track, 'sample', position, velocity));
       });
     } else {
-      var notes = comparison?.track === track && tick >= comparison.start && tick < comparison.end ?
-        comparison.notes : track.notes;
+      var notes = clipPlayback?.pattern.notes ?? (
+        comparison?.track === track && tick >= comparison.start && tick < comparison.end ? comparison.notes : track.notes
+      );
       forEachNote(track, function(midi, position, velocity){
         if (position < tick || position >= tick + 1) return;
         playPitchedNote(c, g, track, midi, startTime(midi, position), duration * 0.95,
           grooveVelocity(project, track, midi, position, velocity),
-          sequenceDestination(c, g.inputs.get(track).gain));
+          destination(track));
       }, notes);
     }
   });
@@ -2043,9 +2098,7 @@ async function addSample(capture, blob, name){
       track.name = name.trim().slice(0, MAX_TRACK_NAME) || TRACK_NAMES.sample;
       track.sample = sample;
       track.hits[0] = DEFAULT_VELOCITY;
-      state.tracks.push(track);
-      mountTrack(track);
-      syncTrackList();
+      appendTrack(track);
       refreshTrackGrid(track);
       markedColumn = -1;
     });
@@ -2155,7 +2208,7 @@ function refreshAutomationParam(track, key){
   if (!param) return;
   var now = ctx.currentTime;
   var position = playing && audiblePosition(now);
-  var points = state.automationEnabled && playing && track.automation[key];
+  var points = state.automationEnabled && playing && !performanceMode && track.automation[key];
   param.cancelScheduledValues(now);
   param.setValueAtTime(position && points ? automationValue(points, position.tick) : track[key], now);
   if (points){
@@ -2172,7 +2225,7 @@ function refreshAutomation(){
 }
 
 function setAutomatableValue(track, key, value){
-  var position = automationWriting && playing && !countingIn && audiblePosition(ctx.currentTime);
+  var position = automationWriting && playing && !countingIn && !performanceMode && audiblePosition(ctx.currentTime);
   if (position){
     var points = track.automation[key] ?? (track.automation[key] = [{ tick: 0, value: track[key] }]);
     var index = points.findIndex(function(point){ return point.tick >= position.tick; });
@@ -2205,13 +2258,13 @@ function stopAutomationWrite(){
 function syncAutomationControls(){
   var hasCurves = state.tracks.some(function(track){ return !track.frozen && Object.keys(track.automation).length > 0; });
   $('automationEnabled').checked = state.automationEnabled;
-  $('btnAutomationWrite').disabled = !state.automationEnabled;
+  $('btnAutomationWrite').disabled = !state.automationEnabled || performanceMode;
   $('btnAutomationWrite').textContent = automationWriting ? '記録停止' : '記録開始';
   $('btnAutomationWrite').setAttribute('aria-pressed', String(automationWriting));
   $('btnAutomationClear').disabled = !hasCurves;
   $('automationStatus').textContent = automationWriting
     ? (playing && !countingIn ? '記録中' : '再生待ち')
-    : (state.automationEnabled ? 'リード' : 'オフ');
+    : (state.automationEnabled && !performanceMode ? 'リード' : 'オフ');
 }
 
 /* ---------- MIDIキーボード ---------- */
@@ -2238,7 +2291,7 @@ function syncMidiStatus(){
     : !state.midiEnabled ? 'MIDI入力はオフです。'
     : midiError || (!midiAccess ? 'MIDIアクセスを確認しています…'
     : !midiInput ? ($('midiInput').disabled ? 'MIDI入力デバイスが接続されていません。' : '入力デバイスを選択してください。')
-    : midiRecording ? (playing && !countingIn && track ? 'MIDI録音中' : 'MIDI録音待機中')
+    : midiRecording ? (playing && !countingIn && !performanceMode && track ? 'MIDI録音中' : 'MIDI録音待機中')
     : 'MIDI入力を受け付けています。');
 }
 
@@ -2290,7 +2343,7 @@ function syncMidiEnabled(){
 }
 
 function recordMidiNote(track, midi, velocity, now){
-  if (!midiRecording || !playing || countingIn) return;
+  if (!midiRecording || !playing || countingIn || performanceMode) return;
   var position = audiblePosition(now);
   var start = loopStartTick(), end = loopEndTick();
   if (!position || position.tick < start || position.tick >= end) return;
@@ -2693,6 +2746,7 @@ function disconnectSequenceBuses(){
 }
 
 function seekToStep(step){
+  if (playing && performanceMode) return;
   var tick = step * TICKS_PER_STEP;
   clearStepMarks();
   markPosition(tick);
@@ -2780,6 +2834,10 @@ function schedulerTick(){
     syncAutomationControls();
     syncMidiStatus();
   }
+  if (performanceMode){
+    schedulePerformance();
+    return;
+  }
   var start = loopStartTick(), end = loopEndTick();
   if (currentTick < start || currentTick >= end) currentTick = start;
   while (nextTime < ctx.currentTime + 0.12){
@@ -2837,6 +2895,7 @@ function startPlay(){
 }
 function stopPlay(){
   playing = false;
+  clearPerformancePlayback();
   pendingSeek = null;
   disconnectSequenceBuses();
   referenceStartTime = null;
@@ -2863,6 +2922,179 @@ function stopPlay(){
   syncAutomationControls();
   syncMidiStatus();
   setStatus('停止しました。');
+}
+
+/* ---------- パフォーマンス再生 ---------- */
+var performanceMode = false;
+var performanceTick = 0;
+var performanceBars = [];
+var pendingClips = new Map();
+var clipPatterns = new WeakMap();
+
+function setPerformanceMode(enabled){
+  if (enabled !== performanceMode && playing) stopPlay();
+  performanceMode = enabled;
+  if (enabled && automationWriting) stopAutomationWrite();
+  $('performanceMode').checked = enabled;
+  syncMidiStatus();
+  syncAutomationControls();
+}
+
+function liveClip(track, run){
+  var index = state.tracks.indexOf(track);
+  return index !== -1 && !track.frozen && state.scenes.includes(run.scene) &&
+    run.scene.clips[index] === run.clip;
+}
+
+function clipPattern(track, clip){
+  if (clipPatterns.has(clip)) return clipPatterns.get(clip);
+  var pattern = track.type === 'drum' ? { parts: DRUMS.map(function(drum){
+    return { id: drum.id, steps: [], fractionalHits: [], velocities: {}, stepSettings: {} };
+  }) } : { notes: {} };
+  clip.events.forEach(function(event){
+    writeTrackEvent(pattern, { ...event, part: pattern.parts?.[event.row] }, event.tick, true);
+  });
+  clipPatterns.set(clip, pattern);
+  return pattern;
+}
+
+function updatePerformanceGate(bus, soloActive){
+  var audible = liveClip(bus.track, bus.run) && trackAudible(bus.track, soloActive) &&
+    (bus.source === bus.track || partAudible(bus.source, hasPartSolo(bus.track)));
+  bus.mute.gain.value = audible ? 1 : 0;
+}
+
+function syncPerformanceGates(){
+  var soloActive = anySolo();
+  performanceBars.forEach(function(bar){
+    bar.buses.forEach(function(bus){ updatePerformanceGate(bus, soloActive); });
+  });
+}
+
+function performanceDestination(bar, track, source, run){
+  if (!bar.buses.has(source)){
+    var mute = ctx.createGain(), boundary = ctx.createGain();
+    mute.connect(boundary);
+    boundary.connect(graph.inputs.get(source).gain);
+    var bus = { mute: mute, boundary: boundary, track: track, source: source, run: run };
+    updatePerformanceGate(bus, anySolo());
+    bar.buses.set(source, bus);
+  }
+  return bar.buses.get(source).mute;
+}
+
+function disconnectPerformanceBar(bar){
+  bar.buses.forEach(function(bus){
+    bus.mute.disconnect();
+    bus.boundary.disconnect();
+  });
+  bar.buses.clear();
+}
+
+function clearPerformancePlayback(){
+  performanceBars.forEach(disconnectPerformanceBar);
+  performanceBars.length = 0;
+  pendingClips.clear();
+  performanceTick = 0;
+  syncLauncherPlayback();
+}
+
+function applyClipChanges(bar, changes){
+  changes.forEach(function(run, track){
+    if (run && liveClip(track, run)) bar.clips.set(track, { ...run, start: bar.tick });
+    else bar.clips.delete(track);
+  });
+}
+
+function setClipEndGates(previous, next){
+  if (!previous) return;
+  previous.buses.forEach(function(bus){
+    var gain = bus.boundary.gain;
+    gain.cancelScheduledValues(next.time);
+    if (next.clips.get(bus.track) === bus.run) gain.setValueAtTime(1, next.time);
+    else gain.setTargetAtTime(0, next.time, 0.004);
+  });
+}
+
+function scheduleClipTick(bar, tick, time, bpm){
+  var project = { ...state, bpm: bpm };
+  bar.clips.forEach(function(run, track){
+    if (!liveClip(track, run)) return;
+    var length = run.clip.bars * TICKS_PER_BAR;
+    var elapsed = tick - run.start;
+    var position = elapsed % length;
+    var first = position - position % TICKS_PER_BAR;
+    scheduleTick(ctx, graph, position, time, project, [track], first, length, null,
+      Math.floor(elapsed / length), {
+        pattern: clipPattern(track, run.clip),
+        destination: function(source){ return performanceDestination(bar, track, source, run); }
+      });
+  });
+}
+
+function schedulePerformance(){
+  var now = ctx.currentTime;
+  // リリースが終わった小節のバスと先読み情報を破棄する。
+  while (performanceBars.length > 1 && performanceBars[1].time < now - 2){
+    disconnectPerformanceBar(performanceBars.shift());
+  }
+  while (nextTime < now + 0.12){
+    var bar = performanceBars.at(-1);
+    if (performanceTick % TICKS_PER_BAR === 0){
+      var next = { tick: performanceTick, time: nextTime, clips: new Map(bar?.clips), buses: new Map(), ticks: [] };
+      next.clips.forEach(function(run, track){
+        if (!liveClip(track, run)) next.clips.delete(track);
+      });
+      applyClipChanges(next, pendingClips);
+      pendingClips.clear();
+      setClipEndGates(bar, next);
+      performanceBars.push(next);
+      bar = next;
+    }
+    if (performanceTick % TICKS_PER_BEAT === 0){
+      scheduleClick(nextTime, performanceTick % TICKS_PER_BAR === 0, metronomeGate);
+    }
+    scheduleClipTick(bar, performanceTick, nextTime, state.bpm);
+    bar.ticks.push({ tick: performanceTick, time: nextTime, bpm: state.bpm });
+    nextTime += stepDur() / TICKS_PER_STEP;
+    performanceTick++;
+  }
+  syncLauncherPlayback();
+}
+
+function queueClipChanges(changes){
+  setPerformanceMode(true);
+  if (!playing) startPlay();
+  var index = performanceBars.findIndex(function(bar){ return bar.time > ctx.currentTime; });
+  if (index === -1){
+    changes.forEach(function(run, track){ pendingClips.set(track, run); });
+  } else {
+    // 先読み済みでも、小節の発音前ならその小節を差し替えられる。
+    var bar = performanceBars[index];
+    disconnectPerformanceBar(bar);
+    applyClipChanges(bar, changes);
+    setClipEndGates(performanceBars[index - 1], bar);
+    bar.ticks.forEach(function(entry){ scheduleClipTick(bar, entry.tick, entry.time, entry.bpm); });
+  }
+  syncLauncherPlayback();
+}
+
+function performanceSlots(){
+  var now = ctx?.currentTime ?? 0;
+  var audible = performanceBars.findLast(function(bar){ return bar.time <= now; });
+  var upcoming = performanceBars.find(function(bar){ return bar.time > now; });
+  var active = audible?.clips ?? new Map();
+  var queued = new Map();
+  if (upcoming){
+    upcoming.clips.forEach(function(run, track){
+      if (run !== active.get(track)) queued.set(track, run);
+    });
+    active.forEach(function(run, track){
+      if (!upcoming.clips.has(track)) queued.set(track, null);
+    });
+  }
+  pendingClips.forEach(function(run, track){ queued.set(track, run); });
+  return { active: active, queued: queued };
 }
 
 /* ---------- UI構築 ---------- */
@@ -3957,6 +4189,7 @@ function projectSnapshot(){
     gridSnap: state.gridSnap,
     loop: state.loop ? Object.assign({}, state.loop) : null,
     sections: state.sections.map(function(section){ return { ...section }; }),
+    scenes: state.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
     sectionLoop: state.sectionLoop,
     bpm: state.bpm, swing: state.swing, humanize: state.humanize, master: state.master,
     quality: { ...state.quality },
@@ -4011,6 +4244,7 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p){
+  if (playing && performanceMode) stopPlay();
   graph?.resetDuck();
   disconnectSequenceBuses();
   pendingSeek = null;
@@ -4031,6 +4265,7 @@ function applyProject(p){
   state.gridSnap = GRID_SNAP_OPTIONS.includes(p.gridSnap) ? p.gridSnap : TICKS_PER_STEP;
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
   state.sections = (p.sections ?? []).map(function(section){ return { ...section }; });
+  state.scenes = structuredClone(p.scenes ?? []);
   state.sectionLoop = matchesSectionLoop(p, state.stepCount) ? p.sectionLoop : null;
   selectedSection = state.sectionLoop;
   state.bpm = p.bpm; state.swing = p.swing ?? DEFAULT_SWING; state.master = p.master;
@@ -4466,6 +4701,9 @@ function parseProject(json){
     validatePitchedTrack(project.synth, 'synth', storedPositions, tickFormat);
     if (project.bass !== undefined) validatePitchedTrack(project.bass, 'bass', storedPositions, tickFormat);
   }
+  if (project.scenes !== undefined && !validLauncherScenes(project.scenes, project.tracks ?? [])){
+    throw new Error('クリップランチャーの構成が不正です。');
+  }
   return project;
 }
 
@@ -4725,9 +4963,7 @@ function applyAiImport(event){
   editProject(function(){
     track.notes = parsed.notes;
     if (!overwrite){
-      state.tracks.push(track);
-      mountTrack(track);
-      syncTrackList();
+      appendTrack(track);
     }
     refreshTrackGrid(track);
     markedColumn = -1;
@@ -5775,6 +6011,7 @@ function bindTrackToggle(button, track, key, className){
     var soloActive = anySolo();
     stopSamples(function(sampleTrack){ return !trackAudible(sampleTrack, soloActive); });
     if (midiTrack() && !trackAudible(midiTrack(), soloActive)) releaseMidiNotes();
+    syncPerformanceGates();
     sync();
   });
   sync();
@@ -6153,6 +6390,7 @@ function mountTrack(track){
     editProject(function(){
       track.name = name;
       syncTrackName(track, view);
+      refreshLauncher();
       syncMixerChannels();
       syncRepeatTracks();
       syncGrooveTracks();
@@ -6163,6 +6401,7 @@ function mountTrack(track){
     var removed = state.tracks.indexOf(track);
     var selected = $('repeatTrack').value;
     state.tracks.splice(removed, 1);
+    state.scenes.forEach(function(scene){ scene.clips.splice(removed, 1); });
     graph?.resetDuck();
     state.tracks.forEach(function(target){
       if (target.sidechain?.trigger === removed) delete target.sidechain;
@@ -6224,8 +6463,16 @@ function mountTrack(track){
   });
 }
 
+function appendTrack(track){
+  state.tracks.push(track);
+  state.scenes.forEach(function(scene){ scene.clips.push(null); });
+  mountTrack(track);
+  syncTrackList();
+}
+
 function syncTrackList(){
   if (graph) graph.syncTracks();
+  refreshLauncher();
   syncMixerChannels();
   syncRepeatTracks();
   syncGrooveTracks();
@@ -6392,7 +6639,7 @@ function editSelectedEvents(duplicate){
 
 function handleShortcut(e){
   var active = document.activeElement;
-  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open || sectionControls.dialog.open || aiControls.dialog.open ||
+  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open || sectionControls.dialog.open || aiControls.dialog.open || $('launcherDialog').open ||
       active.isContentEditable || active.matches('textarea, input:not([type=checkbox]):not([type=file])')) return;
 
   var command = e.ctrlKey !== e.metaKey;
@@ -6407,6 +6654,8 @@ function handleShortcut(e){
   } else if (plain && e.key === '?'){
     e.preventDefault();
     if (!e.repeat) $('btnShortcutHelp').click();
+  } else if (active.closest('#launcher')){
+    return;
   } else if (plain && !e.shiftKey && ['j', 'k', 'l'].includes(key) && !active.matches('select, input')){
     e.preventDefault();
     if (!e.repeat){
@@ -6433,8 +6682,259 @@ function handleShortcut(e){
   }
 }
 
+/* ---------- クリップランチャー ---------- */
+var launcherSlots = [];
+var launcherSceneHeaders = [];
+var launcherEditor = null;
+
+function captureClip(track, startBar, bars){
+  var start = (startBar - 1) * TICKS_PER_BAR;
+  var end = start + bars * TICKS_PER_BAR;
+  var events = trackEvents(track).filter(function(event){
+    return event.tick >= start && event.tick < end;
+  }).map(function(event){
+    var hit = { tick: event.tick - start, velocity: event.velocity };
+    if (!event.part) return { ...hit, midi: event.midi };
+    return { ...hit, row: event.row, ...(event.settings && { settings: { ...event.settings } }) };
+  });
+  return { startBar: startBar, bars: bars, events: events };
+}
+
+function validLauncherScenes(scenes, tracks){
+  var maxBars = MAX_TICKS / TICKS_PER_BAR;
+  return Array.isArray(scenes) && scenes.length <= MAX_SCENES && scenes.every(function(scene){
+    return scene && typeof scene.name === 'string' && scene.name.trim() && scene.name.length <= MAX_SCENE_NAME &&
+      Array.isArray(scene.clips) && scene.clips.length === tracks.length &&
+      scene.clips.every(function(clip, index){
+        if (clip === null) return true;
+        var type = tracks[index].type;
+        if (!clip || type === 'sample' || !Number.isInteger(clip.startBar) || !Number.isInteger(clip.bars) ||
+            clip.startBar < 1 || clip.bars < 1 || clip.startBar + clip.bars - 1 > maxBars ||
+            !Array.isArray(clip.events)) return false;
+        var keys = new Set();
+        return clip.events.every(function(event){
+          if (!event || !Number.isFinite(event.tick) || event.tick < 0 || event.tick >= clip.bars * TICKS_PER_BAR || !Number.isInteger(event.velocity) ||
+              !inRange(event.velocity, 1, MAX_VELOCITY)) return false;
+          var row = type === 'drum' ? event.row : event.midi;
+          var settings = event.settings;
+          if (!Number.isInteger(row) || !inRange(row, 0, type === 'drum' ? DRUMS.length - 1 : 127) ||
+              (settings !== undefined && (type !== 'drum' || !settings ||
+               !Number.isInteger(settings.chance) || !inRange(settings.chance, 0, DEFAULT_DRUM_CHANCE) ||
+               !Number.isInteger(settings.roll) || !inRange(settings.roll, 1, DRUMS[row].id === 'hihat' ? MAX_HAT_HITS : 1)))) return false;
+          var key = row + ':' + event.tick;
+          if (keys.has(key)) return false;
+          keys.add(key);
+          return true;
+        });
+      });
+  });
+}
+
+function launcherButton(label, title, action){
+  var button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.setAttribute('aria-label', title);
+  button.onclick = action;
+  return button;
+}
+
+function launchScene(scene){
+  var changes = new Map(state.tracks.map(function(track, index){
+    var clip = scene.clips[index];
+    return [track, clip && { scene: scene, clip: clip }];
+  }));
+  queueClipChanges(changes);
+}
+
+function toggleClip(track, scene, clip){
+  var slots = performanceSlots();
+  var selected = slots.queued.has(track) ? slots.queued.get(track) : slots.active.get(track);
+  queueClipChanges(new Map([[track, selected?.clip === clip ? null : { scene: scene, clip: clip }]]));
+}
+
+function syncLauncherPlayback(){
+  var { active, queued } = performanceSlots();
+  var queuedScenes = new Set();
+  launcherSlots.forEach(function(slot){
+    var run = active.get(slot.track);
+    var pending = queued.get(slot.track);
+    var isPlaying = run?.clip === slot.clip && liveClip(slot.track, run);
+    var willStart = pending?.clip === slot.clip && liveClip(slot.track, pending);
+    var willStop = isPlaying && queued.has(slot.track) && !willStart;
+    if (willStart) queuedScenes.add(slot.scene);
+    var status = willStart ? '起動待ち' : willStop ? '停止待ち' : isPlaying ? '再生中' : '';
+    if (slot.state.textContent === status) return;
+    slot.cell.toggleAttribute('data-playing', isPlaying);
+    slot.cell.toggleAttribute('data-queued', willStart || willStop);
+    slot.launch.classList.toggle('active', isPlaying);
+    var stop = willStart || (isPlaying && !willStop);
+    slot.launch.textContent = stop ? '■ ' + slot.clip.bars + '小節' : '▶ ' + slot.clip.bars + '小節';
+    slot.launch.setAttribute('aria-label', slot.label + (stop ? ' 停止' : ' 再生'));
+    slot.launch.setAttribute('aria-pressed', String(isPlaying));
+    slot.state.textContent = status;
+  });
+  launcherSceneHeaders.forEach(function(item){
+    item.cell.toggleAttribute('data-queued', queuedScenes.has(item.scene));
+  });
+}
+
+function refreshLauncher(){
+  var grid = $('launcherGrid');
+  var scroll = $('launcherScroll');
+  var left = scroll.scrollLeft;
+  var focus = grid.contains(document.activeElement) ? document.activeElement.dataset.launcherFocus : null;
+  grid.replaceChildren();
+  launcherSlots = [];
+  launcherSceneHeaders = [];
+  $('btnAddScene').disabled = state.scenes.length >= MAX_SCENES;
+  scroll.hidden = !state.scenes.length;
+  $('launcherStatus').textContent = state.scenes.length ? '' : 'シーンを追加するとクリップを登録できます。';
+  syncPerformanceGates();
+  if (!state.scenes.length) return;
+
+  var heading = grid.createTHead().insertRow();
+  var trackHeader = document.createElement('th');
+  trackHeader.scope = 'col';
+  trackHeader.textContent = 'トラック';
+  heading.appendChild(trackHeader);
+  state.scenes.forEach(function(scene, index){
+    var cell = document.createElement('th');
+    cell.scope = 'col';
+    var controls = document.createElement('div');
+    controls.className = 'launcher-slot';
+    var launch = launcherButton('▶ ' + scene.name, scene.name + ' を再生', function(){ launchScene(scene); });
+    launch.dataset.launcherFocus = 'scene-' + index;
+    var edit = launcherButton('編集', scene.name + ' を編集', function(){ openLauncherEditor(scene); });
+    edit.dataset.launcherFocus = 'scene-edit-' + index;
+    controls.append(launch, edit);
+    cell.appendChild(controls);
+    heading.appendChild(cell);
+    launcherSceneHeaders.push({ scene: scene, cell: cell });
+  });
+  var body = grid.createTBody();
+  state.tracks.forEach(function(track, trackIndex){
+    var row = body.insertRow();
+    var name = document.createElement('th');
+    name.scope = 'row';
+    name.textContent = track.name;
+    row.appendChild(name);
+    state.scenes.forEach(function(scene, sceneIndex){
+      var cell = row.insertCell();
+      if (track.type === 'sample' || track.frozen){
+        cell.textContent = track.frozen ? 'フリーズ中' : '—';
+        return;
+      }
+      var clip = scene.clips[trackIndex];
+      var label = scene.name + ' / ' + track.name;
+      var controls = document.createElement('div');
+      controls.className = 'launcher-slot';
+      if (clip){
+        var launch = launcherButton('▶ ' + clip.bars + '小節', label + ' 再生', function(){
+          toggleClip(track, scene, clip);
+        });
+        launch.setAttribute('aria-pressed', 'false');
+        launch.dataset.launcherFocus = 'clip-' + trackIndex + '-' + sceneIndex;
+        controls.appendChild(launch);
+        var status = document.createElement('small');
+        status.className = 'launcher-state';
+        cell.append(controls, status);
+        launcherSlots.push({ track: track, scene: scene, clip: clip, label: label, cell: cell, state: status, launch: launch });
+      } else cell.appendChild(controls);
+      var edit = launcherButton(clip ? '編集' : '＋ 登録', label + (clip ? ' を編集' : ' にクリップを登録'),
+        function(){ openLauncherEditor(scene, track); });
+      edit.dataset.launcherFocus = 'clip-edit-' + trackIndex + '-' + sceneIndex;
+      controls.appendChild(edit);
+    });
+  });
+  scroll.scrollLeft = left;
+  if (focus) grid.querySelector('[data-launcher-focus="' + focus + '"]')?.focus({ preventScroll: true });
+  syncLauncherPlayback();
+}
+
+function syncClipBarChoices(preferred = 1){
+  var bars = $('launcherBars');
+  var available = barCount(state.stepCount) - Number($('launcherStartBar').value) + 1;
+  bars.replaceChildren();
+  for (var length = 1; length <= available; length++) bars.add(new Option(length, length));
+  bars.value = String(Math.min(preferred, available));
+}
+
+function openLauncherEditor(scene = null, track = null){
+  var trackIndex = state.tracks.indexOf(track);
+  var clip = track ? scene.clips[trackIndex] : null;
+  launcherEditor = { scene: scene, track: track, focus: document.activeElement.dataset.launcherFocus };
+  $('launcherDialogTitle').textContent = track ? scene.name + ' / ' + track.name : scene ? 'シーンを編集' : 'シーンを追加';
+  $('launcherSceneFields').hidden = !!track;
+  $('launcherClipFields').hidden = !track;
+  $('launcherRemove').hidden = track ? !clip : !scene;
+  var name = $('launcherSceneName');
+  name.maxLength = MAX_SCENE_NAME;
+  name.required = !track;
+  name.value = scene?.name ?? 'シーン ' + (state.scenes.length + 1);
+  name.setCustomValidity('');
+  if (track){
+    var start = $('launcherStartBar');
+    var max = barCount(state.stepCount);
+    start.replaceChildren();
+    for (var bar = 1; bar <= max; bar++) start.add(new Option(bar, bar));
+    start.value = String(Math.min(clip?.startBar ?? 1, max));
+    syncClipBarChoices(clip?.bars);
+  }
+  $('launcherSave').textContent = track ? '範囲をコピーして登録' : '保存';
+  $('launcherDialog').showModal();
+  (track ? $('launcherStartBar') : name).focus();
+}
+
+function closeLauncherEditor(){
+  var focus = launcherEditor.focus;
+  $('launcherDialog').close();
+  launcherEditor = null;
+  var opener = focus && $('launcherGrid').querySelector('[data-launcher-focus="' + focus + '"]');
+  (opener || $('btnAddScene')).focus({ preventScroll: true });
+}
+
+function bindLauncher(){
+  $('performanceMode').onchange = function(){ setPerformanceMode(this.checked); };
+  $('btnAddScene').onclick = function(){ openLauncherEditor(); };
+  $('launcherStartBar').onchange = function(){ syncClipBarChoices(Number($('launcherBars').value)); };
+  $('launcherSceneName').oninput = function(){ this.setCustomValidity(''); };
+  $('launcherCancel').onclick = closeLauncherEditor;
+  $('launcherDialog').oncancel = function(event){ event.preventDefault(); closeLauncherEditor(); };
+  $('launcherForm').onsubmit = function(event){
+    event.preventDefault();
+    var { scene, track } = launcherEditor;
+    var nameField = $('launcherSceneName');
+    var name = nameField.value.trim();
+    if (!track && !name){
+      nameField.setCustomValidity('シーン名を入力してください。');
+      nameField.reportValidity();
+      return;
+    }
+    editProject(function(){
+      if (track){
+        scene.clips[state.tracks.indexOf(track)] = captureClip(track, Number($('launcherStartBar').value),
+          Number($('launcherBars').value));
+      } else if (scene) scene.name = name;
+      else state.scenes.push({ name: name, clips: state.tracks.map(function(){ return null; }) });
+      refreshLauncher();
+    });
+    closeLauncherEditor();
+  };
+  $('launcherRemove').onclick = function(){
+    var { scene, track } = launcherEditor;
+    editProject(function(){
+      if (track) scene.clips[state.tracks.indexOf(track)] = null;
+      else state.scenes.splice(state.scenes.indexOf(scene), 1);
+      refreshLauncher();
+    });
+    closeLauncherEditor();
+  };
+}
+
 /* ---------- イベント結線・初期化 ---------- */
 function bind(){
+  bindLauncher();
   bindHarmony();
   $('btnAiImport').onclick = function(){
     syncAiTargets();
@@ -6627,9 +7127,7 @@ function bind(){
   $('btnAddTrack').onclick = trackEdit(function(){
     if (state.tracks.length >= MAX_TRACKS) return;
     var track = createTrack($('trackType').value);
-    state.tracks.push(track);
-    mountTrack(track);
-    syncTrackList();
+    appendTrack(track);
     refreshTrackGrid(track);
     markedColumn = -1;
     trackViews.get(track).section.querySelector('.rename-track').focus();
