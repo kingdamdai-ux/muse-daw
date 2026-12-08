@@ -174,6 +174,13 @@
 
   <section aria-labelledby="mixerTitle">
     <h2 id="mixerTitle">ミキサー</h2>
+    <div class="row" role="group" aria-label="オートメーション">
+      <label><input type="checkbox" id="automationEnabled"> オートメーション</label>
+      <button id="btnAutomationWrite" type="button" aria-pressed="false">記録開始</button>
+      <button id="btnAutomationClear" type="button">カーブをクリア</button>
+      <output id="automationStatus" aria-live="polite"></output>
+    </div>
+    <p class="small">再生中にトラックの音量・パン・リバーブセンドを操作して記録します。リード中のスライダーは手動設定値を表示します。</p>
     <div class="mixer-layout">
       <div id="mixerChannels" class="mixer-channels" tabindex="0" role="group" aria-label="トラック"></div>
       <div class="mixer-strip mixer-master" role="group" aria-label="マスター">
@@ -409,10 +416,12 @@ var EQ_BANDS = [
 ];
 var DEFAULT_EQ = { low: 0, mid: 0, high: 0 };
 var MAX_EQ_GAIN = 12;
+var AUTOMATION_KEYS = ['vol', 'pan', 'reverbSend'];
 
 function createTrack(type){
   var track = { type: type, name: TRACK_NAMES[type], mute: false, solo: false,
-                eq: Object.assign({}, DEFAULT_EQ), reverbSend: 0 };
+                eq: Object.assign({}, DEFAULT_EQ), reverbSend: 0,
+                vol: 1, pan: 0, automation: {} };
   if (type === 'drum') track.parts = emptyDrums();
   else {
     track.notes = {};
@@ -441,6 +450,7 @@ var state = {
   compressor: Object.assign({}, DEFAULT_COMPRESSOR),
   limiter: Object.assign({}, DEFAULT_LIMITER),
   chorus: Object.assign({}, DEFAULT_CHORUS),
+  automationEnabled: false,
   tracks: Object.keys(TRACK_NAMES).map(createTrack),
 };
 // ピアノロールの notes は { "midi:tick": velocity }。
@@ -683,7 +693,7 @@ function buildGraph(c, withMeters = false){
   var inputs = new Map();
   var channels = new Map();
 
-  function trackInput(source, destination){
+  function trackInput(source, destination, delayDestination, sendDestination){
     var gain = c.createGain();
     gain.gain.value = source.vol;
     var pan = c.createStereoPanner ? c.createStereoPanner() : null;
@@ -693,6 +703,8 @@ function buildGraph(c, withMeters = false){
     }
     var output = pan || gain;
     output.connect(destination);
+    if (delayDestination) output.connect(delayDestination);
+    if (sendDestination) output.connect(sendDestination);
     return { gain: gain, pan: pan, meter: withMeters ? stereoMeter(c, output) : null };
   }
 
@@ -708,10 +720,18 @@ function buildGraph(c, withMeters = false){
     filters[1].connect(filters[2]);
     var equalized = filters[2];
     var send = c.createGain();
-    equalized.connect(mix);
-    equalized.connect(delaySend);
-    equalized.connect(send);
+    send.gain.value = track.reverbSend;
     send.connect(verb);
+    if (track.type === 'drum'){
+      // パートごとのミックスを維持したまま、ドラム全体を操作する。
+      var drumBus = trackInput(track, mix, delaySend, send);
+      equalized.connect(drumBus.gain);
+      inputs.set(track, drumBus);
+    } else {
+      equalized.connect(mix);
+      equalized.connect(delaySend);
+      equalized.connect(send);
+    }
     sources.forEach(function(source){
       inputs.set(source, trackInput(source, filters[0]));
     });
@@ -724,7 +744,13 @@ function buildGraph(c, withMeters = false){
     EQ_BANDS.forEach(function(band, index){
       channel.filters[index].gain.value = track.eq[band.key];
     });
-    channel.send.gain.value = track.reverbSend;
+  }
+
+  function automationParam(track, key){
+    var input = inputs.get(track);
+    if (key === 'vol') return input.gain.gain;
+    if (key === 'pan') return input.pan?.pan;
+    return channels.get(track).send.gain;
   }
 
   function syncTracks(){
@@ -737,6 +763,12 @@ function buildGraph(c, withMeters = false){
         if (input.pan) input.pan.disconnect();
         inputs.delete(source);
       });
+      if (track.type === 'drum'){
+        var bus = inputs.get(track);
+        bus.gain.disconnect();
+        if (bus.pan) bus.pan.disconnect();
+        inputs.delete(track);
+      }
       channel.filters.forEach(function(filter){ filter.disconnect(); });
       channel.send.disconnect();
       channels.delete(track);
@@ -775,7 +807,7 @@ function buildGraph(c, withMeters = false){
   syncTracks();
   applyFx();
   return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx,
-           applyTrackFx: applyTrackFx, masterMeter: masterMeter };
+           applyTrackFx: applyTrackFx, automationParam: automationParam, masterMeter: masterMeter };
 }
 
 function syncTrackInput(source){
@@ -826,6 +858,103 @@ function scheduleTick(c, g, tick, time){
   });
 }
 
+/* ---------- オートメーション ---------- */
+var automationWriting = false;
+var automationWriteValues = new WeakMap();
+var scheduledPositions = [];
+
+function automationValue(points, tick){
+  var right = points.findIndex(function(point){ return point.tick > tick; });
+  if (right === -1) return points[points.length - 1].value;
+  if (right === 0) return points[0].value;
+  var a = points[right - 1], b = points[right];
+  return a.value + (b.value - a.value) * (tick - a.tick) / (b.tick - a.tick);
+}
+
+function scheduleAutomation(g, tick, time){
+  if (!state.automationEnabled) return;
+  state.tracks.forEach(function(track){
+    AUTOMATION_KEYS.forEach(function(key){
+      var points = track.automation[key];
+      if (points) g.automationParam(track, key)?.setValueAtTime(automationValue(points, tick), time);
+    });
+  });
+}
+
+function audiblePosition(now){
+  // 先読み済みの位置のうち、実際に鳴り始めた最後の tick を使う。
+  while (scheduledPositions.length > 1 && scheduledPositions[1].time <= now){
+    scheduledPositions.shift();
+  }
+  var position = scheduledPositions[0];
+  return position?.time <= now ? position : null;
+}
+
+function refreshAutomationParam(track, key){
+  if (!graph) return;
+  var param = graph.automationParam(track, key);
+  if (!param) return;
+  var now = ctx.currentTime;
+  var position = playing && audiblePosition(now);
+  var points = state.automationEnabled && playing && track.automation[key];
+  param.cancelScheduledValues(now);
+  param.setValueAtTime(position && points ? automationValue(points, position.tick) : track[key], now);
+  if (points){
+    scheduledPositions.forEach(function(next){
+      if (next.time > now) param.setValueAtTime(automationValue(points, next.tick), next.time);
+    });
+  }
+}
+
+function refreshAutomation(){
+  state.tracks.forEach(function(track){
+    AUTOMATION_KEYS.forEach(function(key){ refreshAutomationParam(track, key); });
+  });
+}
+
+function setAutomatableValue(track, key, value){
+  var position = automationWriting && playing && !countingIn && audiblePosition(ctx.currentTime);
+  if (position){
+    var points = track.automation[key] ?? (track.automation[key] = [{ tick: 0, value: track[key] }]);
+    var index = points.findIndex(function(point){ return point.tick >= position.tick; });
+    var point = { tick: position.tick, value: value };
+    if (index === -1) points.push(point);
+    else points.splice(index, Number(points[index].tick === point.tick), point);
+    var values = automationWriteValues.get(track) || {};
+    values[key] = value;
+    automationWriteValues.set(track, values);
+    syncAutomationControls();
+  } else {
+    track[key] = value;
+  }
+  refreshAutomationParam(track, key);
+}
+
+function automationControlValue(track, key){
+  return automationWriteValues.get(track)?.[key] ?? track[key];
+}
+
+function stopAutomationWrite(){
+  automationWriting = false;
+  automationWriteValues = new WeakMap();
+  state.tracks.forEach(function(track){
+    syncSourceControls(track);
+    syncReverbSendControl(track);
+  });
+}
+
+function syncAutomationControls(){
+  var hasCurves = state.tracks.some(function(track){ return Object.keys(track.automation).length > 0; });
+  $('automationEnabled').checked = state.automationEnabled;
+  $('btnAutomationWrite').disabled = !state.automationEnabled;
+  $('btnAutomationWrite').textContent = automationWriting ? '記録停止' : '記録開始';
+  $('btnAutomationWrite').setAttribute('aria-pressed', String(automationWriting));
+  $('btnAutomationClear').disabled = !hasCurves;
+  $('automationStatus').textContent = automationWriting
+    ? (playing && !countingIn ? '記録中' : '再生待ち')
+    : (state.automationEnabled ? 'リード' : 'オフ');
+}
+
 /* ---------- スケジューラ ---------- */
 var playing = false, currentTick = 0, nextTime = 0, timer = null;
 var countingIn = false;
@@ -871,6 +1000,7 @@ function schedulerTick(){
     nextTime = ctx.currentTime;
     $('btnPlay').textContent = '▶ 再生中…';
     setStatus('再生中です。');
+    syncAutomationControls();
   }
   var start = loopStartTick(), end = loopEndTick();
   if (currentTick < start || currentTick >= end) currentTick = start;
@@ -879,7 +1009,10 @@ function schedulerTick(){
       var beat = currentTick / TICKS_PER_BEAT;
       scheduleClick(nextTime, beat % BEATS_PER_BAR === 0, metronomeGate);
     }
+    scheduleAutomation(graph, currentTick, nextTime);
     scheduleTick(ctx, graph, currentTick, nextTime);
+    scheduledPositions.push({ tick: currentTick, time: nextTime });
+    audiblePosition(ctx.currentTime);
     markPosition(currentTick);
     nextTime += stepDur() / TICKS_PER_STEP;
     currentTick++;
@@ -890,6 +1023,7 @@ function startPlay(){
   ensureCtx();
   if (playing) return;
   playing = true;
+  scheduledPositions.length = 0;
   currentTick = loopStartTick();
   nextTime = ctx.currentTime + 0.06;
   // クリックはライブ再生専用。書き出しに使うグラフには接続しない。
@@ -908,6 +1042,7 @@ function startPlay(){
     nextTime += BEATS_PER_BAR * beatDuration;
   }
   timer = setInterval(schedulerTick, 25);
+  syncAutomationControls();
   $('btnPlay').textContent = countingIn ? '▶ カウントイン中…' : '▶ 再生中…';
   setStatus(countingIn ? 'カウントイン中です。' : '再生中です。');
 }
@@ -922,6 +1057,11 @@ function stopPlay(){
   }
   $('btnPlay').textContent = '▶ 再生';
   clearStepMarks();
+  finishRangeEdit();
+  stopAutomationWrite();
+  scheduledPositions.length = 0;
+  refreshAutomation();
+  syncAutomationControls();
   setStatus('停止しました。');
 }
 
@@ -1416,6 +1556,7 @@ function projectSnapshot(){
   return {
     stepCount: state.stepCount,
     ticksPerStep: TICKS_PER_STEP,
+    automationEnabled: state.automationEnabled,
     gridSnap: state.gridSnap,
     loop: state.loop ? Object.assign({}, state.loop) : null,
     bpm: state.bpm, swing: state.swing, master: state.master,
@@ -1427,7 +1568,8 @@ function projectSnapshot(){
     chorus: Object.assign({}, state.chorus),
     tracks: state.tracks.map(function(track){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
-                   eq: Object.assign({}, track.eq), reverbSend: track.reverbSend };
+                   eq: Object.assign({}, track.eq), reverbSend: track.reverbSend,
+                   vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
       if (track.type === 'drum'){
         data.parts = track.parts.map(function(part){
           var saved = Object.assign({}, part, { steps: part.steps.slice(), velocities: Object.assign({}, part.velocities) });
@@ -1455,6 +1597,9 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p){
+  automationWriting = false;
+  automationWriteValues = new WeakMap();
+  state.automationEnabled = p.automationEnabled ?? false;
   var tickScale = p.ticksPerStep === TICKS_PER_STEP ? 1 : TICKS_PER_STEP;
   state.stepCount = p.stepCount === MAX_STEPS ? MAX_STEPS : DEFAULT_STEPS;
   state.gridSnap = GRID_SNAP_OPTIONS.includes(p.gridSnap) ? p.gridSnap : TICKS_PER_STEP;
@@ -1479,6 +1624,9 @@ function applyProject(p){
     track.solo = !!saved.solo;
     Object.assign(track.eq, saved.eq);
     track.reverbSend = saved.reverbSend ?? 0;
+    track.vol = saved.vol ?? track.vol;
+    track.pan = saved.pan ?? track.pan;
+    track.automation = structuredClone(saved.automation ?? {});
     if (track.type === 'drum'){
       track.parts.forEach(function(part){
         var source = saved.parts.find(function(item){ return item.id === part.id; });
@@ -1494,8 +1642,6 @@ function applyProject(p){
       });
     } else {
       track.notes = restoreNotes(saved, tickScale);
-      track.vol = saved.vol ?? track.vol;
-      track.pan = saved.pan ?? track.pan;
       if (track.type === 'synth'){
         track.waveform = saved.waveform ?? track.waveform;
         track.octave = saved.octave ?? track.octave;
@@ -1506,6 +1652,7 @@ function applyProject(p){
   $('tracks').replaceChildren();
   state.tracks.forEach(mountTrack);
   syncTrackList();
+  refreshAutomation();
   syncControls();
   refreshSequence();
 }
@@ -1637,6 +1784,19 @@ function validLoop(loop, steps){
     loop.start >= 0 && loop.start <= loop.end && loop.end < steps;
 }
 
+function validAutomation(curves){
+  return curves && typeof curves === 'object' && !Array.isArray(curves) &&
+    Object.entries(curves).every(function([key, points]){
+      return AUTOMATION_KEYS.includes(key) && Array.isArray(points) &&
+        points.length > 0 && points.length <= MAX_TICKS &&
+        points.every(function(point, index){
+          return point && Number.isInteger(point.tick) && inRange(point.tick, 0, MAX_TICKS - 1) &&
+            (index === 0 || points[index - 1].tick < point.tick) &&
+            inRange(point.value, key === 'pan' ? -1 : 0, 1);
+        });
+    });
+}
+
 function parseProject(json){
   var project = JSON.parse(json);
   if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 60, 180) ||
@@ -1678,6 +1838,10 @@ function parseProject(json){
         !inRange(chorus.depth, 0, 8) || !inRange(chorus.rate, 0.1, 5)))){
     throw new Error('コンプレッサーまたはコーラスの設定が不正です。');
   }
+  if (project.automationEnabled !== undefined &&
+      (!tickFormat || typeof project.automationEnabled !== 'boolean')){
+    throw new Error('オートメーションの設定が不正です。');
+  }
   if (project.tracks !== undefined){
     if (!tickFormat || !Array.isArray(project.tracks) || project.tracks.length > MAX_TRACKS){
       throw new Error('トラック一覧の形式が不正です。');
@@ -1697,8 +1861,16 @@ function parseProject(json){
       if (track.reverbSend !== undefined && !inRange(track.reverbSend, 0, 1)){
         throw new Error('トラックのリバーブセンド量が不正です。');
       }
-      if (track.type === 'drum') validateDrumParts(track.parts, storedPositions, tickFormat);
-      else validatePitchedTrack(track, track.type, storedPositions, tickFormat);
+      if (track.automation !== undefined && !validAutomation(track.automation)){
+        throw new Error('オートメーションのカーブが不正です。');
+      }
+      if (track.type === 'drum'){
+        if ((track.vol !== undefined && !inRange(track.vol, 0, 1)) ||
+            (track.pan !== undefined && !inRange(track.pan, -1, 1))){
+          throw new Error('ドラムトラックの音量またはパンが不正です。');
+        }
+        validateDrumParts(track.parts, storedPositions, tickFormat);
+      } else validatePitchedTrack(track, track.type, storedPositions, tickFormat);
     });
   } else {
     validateDrumParts(project.drums, storedPositions, tickFormat);
@@ -1802,8 +1974,11 @@ function exportWav(){
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
   var g = buildGraph(off);
   var tickDuration = stepDur() / TICKS_PER_STEP;
-  for (var tick = 0; tick < state.stepCount * TICKS_PER_STEP; tick++)
-    scheduleTick(off, g, tick, tick * tickDuration);
+  for (var tick = 0; tick < state.stepCount * TICKS_PER_STEP; tick++){
+    var time = tick * tickDuration;
+    scheduleAutomation(g, tick, time);
+    scheduleTick(off, g, tick, time);
+  }
   off.startRendering().then(function(buf){
     var blob = encodeWav(buf);
     var a = document.createElement('a');
@@ -1995,8 +2170,8 @@ var lastMeterFrame = 0;
 function syncSourceControls(source){
   [editorMixerControls.get(source), stripMixerControls.get(source)].forEach(function(controls){
     if (!controls) return;
-    controls.vol.value = Math.round(source.vol * 100);
-    controls.pan.value = Math.round(source.pan * 100);
+    controls.vol.value = Math.round(automationControlValue(source, 'vol') * 100);
+    controls.pan.value = Math.round(automationControlValue(source, 'pan') * 100);
     if (controls.volValue) controls.volValue.textContent = controls.vol.value + '%';
     if (controls.panValue) controls.panValue.textContent = panLabel(Number(controls.pan.value));
   });
@@ -2006,9 +2181,13 @@ function bindSourceControls(source, controls, views){
   views.set(source, controls);
   ['vol', 'pan'].forEach(function(key){
     bindRange(controls[key], function(){
-      source[key] = Number(this.value) / 100;
+      var value = Number(this.value) / 100;
+      if (source.automation) setAutomatableValue(source, key, value);
+      else {
+        source[key] = value;
+        syncTrackInput(source);
+      }
       syncSourceControls(source);
-      syncTrackInput(source);
     });
   });
   syncSourceControls(source);
@@ -2026,9 +2205,9 @@ function syncMixerChannels(){
   var strips = document.createDocumentFragment();
   stripMixerControls.clear();
   state.tracks.forEach(function(track){
-    var sources = track.type === 'drum' ? track.parts : [track];
+    var sources = track.type === 'drum' ? [track].concat(track.parts) : [track];
     sources.forEach(function(source, index){
-      var name = track.name + (track.type === 'drum' ? ' / ' + DRUMS[index].label : '');
+      var name = track.name + (index ? ' / ' + DRUMS[index - 1].label : '');
       var strip = $('mixerStrip').content.firstElementChild.cloneNode(true);
       strip.setAttribute('aria-label', name);
       var heading = strip.querySelector('h3');
@@ -2110,6 +2289,12 @@ function bindPitchedControls(track, controls){
   }
 }
 
+function syncReverbSendControl(track){
+  var send = trackViews.get(track).reverbSend;
+  send.value = Math.round(automationControlValue(track, 'reverbSend') * 100);
+  send.parentElement.querySelector('strong').textContent = send.value + '%';
+}
+
 function mountTrackEffects(track, section){
   var effects = $('trackEffects').content.firstElementChild.cloneNode(true);
   EQ_BANDS.forEach(function(band){
@@ -2124,13 +2309,11 @@ function mountTrackEffects(track, section){
     });
   });
   var send = effects.querySelector('[name="reverbSend"]');
-  var sendValue = send.parentElement.querySelector('strong');
-  send.value = Math.round(track.reverbSend * 100);
-  sendValue.textContent = send.value + '%';
+  trackViews.get(track).reverbSend = send;
+  syncReverbSendControl(track);
   bindRange(send, function(){
-    track.reverbSend = Number(this.value) / 100;
-    sendValue.textContent = this.value + '%';
-    if (graph) graph.applyTrackFx(track);
+    setAutomatableValue(track, 'reverbSend', Number(this.value) / 100);
+    syncReverbSendControl(track);
   });
   section.querySelector('.track-actions').after(effects);
 }
@@ -2180,6 +2363,7 @@ function mountTrack(track){
 function syncTrackList(){
   if (graph) graph.syncTracks();
   syncMixerChannels();
+  syncAutomationControls();
   $('btnAddTrack').disabled = state.tracks.length >= MAX_TRACKS;
 }
 
@@ -2187,6 +2371,24 @@ function syncTrackList(){
 function bind(){
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
   $('btnStop').onclick = stopPlay;
+  $('automationEnabled').onchange = trackEdit(function(){
+    state.automationEnabled = this.checked;
+    if (!this.checked) stopAutomationWrite();
+    refreshAutomation();
+    syncAutomationControls();
+  });
+  $('btnAutomationWrite').onclick = function(){
+    finishRangeEdit();
+    if (automationWriting) stopAutomationWrite();
+    else automationWriting = true;
+    syncAutomationControls();
+  };
+  $('btnAutomationClear').onclick = trackEdit(function(){
+    if (automationWriting) stopAutomationWrite();
+    state.tracks.forEach(function(track){ track.automation = {}; });
+    refreshAutomation();
+    syncAutomationControls();
+  });
   $('btnUndo').onclick = function(){ restoreHistory(undoStack, redoStack, '元に戻しました。'); };
   $('btnRedo').onclick = function(){ restoreHistory(redoStack, undoStack, 'やり直しました。'); };
   $('btnDemo').onclick = trackEdit(loadDemo);
