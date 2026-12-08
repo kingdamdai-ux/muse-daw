@@ -35,6 +35,10 @@
   input[type=range]{vertical-align:middle}
   input[type=text]{background:#12151a;color:var(--text);border:1px solid var(--line);
     border-radius:6px;padding:6px 8px;font-size:13px}
+  #aiImportDialog{width:min(520px, calc(100% - 48px))}
+  #aiImportForm .row{margin-top:12px}
+  #aiNotes,#aiCopyFallback{box-sizing:border-box;width:100%;resize:vertical;background:#12151a;
+    color:var(--text);border:1px solid var(--line);border-radius:6px;padding:8px}
   select{background:#12151a;color:var(--text);border:1px solid var(--line);
     border-radius:6px;padding:5px 6px;font-size:13px}
   .row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
@@ -74,9 +78,9 @@
   #tracks .current-track{border-color:var(--accent2)}
   .cell.shortcut-selected::after{content:"";position:absolute;inset:2px;border:2px solid var(--accent2);
     border-radius:2px;pointer-events:none}
-  #shortcutHelp{max-width:calc(100% - 32px);background:var(--panel);color:var(--text);
+  #shortcutHelp,#aiImportDialog{max-width:calc(100% - 32px);background:var(--panel);color:var(--text);
     border:1px solid var(--line);border-radius:10px}
-  #shortcutHelp::backdrop{background:#0009}
+  #shortcutHelp::backdrop,#aiImportDialog::backdrop{background:#0009}
   #shortcutHelp dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px}
   #shortcutHelp dd{margin:0}
   .cell.velocity-selected{box-shadow:inset 0 0 0 2px var(--accent2)}
@@ -488,10 +492,45 @@
     <ul id="projectList"></ul>
   </section>
 
+  <section id="aiPattern" aria-labelledby="aiPatternTitle">
+    <h2 id="aiPatternTitle">AI打ち込み</h2>
+    <div class="row">
+      <button id="btnAiImport" aria-haspopup="dialog">ノートを一括インポート</button>
+      <button id="btnAiCopyText">コンテキストをコピー（テキスト）</button>
+      <button id="btnAiCopyJson">コンテキストをコピー（JSON）</button>
+    </div>
+    <div class="status" id="aiStatus" role="status"></div>
+    <textarea id="aiCopyFallback" aria-label="コピー用コンテキスト" rows="6" readonly hidden></textarea>
+  </section>
+
 </main>
 <footer>
   muse-daw — 単一HTMLファイルのブラウザDAW。外部ライブラリ不使用。GitHub Pagesでもそのまま公開できます。
 </footer>
+
+<dialog id="aiImportDialog" aria-labelledby="aiImportTitle">
+  <h2 id="aiImportTitle">ノートを一括インポート</h2>
+  <form id="aiImportForm">
+    <label for="aiNotes">ノートのJSON</label>
+    <p id="aiFormat">ノート配列または { "notes": [...] } を貼り付けます。step は0始まりの16分音符位置です。
+      tick（1拍＝12）でも指定できます。midi は0〜127、velocity は1〜127（省略時100）です。</p>
+    <textarea id="aiNotes" aria-describedby="aiFormat" rows="7" cols="48" required autofocus placeholder='[{"midi":60,"step":0,"velocity":100}]'></textarea>
+    <div class="row">
+      <label>取り込み方法
+        <select id="aiImportMode">
+          <option value="new">別レーンを追加</option>
+          <option value="overwrite">既存トラックのノートをすべて上書き</option>
+        </select>
+      </label>
+      <label>取り込み先 <select id="aiImportTarget"></select></label>
+    </div>
+    <div class="row">
+      <button id="btnAiApply" class="primary">インポート</button>
+      <button type="button" id="btnAiCancel">キャンセル</button>
+    </div>
+    <div class="status" id="aiImportStatus" role="alert"></div>
+  </form>
+</dialog>
 
 <dialog id="shortcutHelp" aria-labelledby="shortcutTitle">
   <h2 id="shortcutTitle">キーボードショートカット</h2>
@@ -2853,6 +2892,7 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p){
+  if (aiControls.dialog.open) aiControls.dialog.close();
   stopFrozenPlayback();
   releaseMidiNotes();
   state.midiEnabled = p.midiEnabled === true;
@@ -3315,6 +3355,212 @@ async function importProject(file){
   }
   editProject(function(){ applyProject(project); });
   status.textContent = 'JSONをインポートしました。';
+}
+
+/* ---------- AI打ち込み ---------- */
+var aiControls = {
+  dialog: /** @type {HTMLDialogElement} */ ($('aiImportDialog')),
+  mode: /** @type {HTMLSelectElement} */ ($('aiImportMode')),
+  target: /** @type {HTMLSelectElement} */ ($('aiImportTarget')),
+  notes: /** @type {HTMLTextAreaElement} */ ($('aiNotes')),
+  apply: /** @type {HTMLButtonElement} */ ($('btnAiApply')),
+  fallback: /** @type {HTMLTextAreaElement} */ ($('aiCopyFallback'))
+};
+
+function parseAiNotes(text, maxTick){
+  var data = JSON.parse(text);
+  var input = Array.isArray(data) ? data : data?.notes;
+  if (!Array.isArray(input) || !input.length) throw new Error('ノート配列を入力してください。');
+
+  var notes = {};
+  var counts = { midi: 0, position: 0, velocity: 0, skipped: 0, duplicate: 0 };
+  function normalize(value, min, max, field){
+    var result = Math.min(max, Math.max(min, Math.round(value)));
+    if (result !== value) counts[field]++;
+    return result;
+  }
+  input.forEach(function(note){
+    if (!note || !Number.isFinite(note.midi)){
+      counts.skipped++;
+      return;
+    }
+    var position = note.tick ?? note.step;
+    if (!Number.isFinite(position)){
+      counts.skipped++;
+      return;
+    }
+    if (note.tick == null) position *= TICKS_PER_STEP;
+    var midi = normalize(note.midi, 0, 127, 'midi');
+    var tick = normalize(position, 0, maxTick, 'position');
+    var velocity = note.velocity === undefined ? DEFAULT_VELOCITY :
+      normalize(Number.isFinite(note.velocity) ? note.velocity : DEFAULT_VELOCITY, 1, MAX_VELOCITY, 'velocity');
+    if (note.velocity !== undefined && !Number.isFinite(note.velocity)) counts.velocity++;
+    var key = midi + ':' + tick;
+    if (Object.hasOwn(notes, key)) counts.duplicate++;
+    notes[key] = velocity;
+  });
+  if (!Object.keys(notes).length) throw new Error('midi と step または tick を数値で指定してください。有効なノートがありません。');
+  return { notes: notes, counts: counts };
+}
+
+function syncAiTargets(){
+  var select = aiControls.target;
+  select.replaceChildren();
+  var overwrite = aiControls.mode.value === 'overwrite';
+  if (overwrite){
+    state.tracks.forEach(function(track, index){
+      if ((track.type === 'synth' || track.type === 'bass') && !track.frozen && !freezePending.has(track)){
+        select.add(new Option((index + 1) + '. ' + track.name, String(index)));
+      }
+    });
+  } else {
+    ['synth', 'bass'].forEach(function(type){ select.add(new Option(TRACK_NAMES[type], type)); });
+  }
+  var unavailable = overwrite ? !select.options.length : state.tracks.length >= MAX_TRACKS;
+  select.disabled = aiControls.apply.disabled = unavailable;
+  $('aiImportStatus').textContent = unavailable ?
+    (overwrite ? '編集できるシンセ／ベースがありません。' : 'トラック数が上限に達しました。') : '';
+}
+
+function applyAiImport(event){
+  event.preventDefault();
+  var overwrite = aiControls.mode.value === 'overwrite';
+  var target = aiControls.target.value;
+  var track = overwrite && target !== '' ? state.tracks[Number(target)] : null;
+  var unavailable = overwrite ?
+    !track || !['synth', 'bass'].includes(track.type) || track.frozen || freezePending.has(track) :
+    state.tracks.length >= MAX_TRACKS || !['synth', 'bass'].includes(target);
+  if (unavailable){
+    syncAiTargets();
+    return;
+  }
+
+  var parsed;
+  try {
+    parsed = parseAiNotes(aiControls.notes.value, state.stepCount * TICKS_PER_STEP - 1);
+  } catch (err){
+    $('aiImportStatus').textContent = err instanceof SyntaxError ? 'JSONの構文が不正です。' : err.message;
+    return;
+  }
+
+  if (!overwrite){
+    track = createTrack(target);
+    track.name += '（AI）';
+  }
+  ++projectLoadRequest;
+  editProject(function(){
+    track.notes = parsed.notes;
+    if (!overwrite){
+      state.tracks.push(track);
+      mountTrack(track);
+      syncTrackList();
+    }
+    refreshTrackGrid(track);
+    markedColumn = -1;
+  });
+  aiControls.dialog.close();
+  var labels = { midi: '音程を丸めるかMIDI範囲に補正', position: '位置を丸めるかパターン内に補正',
+                 velocity: 'ベロシティを補正', skipped: '音程・位置が不正なノートを除外',
+                 duplicate: '同じ音程・位置は最後の値を採用' };
+  var corrections = Object.entries(parsed.counts).filter(function([, count]){ return count; })
+    .map(function([field, count]){ return labels[field] + '（' + count + '件）'; });
+  $('aiStatus').textContent = '「' + track.name + '」に' + Object.keys(parsed.notes).length +
+    '音をインポートしました。' + (corrections.length ? corrections.join('、') + '。' : '');
+}
+
+function aiProjectContext(){
+  var ticksPerBar = BEATS_PER_BAR * TICKS_PER_BEAT;
+  var end = state.stepCount * TICKS_PER_STEP;
+  var bars = Array.from({ length: Math.ceil(end / ticksPerBar) }, function(_, index){
+    return { bar: index + 1, tracks: [], chords: [] };
+  });
+  var tracks = state.tracks.map(function(track, index){
+    var id = index + 1;
+    var events = [];
+    if (track.type === 'drum'){
+      track.parts.forEach(function(part){
+        drumHitPositions(part).forEach(function(tick){ events.push({ tick: tick, drum: part.id }); });
+      });
+    } else if (track.type === 'sample'){
+      Object.keys(track.hits).forEach(function(tick){ events.push({ tick: Number(tick) }); });
+    } else {
+      forEachNote(track, function(midi, tick){ events.push({ tick: tick, midi: midi }); });
+    }
+    events = events.filter(function(event){ return event.tick < end; });
+    var byBar = Map.groupBy(events, function(event){ return Math.floor(event.tick / ticksPerBar); });
+    byBar.forEach(function(items, barIndex){
+      var bar = bars[barIndex];
+      var pitches = [...new Set(items.map(function(event){ return event.midi; }))];
+      var summary = { track: id, count: items.length };
+      if (track.type === 'synth' || track.type === 'bass'){
+        summary.notes = pitches.sort(function(a, b){ return a - b; }).map(midiName);
+        var simultaneous = Map.groupBy(items, function(event){ return event.tick; });
+        simultaneous.forEach(function(group, tick){
+          var pitchClasses = [...new Set(group.map(function(event){ return event.midi % 12; }))];
+          if (pitchClasses.length >= 3){
+            bar.chords.push({ track: id, tick: tick, notes: pitchClasses.sort(function(a, b){ return a - b; })
+              .map(function(pitch){ return NOTE_NAMES[pitch]; }) });
+          }
+        });
+      } else if (track.type === 'drum'){
+        summary.drums = Object.fromEntries([...Map.groupBy(items, function(event){ return event.drum; })]
+          .map(function([drum, hits]){ return [drum, hits.length]; }));
+      }
+      bar.tracks.push(summary);
+    });
+    return { id: id, name: track.name, type: track.type, mute: track.mute, solo: track.solo };
+  });
+  bars.forEach(function(bar){ bar.chords.sort(function(a, b){ return a.tick - b.tick || a.track - b.track; }); });
+  return {
+    bpm: state.bpm, timeSignature: BEATS_PER_BAR + '/4', ticksPerBeat: TICKS_PER_BEAT,
+    stepCount: state.stepCount, key: NOTE_NAMES[state.harmony.root], scale: state.harmony.scale,
+    progressionPreset: state.harmony.progression,
+    tracks: tracks, bars: bars,
+    importExample: { notes: [{ midi: 60, step: 0, velocity: DEFAULT_VELOCITY }] }
+  };
+}
+
+function formatAiContext(context){
+  var lines = [
+    'BPM ' + context.bpm + ' / 拍子 ' + context.timeSignature + ' / 全' + context.stepCount + 'ステップ',
+    'キー ' + context.key + ' / スケール ' + context.scale + ' / コード進行プリセット ' + context.progressionPreset,
+    'トラック一覧',
+    ...context.tracks.map(function(track){
+      return track.id + '. ' + track.name + '（' + track.type + (track.mute ? '、ミュート' : '') +
+        (track.solo ? '、ソロ' : '') + '）';
+    }),
+    '小節ごとのノートと同時発音（tickは曲頭から、1拍＝' + context.ticksPerBeat + '）'
+  ];
+  context.bars.forEach(function(bar){
+    var summaries = bar.tracks.map(function(track){
+      var detail = track.notes?.join(' ') || Object.entries(track.drums || {})
+        .map(function([drum, count]){ return drum + '×' + count; }).join(' ');
+      return '#' + track.track + ' ' + track.count + '音 ' + detail;
+    });
+    bar.chords.forEach(function(chord){
+      summaries.push('#' + chord.track + ' tick ' + chord.tick + ' [' + chord.notes.join(' ') + ']');
+    });
+    lines.push(bar.bar + '小節目　' + (summaries.join(' / ') || '発音なし'));
+  });
+  lines.push('インポート例（stepは0始まりの16分音符位置）', JSON.stringify(context.importExample));
+  return lines.join('\n');
+}
+
+async function copyAiContext(format){
+  var context = aiProjectContext();
+  var value = format === 'json' ? JSON.stringify(context, null, 2) : formatAiContext(context);
+  var fallback = aiControls.fallback;
+  try {
+    await navigator.clipboard.writeText(value);
+    fallback.hidden = true;
+    $('aiStatus').textContent = 'コンテキストをコピーしました。';
+  } catch {
+    fallback.value = value;
+    fallback.hidden = false;
+    fallback.focus();
+    fallback.select();
+    $('aiStatus').textContent = '自動コピーできませんでした。選択したテキストをコピーしてください。';
+  }
 }
 
 /* ---------- トラックのフリーズ ---------- */
@@ -4551,7 +4797,7 @@ function editSelectedEvents(duplicate){
 
 function handleShortcut(e){
   var active = document.activeElement;
-  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open ||
+  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open || aiControls.dialog.open ||
       active.isContentEditable || active.matches('textarea, input:not([type=checkbox]):not([type=file])')) return;
 
   var command = e.ctrlKey !== e.metaKey;
@@ -4580,7 +4826,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
@@ -4589,6 +4835,15 @@ function handleShortcut(e){
 /* ---------- イベント結線・初期化 ---------- */
 function bind(){
   bindHarmony();
+  $('btnAiImport').onclick = function(){
+    syncAiTargets();
+    aiControls.dialog.showModal();
+  };
+  aiControls.mode.onchange = syncAiTargets;
+  $('aiImportForm').onsubmit = applyAiImport;
+  $('btnAiCancel').onclick = function(){ aiControls.dialog.close(); };
+  $('btnAiCopyText').onclick = function(){ copyAiContext('text'); };
+  $('btnAiCopyJson').onclick = function(){ copyAiContext('json'); };
   bindSampleCapture();
   bindMidiInput();
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
