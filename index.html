@@ -93,6 +93,10 @@
     border-radius:2px;pointer-events:none}
   #shortcutHelp,#aiImportDialog{max-width:calc(100% - 32px);background:var(--panel);color:var(--text);
     border:1px solid var(--line);border-radius:10px}
+  #midiImportDialog{max-width:min(42rem,90vw);max-height:85vh}
+  #midiImportDialog::backdrop{background:#0009}
+  #midiImportMapping{display:grid;gap:.6rem;max-height:50vh;overflow:auto}
+  #midiImportMapping label{display:grid;gap:.2rem;overflow-wrap:anywhere}
   #shortcutHelp::backdrop,#aiImportDialog::backdrop{background:#0009}
   #shortcutHelp dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px}
   #shortcutHelp dd{margin:0}
@@ -190,7 +194,7 @@
       <button id="btnUndo" disabled>元に戻す</button>
       <button id="btnRedo" disabled>やり直す</button>
       <button id="btnShortcutHelp" aria-haspopup="dialog" aria-keyshortcuts="?">ショートカット</button>
-      <div class="ctl"><label>BPM <output id="bpmVal">120</output></label>
+      <div class="ctl"><label>BPM <output id="bpmVal">120</output> <span id="midiMeter">4/4</span></label>
         <input type="range" id="bpm" min="60" max="180" step="1" value="120"></div>
       <label for="grooveTrack">適用対象</label>
       <select id="grooveTrack"></select>
@@ -222,6 +226,9 @@
       </label>
       <button id="btnExport">WAV書き出し</button>
       <button id="btnExportStems">ステム書き出し</button>
+      <button id="btnImportMidi" aria-haspopup="dialog" title=".mid ファイルをドラッグ＆ドロップでも読み込めます">MIDI読み込み</button>
+      <input type="file" id="midiFile" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
+      <span id="midiImportStatus" role="status"></span>
       <button id="btnExportMidi">MIDI書き出し</button>
       <div>
         <label for="stepCount">ステップ数</label>
@@ -711,6 +718,18 @@
   </form>
 </dialog>
 
+<dialog id="midiImportDialog" aria-labelledby="midiImportTitle">
+  <form id="midiImportForm">
+    <h2 id="midiImportTitle">MIDI読み込み</h2>
+    <p id="midiImportName"></p>
+    <p>取り込み先を指定してください。テンポと拍子はMIDIファイルの設定に切り替わります。</p>
+    <div id="midiImportMapping"></div>
+    <p id="midiImportError" role="alert"></p>
+    <button type="button" id="btnMidiImportCancel">キャンセル</button>
+    <button type="submit">取り込む</button>
+  </form>
+</dialog>
+
 <dialog id="aiImportDialog" aria-labelledby="aiImportTitle">
   <h2 id="aiImportTitle">ノートを一括インポート</h2>
   <form id="aiImportForm">
@@ -1058,10 +1077,18 @@ var MIDI_LANES = {
   pitch: { label: 'ピッチベンド (±2半音)', max: 16383, initial: 8192 },
   cc11: { label: 'エクスプレッション (CC11)', max: 127, initial: 127, controller: 11 },
 };
+Object.assign(MIDI_LANES, {
+  cc7: { label: 'チャンネル音量 (CC7)', max: 127, initial: 127, controller: 7 },
+  cc10: { label: 'パン (CC10)', max: 127, initial: 64, controller: 10 },
+  cc64: { label: 'サステイン (CC64)', max: 127, initial: 0, controller: 64 },
+});
+for (var controller = 0; controller < 128; controller++){
+  MIDI_LANES['cc' + controller] ??= { label: 'CC' + controller, max: 127, initial: 0, controller };
+}
 var MIDI_INTERPOLATIONS = { step: 'ステップ', linear: '直線', curve: '曲線' };
 var MIDI_SAMPLES_PER_TICK = 4;
 function supportsMidiLanes(track){
-  return track.type === 'synth' || track.type === 'bass';
+  return ['synth', 'bass', 'sampler'].includes(track.type);
 }
 
 var AUTOMATION_KEYS = ['vol', 'pan', ...SEND_KEYS];
@@ -1089,6 +1116,78 @@ function createTrack(type){
     }
   }
   return track;
+}
+
+function midiTimelinePoint(points, tick){
+  var lo = 0, hi = points?.length ?? 0;
+  while (lo < hi){
+    var mid = (lo + hi) >>> 1;
+    if (points[mid].tick <= tick) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function secondsBetweenTicks(project, first, end){
+  var points = project.midiTempos;
+  if (!points) return (end - first) * stepDur(project) / TICKS_PER_STEP;
+  if (end < first) return -secondsBetweenTicks(project, end, first);
+  var index = midiTimelinePoint(points, first);
+  var us = points[index - 1]?.us ?? 500000;
+  var elapsed = 0;
+  while (index < points.length && points[index].tick < end){
+    var point = points[index++];
+    elapsed += (point.tick - first) * us;
+    first = point.tick;
+    us = point.us;
+  }
+  return (elapsed + (end - first) * us) / (1000000 * TICKS_PER_BEAT);
+}
+
+function meterAt(project, tick){
+  return project.midiMeters?.[midiTimelinePoint(project.midiMeters, tick) - 1] ??
+    { tick: 0, numerator: BEATS_PER_BAR, denominator: 4 };
+}
+
+function isMeterBeat(tick, meter){
+  var beat = (tick - meter.tick) / (TICKS_PER_BEAT * 4 / meter.denominator);
+  return Math.abs(beat - Math.round(beat)) < 1e-7;
+}
+
+function scheduleMeterClick(tick, time, end){
+  var meters = state.midiMeters;
+  var index = midiTimelinePoint(meters, tick);
+  var meter = meterAt(state, tick);
+  var interval = TICKS_PER_BEAT * 4 / meter.denominator;
+  var beat = Math.ceil((tick - meter.tick) / interval - 1e-7);
+  var position = Math.max(tick, meter.tick + beat * interval);
+  var boundary = Math.min(tick + 1, end);
+  while (true){
+    var next = meters?.[index];
+    if (next && next.tick < boundary && next.tick <= position){
+      meter = next;
+      index++;
+      interval = TICKS_PER_BEAT * 4 / meter.denominator;
+      position = meter.tick;
+      beat = 0;
+    }
+    if (position >= boundary) break;
+    scheduleClick(time + secondsBetweenTicks(state, tick, position), beat % meter.numerator === 0, metronomeGate);
+    position = meter.tick + (++beat) * interval;
+  }
+}
+
+function noteLength(track, midi, tick){
+  return track.noteLengths?.[midi + ':' + tick];
+}
+
+function soundingNoteEnd(track, end, limit){
+  var lane = track.midiAutomation?.cc64;
+  if (midiLaneValue('cc64', lane, end) < 64) return end;
+  for (var i = midiTimelinePoint(lane.points, end); lane.points[i]?.tick < limit; i++){
+    if (lane.points[i].value < 64) return lane.points[i].tick;
+  }
+  return limit;
 }
 
 var DEFAULT_METRONOME = { enabled: false, countIn: false, volume: 0.5 };
@@ -1516,15 +1615,15 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
       stopVoices(now + fade + 0.005);
     };
   }
-  g.gain.setValueAtTime(sustain, t + dur - (tone ? 0 : 0.03));
+  g.gain.setValueAtTime(sustain, t + Math.max(attack + d, dur - (tone ? 0 : 0.03)));
   g.gain.exponentialRampToValueAtTime(0.001 * level, t + dur + release);
   stopVoices(t + dur + release + 0.03);
 }
 
-function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain){
+function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false){
   if (track.type === 'sampler'){
     var zone = samplerZone(track.keymap, midi);
-    if (zone) playSample(c, g, track, time, velocity, zone.sample, dest);
+    if (zone) playSample(c, g, track, time, velocity, zone.sample, dest, gateSample ? duration : null);
     return;
   }
   var bass = track.type === 'bass';
@@ -1535,7 +1634,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   // 短いノートでは、伸ばしたアタックがリリースに重ならないようにする。
   if (duration !== null) extraAttack = Math.min(extraAttack, Math.max(0, duration - 0.048));
   var attack = (tone ? tone.attack / 1000 : 0.008) + extraAttack;
-  if (tone && duration !== null) attack = Math.min(attack, duration * 0.8);
+  if (duration !== null) attack = Math.min(attack, duration * 0.8);
   return playSynth(c, dest, midi, time, duration,
                    bass ? 'triangle' : track.waveform, cutoff, tone?.resonance ?? (bass ? 0.7 : 4),
                    velocity, attack, track.quality, tone, g.midiControls(track));
@@ -2018,8 +2117,14 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
       lfo.connect(mod);
       lfo.start();
       var expression = c.createGain();
-      expression.connect(eqInput);
-      midi = { pitch, lfo, mod, expression, params: { pitch: pitch.offset, cc1: mod.gain, cc11: expression.gain } };
+      var channelVolume = c.createGain();
+      var channelPan = c.createStereoPanner();
+      expression.connect(channelVolume);
+      channelVolume.connect(channelPan);
+      channelPan.connect(eqInput);
+      midi = { pitch, lfo, mod, expression,
+        channelVolume, channelPan, params: { pitch: pitch.offset, cc1: mod.gain, cc11: expression.gain, cc7: channelVolume.gain, cc10: channelPan.pan } };
+
     }
     sources.forEach(function(source){
       inputs.set(source, trackInput(source, midi?.expression ?? eqInput));
@@ -2109,6 +2214,8 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
         midi.lfo.disconnect();
         midi.mod.disconnect();
         midi.expression.disconnect();
+        midi.channelVolume.disconnect();
+        midi.channelPan.disconnect();
       }
       channel.eqInput.disconnect();
       channel.equalized.disconnect();
@@ -2316,7 +2423,6 @@ function audibleTracks(tracks){
 }
 // Trigger times share the same fractional positions and groove as sequenced audio.
 function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick, endTick, pass = 0){
-  var tickDuration = stepDur(project) / TICKS_PER_STEP;
   var hits = new Map();
   targets.forEach(function(target){
     var settings = target.sidechain;
@@ -2347,7 +2453,7 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
       }
       hits.set(trigger, positions.map(function(position){
         var shifted = groovePosition(project, trigger, key, position, firstTick, endTick);
-        return Math.max(c.currentTime, time + (shifted - tick) * tickDuration);
+        return Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, shifted));
       }));
     }
     hits.get(trigger).forEach(function(hitTime){ g.triggerDuck(target, hitTime); });
@@ -2356,8 +2462,7 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
 
 function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project.tracks),
                       firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null, pass = 0, clipPlayback = null){
-  var duration = stepDur(project);
-  var tickDuration = duration / TICKS_PER_STEP;
+  var duration = secondsBetweenTicks(project, tick, tick + TICKS_PER_STEP);
   tracks.forEach(function(track){
     if (track.frozen) return;
     function destination(source){
@@ -2365,7 +2470,7 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
     }
     function startTime(key, position){
       var shifted = groovePosition(project, track, key, position, firstTick, endTick);
-      return Math.max(c.currentTime, time + (shifted - tick) * tickDuration);
+      return Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, shifted));
     }
     if (track.type === 'drum'){
       var partSolo = hasPartSolo(track);
@@ -2375,7 +2480,7 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
         forEachDrumHitAtTick(part, tick, function(position){
           var dest = destination(source);
           forEachDrumStrike(project, track, part, position, firstTick, endTick, pass, function(strike, velocity){
-            playDrum(c, dest, part.id, Math.max(c.currentTime, time + (strike - tick) * tickDuration), velocity);
+            playDrum(c, dest, part.id, Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, strike)), velocity);
           });
         });
       });
@@ -2392,9 +2497,14 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
       );
       forEachNote(track, function(midi, position, velocity){
         if (position < tick || position >= tick + 1) return;
-        playPitchedNote(c, g, track, midi, startTime(midi, position), duration * 0.95,
+        var length = clipPlayback ? clipPlayback.pattern.noteLengths?.[midi + ':' + position] :
+          notes === track.notes ? noteLength(track, midi, position) : undefined;
+        var release = position + (length ?? TICKS_PER_STEP * 0.95);
+        var noteDuration = length === undefined && !track.midiAutomation?.cc64 ? duration * 0.95 :
+          secondsBetweenTicks(project, position, soundingNoteEnd(track, Math.min(release, endTick), endTick));
+        playPitchedNote(c, g, track, midi, startTime(midi, position), noteDuration,
           grooveVelocity(project, track, midi, position, velocity),
-          destination(track));
+          destination(track), length !== undefined);
       }, notes);
     }
   });
@@ -2556,7 +2666,7 @@ function samplerZone(keymap, midi){
   return keymap.find(function(zone){ return midi >= zone.low && midi <= zone.high; });
 }
 
-function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain){
+function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain, duration = null){
   var source = c.createBufferSource();
   source.buffer = sampleClipBuffer(sample, track.sampleEdit);
   var gain = c.createGain();
@@ -2573,7 +2683,24 @@ function playSample(c, g, track, time, velocity, sample = track.sample, dest = g
       gain.disconnect();
     };
   }
+  var midi = g.midiControls(track);
+  if (midi){
+    midi.pitch.connect(source.detune);
+    midi.mod.connect(source.detune);
+    source.addEventListener('ended', function(){
+      if (!midi.disposed){
+        midi.pitch.disconnect(source.detune);
+        midi.mod.disconnect(source.detune);
+      }
+    });
+  }
   source.start(time);
+  if (duration !== null && duration < source.buffer.duration){
+    var end = time + duration;
+    gain.gain.setValueAtTime(gain.gain.value, Math.max(time, end - 0.005));
+    gain.gain.linearRampToValueAtTime(0, end);
+    source.stop(end);
+  }
 }
 
 function stopSamples(shouldStop){
@@ -2744,32 +2871,38 @@ function midiLaneValue(key, lane, tick){
 
 function midiAudioValue(key, value){
   if (key === 'pitch') return 200 * (value - 8192) / (value < 8192 ? 8192 : 8191);
+  if (key === 'cc10') return (value - 64) / (value < 64 ? 64 : 63);
   return value / 127 * (key === 'cc1' ? 50 : 1);
 }
 
-function scheduleMidiLane(param, key, lane, tick, time, tickDuration){
+function scheduleMidiLane(param, key, lane, tick, time, project){
   var initial = midiLaneValue(key, lane, tick);
   param.setValueAtTime(midiAudioValue(key, initial), time);
-  if (lane.interpolation === 'step') return;
+  if (lane.interpolation === 'step'){
+    for (var index = midiTimelinePoint(lane.points, tick); lane.points[index]?.tick < tick + 1; index++){
+      var point = lane.points[index];
+      param.setValueAtTime(midiAudioValue(key, point.value), time + secondsBetweenTicks(project, tick, point.tick));
+    }
+    return;
+  }
   var previous = initial;
   for (var sample = 1; sample <= MIDI_SAMPLES_PER_TICK; sample++){
     // 次の tick にある段差やループの折り返しを先取りしない。
     var fraction = Math.min(sample / MIDI_SAMPLES_PER_TICK, 0.999);
     var value = midiLaneValue(key, lane, tick + fraction);
     if (value !== previous){
-      param.linearRampToValueAtTime(midiAudioValue(key, value), time + fraction * tickDuration);
+      param.linearRampToValueAtTime(midiAudioValue(key, value), time + secondsBetweenTicks(project, tick, tick + fraction));
       previous = value;
     }
   }
 }
 
 function scheduleMidiAutomation(g, tick, time, project){
-  var duration = stepDur(project) / TICKS_PER_STEP;
   project.tracks.forEach(function(track){
     var params = g.midiControls(track)?.params;
     if (!params || !track.midiAutomation) return;
     Object.entries(track.midiAutomation).forEach(function([key, lane]){
-      scheduleMidiLane(params[key], key, lane, tick, time, duration);
+      if (params[key]) scheduleMidiLane(params[key], key, lane, tick, time, project);
     });
   });
 }
@@ -2779,14 +2912,13 @@ function refreshMidiAutomation(track){
   if (!params) return;
   var now = ctx.currentTime;
   var position = playing && !performanceMode && audiblePosition(now);
-  var duration = stepDur() / TICKS_PER_STEP;
   Object.entries(params).forEach(function([key, param]){
     var lane = track.midiAutomation?.[key];
     param.cancelScheduledValues(now);
     param.setValueAtTime(midiAudioValue(key, midiLaneValue(key, lane, position ? position.tick : -1)), now);
     if (lane && playing && !performanceMode){
       scheduledPositions.forEach(function(next){
-        if (next.time > now) scheduleMidiLane(param, key, lane, next.tick, next.time, duration);
+        if (next.time > now) scheduleMidiLane(param, key, lane, next.tick, next.time, state);
       });
     }
   });
@@ -3456,10 +3588,7 @@ function schedulerTick(){
   var start = loopStartTick(), end = loopEndTick();
   if (currentTick < start || currentTick >= end) currentTick = start;
   while (nextTime < ctx.currentTime + 0.12){
-    if (currentTick % TICKS_PER_BEAT === 0){
-      var beat = currentTick / TICKS_PER_BEAT;
-      scheduleClick(nextTime, beat % BEATS_PER_BAR === 0, metronomeGate);
-    }
+    if (state.metronome.enabled) scheduleMeterClick(currentTick, nextTime, end);
     scheduleAutomation(graph, currentTick, nextTime);
     scheduleMidiAutomation(graph, currentTick, nextTime, state);
     scheduleFrozenTick(currentTick, nextTime, start, end);
@@ -3470,7 +3599,7 @@ function schedulerTick(){
     scheduledPositions.push({ tick: currentTick, time: nextTime });
     audiblePosition(ctx.currentTime);
     markPosition(currentTick);
-    nextTime += stepDur() / TICKS_PER_STEP;
+    nextTime += secondsBetweenTicks(state, currentTick, currentTick + 1);
     currentTick++;
     if (currentTick === end){
       currentTick = start;
@@ -3493,11 +3622,12 @@ function startPlay(){
 
   countingIn = state.metronome.countIn;
   if (countingIn){
-    var beatDuration = 60 / state.bpm;
-    for (var beat = 0; beat < BEATS_PER_BAR; beat++){
+    var meter = meterAt(state, currentTick);
+    var beatDuration = secondsBetweenTicks(state, currentTick, currentTick + 1) * TICKS_PER_BEAT * 4 / meter.denominator;
+    for (var beat = 0; beat < meter.numerator; beat++){
       scheduleClick(nextTime + beat * beatDuration, beat === 0, clickVolume);
     }
-    nextTime += BEATS_PER_BAR * beatDuration;
+    nextTime += meter.numerator * beatDuration;
   }
   referenceStartTime = nextTime;
   setLoudnessSession(nextTime);
@@ -3633,7 +3763,7 @@ function setClipEndGates(previous, next){
 }
 
 function scheduleClipTick(bar, tick, time, bpm){
-  var project = { ...state, bpm: bpm };
+  var project = { ...state, bpm: bpm, midiTempos: undefined };
   bar.clips.forEach(function(run, track){
     if (!liveClip(track, run)) return;
     var length = run.clip.bars * TICKS_PER_BAR;
@@ -3737,7 +3867,7 @@ function buildStepDots(){
   box.innerHTML = '';
   for (var i = 0; i < state.stepCount; i++){
     var d = document.createElement('i');
-    if (i % 4 === 0) d.className = 'beat';
+    if (isMeterBeat(i * TICKS_PER_STEP, meterAt(state, i * TICKS_PER_STEP))) d.className = 'beat';
     if (state.loop && i >= state.loop.start && i <= state.loop.end) d.classList.add('in-loop');
     box.appendChild(d);
   }
@@ -3938,7 +4068,7 @@ function buildDrumGrid(track, controls){
     for (var pos = 0; pos < state.stepCount * TICKS_PER_STEP; pos += state.gridSnap){
       (function(tick){
         var c = document.createElement('button');
-        c.className = 'cell' + (tick % TICKS_PER_BEAT === 0 ? ' beatcol' : '');
+        c.className = 'cell' + (isMeterBeat(tick, meterAt(state, tick)) ? ' beatcol' : '');
         c.dataset.tick = tick;
         c.dataset.voice = label;
         var positions;
@@ -3993,7 +4123,7 @@ function buildSampleGrid(track, controls){
   function setVelocity(position, velocity){ track.hits[position] = velocity; }
   for (let tick = 0; tick < state.stepCount * TICKS_PER_STEP; tick += state.gridSnap){
     let cell = document.createElement('button');
-    cell.className = 'cell' + (tick % TICKS_PER_BEAT === 0 ? ' beatcol' : '');
+    cell.className = 'cell' + (isMeterBeat(tick, meterAt(state, tick)) ? ' beatcol' : '');
     cell.dataset.tick = tick;
     cell.dataset.voice = 'サンプル';
     let positions;
@@ -4129,7 +4259,7 @@ function buildPianoRoll(track, controls){
       for (var pos = 0; pos < state.stepCount * TICKS_PER_STEP; pos += state.gridSnap){
         (function(tick){
           var c = document.createElement('button');
-          c.className = 'cell' + (tick % TICKS_PER_BEAT === 0 ? ' beatcol' : '');
+          c.className = 'cell' + (isMeterBeat(tick, meterAt(state, tick)) ? ' beatcol' : '');
           c.dataset.tick = tick;
           c.style.flex = '1';
           c.dataset.voice = midiName(midi);
@@ -4153,6 +4283,7 @@ function buildPianoRoll(track, controls){
             editProject(function(){
               if (track.notes[k]){
                 delete track.notes[k];
+                if (track.noteLengths) delete track.noteLengths[k];
                 hits.delete(tick);
               } else {
                 track.notes[k] = DEFAULT_VELOCITY;
@@ -4230,8 +4361,9 @@ function loadPreset(preset){
   if (!confirm('「' + preset.name + '」を読み込むと、現在のパターンは上書きされます。続けますか？')) return;
 
   state.bpm = preset.bpm;
-  $('bpm').value = state.bpm;
-  $('bpmVal').textContent = state.bpm;
+  state.midiTempos = undefined;
+  state.midiMeters = undefined;
+  syncMidiTimingControls();
   syncSpatialFxControls();
   clearTrackPatterns();
   var drum = firstTrack('drum'), synth = firstTrack('synth'), bass = firstTrack('bass');
@@ -4355,7 +4487,10 @@ function clearTrackPatterns(){
         part.stepSettings = {};
       });
     } else if (track.type === 'sample') track.hits = {};
-    else track.notes = {};
+    else {
+      track.notes = {};
+      delete track.noteLengths;
+    }
   });
 }
 
@@ -4417,12 +4552,17 @@ function quantizePattern(){
       track.hits = hits;
       return;
     }
-    var notes = {};
+    var notes = {}, lengths = {};
     forEachNote(track, function(midi, tick, velocity){
       var key = midi + ':' + quantizePosition(tick);
-      notes[key] = Math.max(notes[key] || 0, velocity);
+      if (velocity <= (notes[key] ?? 0)) return;
+      notes[key] = velocity;
+      var length = noteLength(track, midi, tick);
+      if (length === undefined) delete lengths[key];
+      else lengths[key] = length;
     });
     track.notes = notes;
+    if (track.noteLengths) track.noteLengths = lengths;
   });
   if (changed) refreshGrids();
   setStatus(changed ? 'クオンタイズしました。' : '補正するノートはありません。');
@@ -4493,11 +4633,20 @@ function repeatPattern(copies){
       });
       return function(){ track.hits = hits; };
     }
-    var notes = {};
+    var notes = {}, lengths = {};
     forEachNote(track, function(midi, tick, velocity){
-      place(tick, copy, function(position){ notes[midi + ':' + position] = velocity; });
+      var length = noteLength(track, midi, tick);
+      place(tick, copy, function(position){
+        var key = midi + ':' + position;
+        notes[key] = velocity;
+        if (length === undefined) delete lengths[key];
+        else lengths[key] = length;
+      });
     });
-    return function(){ track.notes = notes; };
+    return function(){
+      track.notes = notes;
+      if (track.noteLengths) track.noteLengths = lengths;
+    };
   });
 
   if (overflow){
@@ -4862,11 +5011,13 @@ async function listSavedProjects(){
 
 function pitchedSnapshot(track){
   var notes = Object.keys(track.notes);
-  var velocities = {};
+  var velocities = {}, noteLengths = {};
   notes.forEach(function(key){
+    if (track.noteLengths?.[key] !== undefined) noteLengths[key] = track.noteLengths[key];
     if (track.notes[key] !== DEFAULT_VELOCITY) velocities[key] = track.notes[key];
   });
-  return { notes: notes, velocities: velocities, vol: track.vol, pan: track.pan,
+  return { notes: notes, velocities: velocities,
+           ...(Object.keys(noteLengths).length && { noteLengths }), vol: track.vol, pan: track.pan,
            mute: track.mute, solo: track.solo,
            velocityCutoff: track.velocityCutoff, velocityAttack: track.velocityAttack,
            ...(track.windTone && { windTone: { ...track.windTone } }) };
@@ -4883,6 +5034,8 @@ function projectSnapshot(project = state){
     sections: project.sections.map(function(section){ return { ...section }; }),
     scenes: project.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
     sectionLoop: project.sectionLoop,
+    ...(project.midiTempos && { midiTempos: structuredClone(project.midiTempos) }),
+    ...(project.midiMeters && { midiMeters: structuredClone(project.midiMeters) }),
     bpm: project.bpm, swing: project.swing, humanize: project.humanize, master: project.master,
     groove: project.groove,
     grooveTemplates: project.grooveTemplates,
@@ -4947,7 +5100,7 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p){
-  if (playing && performanceMode) stopPlay();
+  if (playing && (performanceMode || p.midiTempos || p.midiMeters || state.midiTempos || state.midiMeters)) stopPlay();
   graph?.resetDuck();
   disconnectSequenceBuses();
   pendingSeek = null;
@@ -4971,6 +5124,8 @@ function applyProject(p){
   state.scenes = structuredClone(p.scenes ?? []);
   state.sectionLoop = matchesSectionLoop(p, state.stepCount) ? p.sectionLoop : null;
   selectedSection = state.sectionLoop;
+  state.midiTempos = p.midiTempos && structuredClone(p.midiTempos);
+  state.midiMeters = p.midiMeters && structuredClone(p.midiMeters);
   state.bpm = p.bpm; state.swing = p.swing ?? DEFAULT_SWING; state.master = p.master;
   state.humanize = p.humanize ?? DEFAULT_HUMANIZE;
   state.groove = p.groove ?? DEFAULT_GROOVE;
@@ -5043,6 +5198,7 @@ function applyProject(p){
       track.hits = Object.assign({}, saved.hits);
     } else {
       track.notes = restoreNotes(saved, tickScale);
+      if (saved.noteLengths) track.noteLengths = { ...saved.noteLengths };
       if (track.type === 'sampler') track.keymap = saved.keymap;
       track.velocityCutoff = saved.velocityCutoff ?? 0;
       track.velocityAttack = saved.velocityAttack ?? 0;
@@ -5292,10 +5448,9 @@ function validMidiAutomation(track){
     Object.entries(lanes).every(function([key, lane]){
       return Object.hasOwn(MIDI_LANES, key) && lane &&
         typeof lane.interpolation === 'string' && Object.hasOwn(MIDI_INTERPOLATIONS, lane.interpolation) &&
-        Array.isArray(lane.points) && lane.points.length > 0 && lane.points.length <= MAX_STEPS &&
+        Array.isArray(lane.points) && lane.points.length > 0 && lane.points.length <= 262144 &&
         lane.points.every(function(point, index){
-          return point && Number.isInteger(point.tick) && point.tick % TICKS_PER_STEP === 0 &&
-            inRange(point.tick, 0, MAX_TICKS - 1) && (!index || lane.points[index - 1].tick < point.tick) &&
+          return point && point.tick >= 0 && point.tick < MAX_TICKS && (!index || lane.points[index - 1].tick < point.tick) &&
             Number.isInteger(point.value) && inRange(point.value, 0, MIDI_LANES[key].max);
         });
     });
@@ -5342,9 +5497,23 @@ function validGrooveSettings(settings, templates){
     !!findGrooveTemplate(templates, settings.template));
 }
 
+function validMidiTimeline(points, validPoint){
+  return points === undefined || (Array.isArray(points) && points[0]?.tick === 0 &&
+    points.every((point, index) => point && Number.isFinite(point.tick) &&
+      point.tick >= 0 && point.tick < MAX_TICKS && (!index || points[index - 1].tick < point.tick) && validPoint(point)));
+}
+
+function validNoteLengths(track){
+  var lengths = track.noteLengths;
+  if (lengths === undefined) return true;
+  if (!Array.isArray(track.notes) || !lengths || typeof lengths !== 'object' || Array.isArray(lengths)) return false;
+  var keys = new Set(track.notes);
+  return Object.entries(lengths).every(([key, length]) => keys.has(key) && inRange(length, 0.025, MAX_TICKS));
+}
+
 function parseProject(json){
   var project = JSON.parse(json);
-  if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 60, 180) ||
+  if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 4, 1000) ||
       !inRange(project.master, 0, 1) ||
       (project.delayMix !== undefined && !inRange(project.delayMix, 0, 1)) ||
       (project.delayTime !== undefined && !inRange(project.delayTime, 0.05, 0.8)) ||
@@ -5357,6 +5526,11 @@ function parseProject(json){
       (project.reverbMix !== undefined && !inRange(project.reverbMix, 0, 1)) ||
       (project.reverbEnabled !== undefined && typeof project.reverbEnabled !== 'boolean')){
     throw new Error('テンポ、スウィング、またはエフェクト設定が不正です。');
+  }
+  if (!validMidiTimeline(project.midiTempos, point => Number.isInteger(point.us) && inRange(point.us, 60000, 0xffffff)) ||
+      !validMidiTimeline(project.midiMeters, point => Number.isInteger(point.numerator) &&
+        inRange(point.numerator, 1, 255) && [1, 2, 4, 8, 16, 32, 64, 128].includes(point.denominator))){
+    throw new Error('MIDIのテンポまたは拍子の設定が不正です。');
   }
   if (!validGroove(project)) throw new Error('スウィングまたはヒューマナイズの設定が不正です。');
   if (!validGrooveTemplates(project.grooveTemplates) || !validGrooveSettings(project.groove, project.grooveTemplates)){
@@ -5483,6 +5657,7 @@ function parseProject(json){
           throw new Error('サンプルトラックの形式が不正です。');
         }
       } else {
+        if (!validNoteLengths(track)) throw new Error('MIDIノートの長さが不正です。');
         if (track.type === 'sampler' && !validSamplerKeymap(track.keymap)){
           throw new Error('サンプラー楽器のキーマップが不正です。');
         }
@@ -5614,6 +5789,263 @@ async function importProject(file){
   status.textContent = 'JSONをインポートしました。';
 }
 
+/* ---------- MIDIファイル読み込み ---------- */
+function parseMidiFile(buffer){
+  var data = new DataView(buffer);
+  var cursor = 0, limit = data.byteLength;
+  var invalid = 'MIDIファイルの形式が不正です。';
+  function read(size){
+    if (cursor + size > limit) throw new Error(invalid);
+    var value = size === 4 ? data.getUint32(cursor) : size === 2 ? data.getUint16(cursor) : data.getUint8(cursor);
+    cursor += size;
+    return value;
+  }
+  function variable(){
+    var value = 0;
+    for (var i = 0; i < 4; i++){
+      var byte = read(1);
+      value = value * 128 + (byte & 127);
+      if (byte < 128) return value;
+    }
+    throw new Error(invalid);
+  }
+  if (read(4) !== 0x4d546864) throw new Error(invalid);
+  var headerSize = read(4);
+  if (headerSize < 6 || 8 + headerSize > limit) throw new Error(invalid);
+  var format = read(2), count = read(2), division = read(2);
+  if (format > 1 || !division || division & 0x8000){
+    throw new Error('拍ベースの標準MIDIファイル（形式0または1）を選んでください。');
+  }
+  if (!count || (format === 0 && count !== 1)) throw new Error(invalid);
+  cursor = 8 + headerSize;
+  var result = { groups: [], tempos: [], meters: [], end: 0 };
+  var tempos = new Map(), meters = new Map();
+  var decoder = new TextDecoder();
+  for (var index = 0; index < count; index++){
+    if (read(4) !== 0x4d54726b) throw new Error(invalid);
+    var size = read(4);
+    limit = cursor + size;
+    if (limit > data.byteLength) throw new Error(invalid);
+    var channels = new Map(), active = new Map(), name = '', absolute = 0, running = 0;
+    var ended = false;
+    while (cursor < limit){
+      absolute += variable();
+      var tick = absolute * TICKS_PER_BEAT / division;
+      if (tick > MAX_TICKS){
+        throw new Error('MIDIファイルがパターンの上限（' + MAX_STEPS + 'ステップ）を超えています。');
+      }
+      var status = read(1);
+      if (status < 0x80){
+        if (!running) throw new Error(invalid);
+        cursor--;
+        status = running;
+      }
+      if (status === 0xff || status === 0xf0 || status === 0xf7){
+        var type = status === 0xff ? read(1) : -1;
+        var length = variable(), end = cursor + length;
+        if (end > limit) throw new Error(invalid);
+        if (type === 0x03){
+          name = decoder.decode(new Uint8Array(buffer, cursor, length)).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+        } else if (type === 0x51 && length === 3){
+          var us = read(2) * 256 + read(1);
+          if (!inRange(us, 60000, 0xffffff)) throw new Error('MIDIファイルのテンポが対応範囲外です。');
+          if (tick < MAX_TICKS) tempos.set(tick, { tick, us });
+        } else if (type === 0x58 && length === 4){
+          var numerator = read(1), exponent = read(1);
+          if (!numerator || exponent > 7) throw new Error(invalid);
+          if (tick < MAX_TICKS) meters.set(tick, { tick, numerator, denominator: 2 ** exponent });
+        } else if (type === 0x2f){
+          if (length || end !== limit) throw new Error(invalid);
+          ended = true;
+        }
+        cursor = end;
+        if (status !== 0xff) running = 0;
+        continue;
+      }
+      if (status >= 0xf0) throw new Error(invalid);
+      running = status;
+      var kind = status & 0xf0, channel = status & 15;
+      var key = read(1), value = kind === 0xc0 || kind === 0xd0 ? 0 : read(1);
+      if (key > 127 || value > 127) throw new Error(invalid);
+      if (![0x80, 0x90, 0xb0, 0xe0].includes(kind)) continue;
+      if (!channels.has(channel)) channels.set(channel, { channel, notes: [], controls: [] });
+      var group = channels.get(channel);
+      if (kind === 0xb0 || kind === 0xe0){
+        if (tick < MAX_TICKS) group.controls.push(kind === 0xb0
+          ? { key: 'cc' + key, tick, value } : { key: 'pitch', tick, value: value * 128 + key });
+        continue;
+      }
+      var noteKey = channel * 128 + key;
+      if (kind === 0x90 && value){
+        if (tick >= MAX_TICKS) throw new Error(invalid);
+        var note = { midi: key, tick, velocity: value, length: 0 };
+        group.notes.push(note);
+        if (!active.has(noteKey)) active.set(noteKey, []);
+        active.get(noteKey).push(note);
+      } else {
+        var queue = active.get(noteKey);
+        if (queue?.length) {
+          var released = queue.shift();
+          released.length = Math.max(1 / 40, tick - released.tick);
+        }
+      }
+    }
+    if (!ended) throw new Error(invalid);
+    var trackEnd = absolute * TICKS_PER_BEAT / division;
+    result.end = Math.max(result.end, trackEnd);
+    channels.forEach(function(group){
+      if (!group.notes.length && !group.controls.length) return;
+      if (result.groups.length >= MAX_TRACKS * 4) throw new Error('MIDIトラック／チャンネル数が多すぎます。');
+      group.name = name || 'MIDIトラック ' + (index + 1);
+      group.track = index + 1;
+      group.notes.forEach(function(note){
+        note.length ||= Math.max(1 / 40, trackEnd - note.tick);
+      });
+      result.groups.push(group);
+    });
+    limit = data.byteLength;
+  }
+  result.tempos = [...tempos.values()].sort((a, b) => a.tick - b.tick);
+  result.meters = [...meters.values()].sort((a, b) => a.tick - b.tick);
+  if (!result.groups.length && !result.tempos.length && !result.meters.length){
+    throw new Error('取り込めるノート、CC、テンポ、拍子がありません。');
+  }
+  return result;
+}
+
+function importMidiGroups(midi, destinations){
+  var project = projectSnapshot();
+  var groupsByTrack = new Map();
+  midi.groups.forEach(function(group, index){
+    var destination = destinations[index];
+    if (destination === 'skip') return;
+    var track;
+    if (destination === 'new'){
+      if (project.tracks.length >= MAX_TRACKS) throw new Error('トラック数が上限に達しました。');
+      var instrument = createTrack('synth');
+      instrument.swing = 0;
+      instrument.name = (group.name + ' / Ch ' + (group.channel + 1)).slice(0, MAX_TRACK_NAME);
+      track = { ...instrument, ...pitchedSnapshot(instrument) };
+      project.tracks.push(track);
+      project.scenes.forEach(scene => scene.clips.push(null));
+    } else {
+      track = project.tracks[Number(destination)];
+      if (!track || !supportsMidiLanes(track) || track.frozen || freezePending.has(state.tracks[Number(destination)])){
+        throw new Error('取り込み先を選び直してください。');
+      }
+    }
+    if (!groupsByTrack.has(track)) groupsByTrack.set(track, []);
+    groupsByTrack.get(track).push(group);
+  });
+  if (!groupsByTrack.size && midi.groups.length) throw new Error('取り込むトラックを選んでください。');
+  groupsByTrack.forEach(function(groups, track){
+    var noteKeys = new Set(track.notes);
+    var lanes = new Map();
+    groups.forEach(function(group){
+      group.notes.forEach(function(note){
+        var key = note.midi + ':' + note.tick;
+        noteKeys.add(key);
+        track.velocities[key] = note.velocity;
+        (track.noteLengths ??= {})[key] = note.length;
+      });
+      group.controls.forEach(function(control){
+        if (!lanes.has(control.key)){
+          var old = track.midiAutomation?.[control.key]?.points ?? [];
+          lanes.set(control.key, new Map(old.map(point => [point.tick, point.value])));
+        }
+        lanes.get(control.key).set(control.tick, control.value);
+      });
+    });
+    track.notes = [...noteKeys];
+    lanes.forEach(function(points, key){
+      (track.midiAutomation ??= {})[key] = {
+        interpolation: 'step',
+        points: [...points].sort(([a], [b]) => a - b).map(([tick, value]) => ({ tick, value })),
+      };
+    });
+  });
+  project.stepCount = Math.max(project.stepCount, Math.ceil(midi.end / TICKS_PER_STEP));
+  // テンポ・拍子イベントのないファイルにはSMFの既定値を使う。
+  project.midiTempos = midi.tempos[0]?.tick === 0 ? midi.tempos : [{ tick: 0, us: 500000 }, ...midi.tempos];
+  project.midiMeters = midi.meters[0]?.tick === 0 ? midi.meters :
+    [{ tick: 0, numerator: 4, denominator: 4 }, ...midi.meters];
+  project.bpm = Math.round(60000000 / project.midiTempos[0].us);
+  stopPlay();
+  ++projectLoadRequest;
+  editProject(function(){ applyProject(project); });
+}
+
+function bindMidiFileImport(){
+  var dialog = /** @type {HTMLDialogElement} */ ($('midiImportDialog'));
+  var input = /** @type {HTMLInputElement} */ ($('midiFile'));
+  var form = /** @type {HTMLFormElement} */ ($('midiImportForm'));
+  var status = $('midiImportStatus'), mapping = $('midiImportMapping'), error = $('midiImportError');
+  var midi, request = 0;
+  async function open(file){
+    var current = ++request;
+    status.textContent = 'MIDIファイルを読み込んでいます…';
+    try {
+      if (file.size > 1024 * 1024) throw new Error('1 MB 以下のMIDIファイルを選んでください。');
+      var parsed = parseMidiFile(await file.arrayBuffer());
+      if (current !== request) return;
+      midi = parsed;
+      mapping.replaceChildren();
+      var available = MAX_TRACKS - state.tracks.length;
+      midi.groups.forEach(function(group){
+        var label = document.createElement('label');
+        label.textContent = group.name.slice(0, MAX_TRACK_NAME) + '（トラック ' + group.track +
+          ' / Ch ' + (group.channel + 1) + ' / ' + group.notes.length + '音） ';
+        var select = document.createElement('select');
+        select.add(new Option('新規シンセトラック', 'new'));
+        state.tracks.forEach(function(track, index){
+          if (supportsMidiLanes(track) && !track.frozen && !freezePending.has(track)){
+            select.add(new Option((index + 1) + '. ' + track.name, String(index)));
+          }
+        });
+        select.add(new Option('スキップ', 'skip'));
+        if (available-- <= 0) select.value = 'skip';
+        label.appendChild(select);
+        mapping.appendChild(label);
+      });
+      $('midiImportName').textContent = file.name;
+      error.textContent = '';
+      status.textContent = '';
+      if (!dialog.open) dialog.showModal();
+    } catch (err){
+      if (current === request) status.textContent = 'MIDIの読み込みに失敗しました。' + err.message;
+    }
+  }
+  $('btnImportMidi').onclick = function(){ input.click(); };
+  input.onchange = function(){
+    var file = input.files[0];
+    input.value = '';
+    if (file) void open(file);
+  };
+  $('btnMidiImportCancel').onclick = function(){ dialog.close(); };
+  form.onsubmit = function(event){
+    event.preventDefault();
+    try {
+      importMidiGroups(midi, [...mapping.querySelectorAll('select')].map(select => select.value));
+      dialog.close();
+      status.textContent = 'MIDIを取り込みました。';
+    } catch (err){
+      error.textContent = err.message;
+    }
+  };
+  document.addEventListener('dragover', function(event){
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+  });
+  document.addEventListener('drop', function(event){
+    var files = [...event.dataTransfer.files];
+    if (!files.length) return;
+    event.preventDefault();
+    if (dialog.open || document.querySelector('dialog[open]')) return;
+    var file = files.find(file => /\.(mid|midi)$/i.test(file.name));
+    if (file) void open(file);
+  });
+}
+
 /* ---------- AI打ち込み ---------- */
 var aiControls = {
   dialog: /** @type {HTMLDialogElement} */ ($('aiImportDialog')),
@@ -5646,7 +6078,9 @@ function adoptAiComparison(){
   editProject(function(){
     var updated = { ...notes };
     forEachNote(track, function(midi, tick, velocity){
-      if (tick < start || tick >= end) updated[midi + ':' + tick] = velocity;
+      var key = midi + ':' + tick;
+      if (tick < start || tick >= end) updated[key] = velocity;
+      else if (track.noteLengths) delete track.noteLengths[key];
     });
     track.notes = updated;
     aiComparison = null;
@@ -5778,6 +6212,7 @@ function applyAiImport(event){
   ++projectLoadRequest;
   editProject(function(){
     track.notes = parsed.notes;
+    delete track.noteLengths;
     if (!overwrite){
       appendTrack(track);
     }
@@ -5838,7 +6273,7 @@ function aiProjectContext(){
   });
   bars.forEach(function(bar){ bar.chords.sort(function(a, b){ return a.tick - b.tick || a.track - b.track; }); });
   return {
-    bpm: state.bpm, timeSignature: BEATS_PER_BAR + '/4', ticksPerBeat: TICKS_PER_BEAT,
+    bpm: state.bpm, timeSignature: $('midiMeter').textContent, ticksPerBeat: TICKS_PER_BEAT,
     stepCount: state.stepCount, key: NOTE_NAMES[state.harmony.root], scale: state.harmony.scale,
     progressionPreset: state.harmony.progression,
     tracks: tracks, bars: bars,
@@ -5948,7 +6383,8 @@ function readFrozenWav(wav){
 }
 
 function decodeFrozenAudio(frozen){
-  if (!frozen || !Number.isInteger(frozen.bpm) || !inRange(frozen.bpm, 60, 180) ||
+  if (!frozen || !Number.isInteger(frozen.bpm) || !inRange(frozen.bpm, 4, 1000) ||
+      !validMidiTimeline(frozen.midiTempos, point => Number.isInteger(point.us) && inRange(point.us, 60000, 0xffffff)) ||
       !validStepCount(frozen.stepCount) ||
       (frozen.loop !== undefined && (!frozen.loop || !validLoop(frozen.loop, frozen.stepCount)))){
     throw new Error('フリーズの設定が不正です。');
@@ -5960,24 +6396,28 @@ function decodeFrozenAudio(frozen){
   });
 }
 
-function frozenRate(track, project){
-  return project.bpm / track.frozen.bpm;
-}
-
 function startFrozenSource(c, g, track, project, tick, time, end, useLoop = false){
   var frozen = track.frozen;
   var buffers = frozenBuffers.get(frozen);
   var buffer = useLoop ? buffers.loop : buffers.full;
-  var tickDuration = stepDur(frozen) / TICKS_PER_STEP;
   var first = useLoop ? frozen.loop.start * TICKS_PER_STEP : 0;
   if (tick >= frozen.stepCount * TICKS_PER_STEP) return null;
-  var offset = (tick - first) * tickDuration;
+  var offset = secondsBetweenTicks(frozen, first, tick);
   var source = c.createBufferSource();
   source.buffer = buffer;
-  source.playbackRate.value = frozenRate(track, project);
+  var changes = new Set([tick]);
+  for (var timeline of [frozen.midiTempos, project.midiTempos]){
+    timeline?.forEach(point => { if (point.tick > tick && point.tick < end) changes.add(point.tick); });
+  }
+  [...changes].sort((a, b) => a - b).forEach(function(position){
+    var oldTempo = frozen.midiTempos?.[midiTimelinePoint(frozen.midiTempos, position) - 1]?.us ?? 60000000 / frozen.bpm;
+    var newTempo = project.midiTempos?.[midiTimelinePoint(project.midiTempos, position) - 1]?.us ?? 60000000 / project.bpm;
+    source.playbackRate.setValueAtTime(oldTempo / newTempo, time + secondsBetweenTicks(project, tick, position));
+  });
   source.connect(g.frozenInput(track));
   if (!useLoop && end < frozen.stepCount * TICKS_PER_STEP){
-    source.start(time, offset, (end - tick) * tickDuration);
+    source.start(time, offset);
+    source.stop(time + secondsBetweenTicks(project, tick, end));
   } else {
     source.start(time, offset);
   }
@@ -5998,7 +6438,7 @@ function scheduleFrozenTick(tick, time, start, end){
   state.tracks.forEach(function(track){
     if (!track.frozen) return;
     var playback = liveFrozenPlayback.get(track);
-    if (playback && (playback.tick !== tick || playback.bpm !== state.bpm ||
+    if (playback && (playback.tick !== tick || playback.bpm !== state.bpm || playback.midiTempos !== state.midiTempos ||
                      playback.start !== start || playback.end !== end)){
       stopFrozenPlayback(track, time);
       playback = null;
@@ -6009,7 +6449,7 @@ function scheduleFrozenTick(tick, time, start, end){
     }
     var restart = !playback || tick === start;
     if (!playback){
-      playback = { start: start, end: end, bpm: state.bpm, sources: new Set() };
+      playback = { start: start, end: end, bpm: state.bpm, midiTempos: state.midiTempos, sources: new Set() };
       liveFrozenPlayback.set(track, playback);
     }
     playback.tick = tick + 1 === end ? start : tick + 1;
@@ -6052,7 +6492,7 @@ function freezeSettings(project, track){
   var groove = grooveSettings(project, track);
   return JSON.stringify([
     groove.enabled && groove.amount ? groove : null,
-    project.bpm, grooveSwing(project, track), humanize.enabled && humanize.amount ? humanize : null,
+    project.bpm, project.midiTempos, grooveSwing(project, track), humanize.enabled && humanize.amount ? humanize : null,
     project.stepCount, project.loop, project.automationEnabled,
     project.delayEnabled, project.delayDivision, project.delayMix, project.delayTime,
     project.delayFeedback, project.delayCutoff, project.reverbPreset, project.reverbMix, project.reverbEnabled,
@@ -6086,7 +6526,7 @@ async function toggleTrackFreeze(track){
     var loopRender = loop ? renderWav(project, project.tracks,
       wavDuration(project, project.tracks, loop), 'freeze', loop) : null;
     var [full, region] = await Promise.all([fullRender, loopRender]);
-    var frozen = { bpm: project.bpm, stepCount: project.stepCount, wav: await freezeWav(full) };
+    var frozen = { bpm: project.bpm, midiTempos: project.midiTempos, stepCount: project.stepCount, wav: await freezeWav(full) };
     if (loop) frozen.loop = { ...loop, wav: await freezeWav(region) };
     if (!state.tracks.includes(track)) return;
     if (settings !== freezeSettings(state, track) || signature !== JSON.stringify({ ...track, sample: undefined, keymap: undefined }) ||
@@ -6261,8 +6701,7 @@ async function encodeAudioExport(buffer, format, wavFormat){
 function wavDuration(project, tracks, loop = null){
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
   var tickCount = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
-  var tickDuration = stepDur(project) / TICKS_PER_STEP;
-  var lastSound = (tickCount - firstTick) * tickDuration;
+  var lastSound = secondsBetweenTicks(project, firstTick, tickCount);
   tracks.forEach(function(track){
     if (track.frozen) return;
     function includeSample(key, tick, sample){
@@ -6270,13 +6709,13 @@ function wavDuration(project, tracks, loop = null){
       var position = groovePosition(project, track, key, tick, firstTick, tickCount);
       var buffer = sampleBuffers.get(sample);
       var duration = track.sampleEdit ? sampleFrameRange(buffer, track.sampleEdit).length / buffer.sampleRate : buffer.duration;
-      lastSound = Math.max(lastSound, (position - firstTick) * tickDuration + duration);
+      lastSound = Math.max(lastSound, secondsBetweenTicks(project, firstTick, position) + duration);
     }
     if (track.type === 'sample'){
       Object.keys(track.hits).forEach(function(tick){ includeSample('sample', Number(tick), track.sample); });
     } else if (track.type === 'sampler'){
       forEachNote(track, function(midi, tick){
-        includeSample(midi, tick, samplerZone(track.keymap, midi)?.sample);
+        if (noteLength(track, midi, tick) === undefined) includeSample(midi, tick, samplerZone(track.keymap, midi)?.sample);
       });
     }
   });
@@ -6297,8 +6736,13 @@ function wavDuration(project, tracks, loop = null){
   tracks.forEach(function(track){
     if (track.frozen && !loop){
       var buffer = frozenBuffers.get(track.frozen).full;
-      var length = project.stepCount < track.frozen.stepCount
-        ? project.stepCount * stepDur(project) : buffer.duration / frozenRate(track, project);
+      var end = Math.min(project.stepCount, track.frozen.stepCount) * TICKS_PER_STEP;
+      var length = secondsBetweenTicks(project, 0, end);
+      if (project.stepCount >= track.frozen.stepCount){
+        var tail = buffer.duration - secondsBetweenTicks(track.frozen, 0, end);
+        length += Math.max(0, tail) * secondsBetweenTicks(project, end, end + 1) /
+          secondsBetweenTicks(track.frozen, end, end + 1);
+      }
       duration = Math.max(duration, length);
     }
   });
@@ -6313,7 +6757,6 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var audioProject = routing === 'stem' ? { ...project, tracks: tracks }
     : useMaximizer ? { ...project, mastering: structuredClone(settings) } : project;
   var g = buildGraph(off, false, audioProject, routing);
-  var tickDuration = stepDur(project) / TICKS_PER_STEP;
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
   var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
   tracks.forEach(function(track){
@@ -6324,7 +6767,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   });
   var sources = new Set(triggers);
   for (var tick = firstTick; tick < end; tick++){
-    var time = (tick - firstTick) * tickDuration;
+    var time = secondsBetweenTicks(project, firstTick, tick);
     if (routing === 'mix' || routing === 'stem'){
       scheduleDucking(off, g, tick, time, project, tracks, sources, firstTick, end);
     }
@@ -6495,7 +6938,7 @@ function midiChunk(type, data){
 }
 
 function encodeMidi(){
-  var ticksPerQuarter = 480;
+  var ticksPerQuarter = state.midiTempos ? 9600 : 480;
   var ticksPerStep = ticksPerQuarter / 4;
   var ticksPerPosition = ticksPerStep / TICKS_PER_STEP;
   var positionCount = state.stepCount * TICKS_PER_STEP;
@@ -6535,9 +6978,13 @@ function encodeMidi(){
     });
     Object.entries(track.midiAutomation ?? {}).forEach(function([key, lane]){
       var previous;
-      var interval = lane.interpolation === 'step' ? ticksPerStep : ticksPerPosition / MIDI_SAMPLES_PER_TICK;
-      for (var tick = 0; tick < endTick; tick += interval){
-        var value = Math.round(midiLaneValue(key, lane, tick / ticksPerPosition));
+      var positions = lane.interpolation === 'step' ?
+        (state.midiTempos ? lane.points.map(point => point.tick) : [0, ...lane.points.map(point => point.tick)]) :
+        Array.from({ length: positionCount * MIDI_SAMPLES_PER_TICK }, (_, index) => index / MIDI_SAMPLES_PER_TICK);
+      for (var position of positions){
+        var tick = Math.round(position * ticksPerPosition);
+        if (tick >= endTick) break;
+        var value = Math.round(midiLaneValue(key, lane, position));
         if (value === previous) continue;
         previous = value;
         events.push(key === 'pitch'
@@ -6557,7 +7004,12 @@ function encodeMidi(){
     return midiChunk('MTrk', bytes);
   }
 
-  var tempoTrack = [0, 0xff, 0x51, 3, tempo >> 16, (tempo >> 8) & 0xff, tempo & 0xff];
+  var tempoTrack = [];
+  var timing = (state.midiTempos ?? [{ tick: 0, us: tempo }]).map(({ tick, us }) =>
+    ({ tick, bytes: [0xff, 0x51, 3, us >> 16, (us >> 8) & 0xff, us & 0xff] }));
+  (state.midiMeters ?? [meterAt(state, 0)]).forEach(function({ tick, numerator, denominator }){
+    timing.push({ tick, bytes: [0xff, 0x58, 4, numerator, Math.log2(denominator), 24, 8] });
+  });
   var masterVolume = Math.round(state.master * 0x3fff);
   // Universal Real-Time SysEx の Master Volume。
   tempoTrack.push(0, 0xf0, 7, 0x7f, 0x7f, 0x04, 0x01, masterVolume & 0x7f, masterVolume >> 7, 0xf7);
@@ -6566,7 +7018,14 @@ function encodeMidi(){
     'muse-daw limiter: ' + (state.limiter.enabled ? 'on' : 'off') + ', strength=' + state.limiter.strength
   );
   tempoTrack.push(0, 0xff, 0x01, ...midiDelta(limiterInfo.length), ...limiterInfo);
-  tempoTrack.push(...midiDelta(endTick), 0xff, 0x2f, 0);
+  var lastTimingTick = 0;
+  timing.sort((a, b) => a.tick - b.tick).forEach(function(event){
+    var tick = Math.round(event.tick * ticksPerPosition);
+    if (tick >= endTick) return;
+    tempoTrack.push(...midiDelta(tick - lastTimingTick), ...event.bytes);
+    lastTimingTick = tick;
+  });
+  tempoTrack.push(...midiDelta(endTick - lastTimingTick), 0xff, 0x2f, 0);
   function midiPan(pan){ return 64 + Math.round(pan * (pan < 0 ? 64 : 63)); }
   var drumPort = 0, pitchedCount = 0;
   var soloActive = anySolo();
@@ -6598,13 +7057,15 @@ function encodeMidi(){
     }
     if (audible){
       forEachNote(track, function(note, position, velocity){
-        positions.push({ key: note, note: note, position: position, velocity: velocity });
+        positions.push({ key: note, note: note, position: position, velocity: velocity, length: noteLength(track, note, position) });
       });
     }
     var port = Math.floor(pitchedCount / 15);
     var channel = pitchedCount++ % 15;
     if (channel >= 9) channel++;
-    var controls = [[7, Math.round(track.vol * 127)], [10, midiPan(track.pan)]];
+    var controls = [];
+    if (!track.midiAutomation?.cc7) controls.push([7, Math.round(track.vol * 127)]);
+    if (!track.midiAutomation?.cc10) controls.push([10, midiPan(track.pan)]);
     if (track.midiAutomation?.pitch){
       // RPN 0: ピッチベンド感度をシンセと同じ ±2 半音に設定する。
       controls.push([101, 0], [100, 0], [6, 2], [38, 0], [101, 127], [100, 127]);
@@ -6718,6 +7179,17 @@ function syncMetronomeControls(){
 }
 var syncMasterQualityControls;
 
+function syncMidiTimingControls(){
+  var meter = meterAt(state, 0);
+  $('midiMeter').textContent = meter.numerator + '/' + meter.denominator +
+    (state.midiMeters?.length > 1 ? '（拍子変更あり）' : '');
+  var bpm = /** @type {HTMLInputElement} */ ($('bpm'));
+  bpm.min = String(Math.min(60, state.bpm));
+  bpm.max = String(Math.max(180, state.bpm));
+  bpm.value = String(state.bpm);
+  $('bpmVal').textContent = state.bpm + (state.midiTempos?.length > 1 ? '（テンポ変更あり）' : '');
+}
+
 function syncControls(){
   syncMasterQualityControls();
   $('audioFormat').value = state.audioFormat;
@@ -6726,7 +7198,7 @@ function syncControls(){
   syncMidiEnabled();
   syncHarmonyControls();
   syncMetronomeControls();
-  $('bpm').value = state.bpm; $('bpmVal').textContent = state.bpm;
+  syncMidiTimingControls();
   syncGrooveControls();
   syncMasterFaders();
   syncMasterFxControls();
@@ -7120,12 +7592,17 @@ function bindPitchedControls(track, controls){
     controls.octave.onchange = trackEdit(function(){
       var next = Number(this.value), delta = next - track.octave;
       track.octave = next;
-      var moved = {};
+      var moved = {}, lengths = {};
       forEachNote(track, function(midi, tick, velocity){
         var key = Math.max(0, Math.min(127, midi + delta * 12)) + ':' + tick;
-        moved[key] = Math.max(moved[key] || 0, velocity);
+        if (velocity <= (moved[key] ?? 0)) return;
+        moved[key] = velocity;
+        var length = noteLength(track, midi, tick);
+        if (length === undefined) delete lengths[key];
+        else lengths[key] = length;
       });
       track.notes = moved;
+      if (track.noteLengths) track.noteLengths = lengths;
       refreshTrackGrid(track);
     });
   }
@@ -7796,12 +8273,9 @@ function mountTrack(track){
     controls.harmonyStatus = chordControls.querySelector('[role=status]');
     place.onclick = trackEdit(function(){ placeChordProgression(track, controls.harmonyStatus); });
     controls[track.type + 'Velocity'].before(chordControls);
-    if (track.type === 'sampler'){
-      mountSamplerKeymap(track, controls);
-    } else {
-      mountVelocityExpression(track, controls);
-      mountMidiLane(track, view);
-    }
+    if (track.type === 'sampler') mountSamplerKeymap(track, controls);
+    else mountVelocityExpression(track, controls);
+    mountMidiLane(track, view);
   }
   syncTrackName(track, view);
   $('tracks').appendChild(section);
@@ -7951,7 +8425,7 @@ function trackEvents(track){
   } else {
     var top = pianoRange(track).top;
     forEachNote(track, function(midi, tick, velocity){
-      events.push({ row: top - midi, tick: tick, velocity: velocity, midi: midi });
+      events.push({ row: top - midi, tick: tick, velocity: velocity, midi: midi, length: noteLength(track, midi, tick) });
     });
   }
   return events;
@@ -7975,8 +8449,13 @@ function writeTrackEvent(track, event, tick, add){
   }
   var events = track.type === 'sample' ? track.hits : track.notes;
   var key = track.type === 'sample' ? tick : event.midi + ':' + tick;
-  if (add) events[key] = event.velocity;
-  else delete events[key];
+  if (add){
+    events[key] = event.velocity;
+    if (event.length !== undefined) (track.noteLengths ??= {})[key] = event.length;
+  } else {
+    delete events[key];
+    if (track.noteLengths) delete track.noteLengths[key];
+  }
 }
 
 function editSelectedEvents(duplicate){
@@ -8017,7 +8496,7 @@ function editSelectedEvents(duplicate){
 
 function handleShortcut(e){
   var active = document.activeElement;
-  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open || sectionControls.dialog.open || aiControls.dialog.open || $('launcherDialog').open ||
+  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open || sectionControls.dialog.open || aiControls.dialog.open || document.querySelector('#midiImportDialog[open]') || $('launcherDialog').open ||
       active.isContentEditable || active.matches('textarea, input:not([type=checkbox]):not([type=file])')) return;
 
   var command = e.ctrlKey !== e.metaKey;
@@ -8054,7 +8533,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
@@ -8072,7 +8551,7 @@ function captureClip(track, startBar, bars){
     return event.tick >= start && event.tick < end;
   }).map(function(event){
     var hit = { tick: event.tick - start, velocity: event.velocity };
-    if (!event.part) return { ...hit, midi: event.midi };
+    if (!event.part) return { ...hit, midi: event.midi, ...(event.length !== undefined && { length: event.length }) };
     return { ...hit, row: event.row, ...(event.settings && { settings: { ...event.settings } }) };
   });
   return { startBar: startBar, bars: bars, events: events };
@@ -8096,6 +8575,7 @@ function validLauncherScenes(scenes, tracks){
           var row = type === 'drum' ? event.row : event.midi;
           var settings = event.settings;
           if (!Number.isInteger(row) || !inRange(row, 0, type === 'drum' ? DRUMS.length - 1 : 127) ||
+              (event.length !== undefined && (type === 'drum' || !inRange(event.length, 0.025, MAX_TICKS))) ||
               (settings !== undefined && (type !== 'drum' || !settings ||
                !Number.isInteger(settings.chance) || !inRange(settings.chance, 0, DEFAULT_DRUM_CHANCE) ||
                !Number.isInteger(settings.roll) || !inRange(settings.roll, 1, DRUMS[row].id === 'hihat' ? MAX_HAT_HITS : 1)))) return false;
@@ -8338,6 +8818,7 @@ function bind(){
   bindSampleCapture();
   bindReferenceControls();
   bindMidiInput();
+  bindMidiFileImport();
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
   $('btnStop').onclick = stopPlay;
   $('automationEnabled').onchange = trackEdit(function(){
@@ -8455,6 +8936,7 @@ function bind(){
   });
   bindRange($('bpm'), function(){
     state.bpm = +this.value;
+    state.midiTempos = undefined;
     $('bpmVal').textContent = state.bpm;
     syncSpatialFxControls();
   });
