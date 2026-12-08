@@ -223,7 +223,30 @@
     </select>
     <button id="btnAddTrack">トラックを追加</button>
   </section>
+  <section aria-label="サンプル取り込み／録音">
+    <h2>サンプル取り込み／録音</h2>
+    <div class="row">
+      <button id="btnSampleImport">音声ファイルを選択</button>
+      <input type="file" id="sampleFile" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm" hidden>
+      <button id="btnRecordStart">マイク録音を開始</button>
+      <button id="btnRecordStop" disabled>録音を停止</button>
+    </div>
+    <div class="status" id="sampleStatus" role="status"></div>
+  </section>
   <div id="tracks"></div>
+
+  <template id="sampleTrackTemplate">
+    <section>
+      <h2><span class="track-name">サンプル</span> <small>— <span id="sampleStepCount"></span>ステップ</small></h2>
+      <div class="row">
+        <button id="samplePreview">試聴</button>
+        <button id="sampleMute" class="ms">ミュート</button>
+        <button id="sampleSolo" class="ms">ソロ</button>
+      </div>
+      <div id="sampleVelocity" class="row velocity-editor"></div>
+      <div class="scroll"><div id="sampleGrid" class="grid"></div></div>
+    </section>
+  </template>
 
   <template id="drumTrackTemplate">
   <section aria-label="ドラム">
@@ -337,7 +360,7 @@
 
   <!-- プロジェクト -->
   <section aria-label="プロジェクト">
-    <h2>プロジェクト <small>— 名前を付けてブラウザに保存（localStorage）</small></h2>
+    <h2>プロジェクト <small>— 名前を付けてブラウザに保存</small></h2>
     <div class="row">
       <input type="text" id="projectName" placeholder="プロジェクト名（例：デモ曲1）" size="28">
       <button id="btnSave" class="primary">保存する</button>
@@ -405,7 +428,7 @@ function emptyDrums(){
   });
 }
 
-var TRACK_NAMES = { drum: 'ドラム', synth: 'シンセ', bass: 'ベース' };
+var TRACK_NAMES = { drum: 'ドラム', synth: 'シンセ', bass: 'ベース', sample: 'サンプル' };
 var MAX_TRACKS = 128;
 var MAX_TRACK_NAME = 80;
 
@@ -423,6 +446,7 @@ function createTrack(type){
                 eq: Object.assign({}, DEFAULT_EQ), reverbSend: 0,
                 vol: 1, pan: 0, automation: {} };
   if (type === 'drum') track.parts = emptyDrums();
+  else if (type === 'sample') track.hits = {};
   else {
     track.notes = {};
     track.vol = type === 'synth' ? 0.7 : 0.6;
@@ -451,7 +475,7 @@ var state = {
   limiter: Object.assign({}, DEFAULT_LIMITER),
   chorus: Object.assign({}, DEFAULT_CHORUS),
   automationEnabled: false,
-  tracks: Object.keys(TRACK_NAMES).map(createTrack),
+  tracks: ['drum', 'synth', 'bass'].map(createTrack),
 };
 // ピアノロールの notes は { "midi:tick": velocity }。
 
@@ -848,6 +872,12 @@ function scheduleTick(c, g, tick, time){
           }
         });
       });
+    } else if (track.type === 'sample'){
+      Object.entries(track.hits).forEach(function([key, velocity]){
+        var position = Number(key);
+        if (position < tick || position >= tick + 1) return;
+        playSample(c, g, track, position === tick ? tt : time + (position - tick) * tickDuration, velocity);
+      });
     } else {
       forEachNote(track, function(midi, position, velocity){
         if (position < tick || position >= tick + 1) return;
@@ -856,6 +886,172 @@ function scheduleTick(c, g, tick, time){
       });
     }
   });
+}
+
+/* ---------- サンプル ---------- */
+var MAX_SAMPLE_BYTES = 12 * 1024 * 1024;
+var MAX_SAMPLE_SECONDS = 60;
+var MAX_RECORD_SECONDS = 30;
+var sampleBuffers = new WeakMap();
+var liveSampleSources = new Map();
+var sampleCapture = null;
+
+function playSample(c, g, track, time, velocity){
+  var source = c.createBufferSource();
+  source.buffer = sampleBuffers.get(track.sample);
+  var gain = c.createGain();
+  gain.gain.value = velocity / DEFAULT_VELOCITY;
+  source.connect(gain).connect(g.inputs.get(track).gain);
+  if (c === ctx){
+    var sources = liveSampleSources.get(track);
+    if (!sources) liveSampleSources.set(track, sources = new Set());
+    sources.add(source);
+    source.onended = function(){
+      sources.delete(source);
+      if (!sources.size && liveSampleSources.get(track) === sources) liveSampleSources.delete(track);
+      source.disconnect();
+      gain.disconnect();
+    };
+  }
+  source.start(time);
+}
+
+function stopSamples(shouldStop){
+  liveSampleSources.forEach(function(sources, track){
+    if (shouldStop && !shouldStop(track)) return;
+    sources.forEach(function(source){ source.stop(); });
+    liveSampleSources.delete(track);
+  });
+}
+
+async function decodeSample(sample){
+  if (sampleBuffers.has(sample)) return;
+  var bytes = Uint8Array.from(atob(sample.data), function(byte){ return byte.charCodeAt(0); });
+  if (bytes.length > MAX_SAMPLE_BYTES) throw new Error('音声ファイルは12 MiB以内にしてください。');
+  var decoder = new OfflineAudioContext(1, 1, 44100);
+  var buffer;
+  try {
+    buffer = await decoder.decodeAudioData(bytes.buffer);
+  } catch (err){
+    throw new Error('音声形式に対応していないか、ファイルが壊れています。');
+  }
+  if (buffer.duration > MAX_SAMPLE_SECONDS || buffer.numberOfChannels > 2){
+    throw new Error('サンプルは60秒以内のモノラルまたはステレオにしてください。');
+  }
+  sampleBuffers.set(sample, buffer);
+}
+
+function makeSample(blob){
+  if (!blob.size || blob.size > MAX_SAMPLE_BYTES){
+    throw new Error('空の音声、または12 MiBを超える音声は取り込めません。');
+  }
+  return new Promise(function(resolve, reject){
+    var reader = new FileReader();
+    reader.onload = function(){ resolve({ data: reader.result.split(',')[1] }); };
+    reader.onerror = function(){ reject(new Error('音声ファイルを読み込めませんでした。')); };
+    reader.readAsDataURL(blob);
+  });
+}
+
+function syncSampleControls(){
+  var full = state.tracks.length >= MAX_TRACKS;
+  $('btnSampleImport').disabled = full || !!sampleCapture;
+  $('btnRecordStart').disabled = full || !!sampleCapture;
+  $('btnRecordStop').disabled = sampleCapture?.recorder?.state !== 'recording';
+}
+
+function finishSampleCapture(capture, message){
+  clearTimeout(capture.timer);
+  capture.stream?.getTracks().forEach(function(track){ track.stop(); });
+  if (sampleCapture !== capture) return;
+  sampleCapture = null;
+  $('sampleStatus').textContent = message;
+  syncSampleControls();
+}
+
+async function addSample(capture, blob, name){
+  try {
+    var sample = await makeSample(blob);
+    await decodeSample(sample);
+    if (sampleCapture !== capture) return;
+    if (state.tracks.length >= MAX_TRACKS) throw new Error('トラック数が上限に達しました。');
+    editProject(function(){
+      var track = createTrack('sample');
+      track.name = name.trim().slice(0, MAX_TRACK_NAME) || TRACK_NAMES.sample;
+      track.sample = sample;
+      track.hits[0] = DEFAULT_VELOCITY;
+      state.tracks.push(track);
+      mountTrack(track);
+      syncTrackList();
+      refreshTrackGrid(track);
+      markedColumn = -1;
+    });
+    finishSampleCapture(capture, '「' + name + '」をサンプルトラックに追加しました。');
+  } catch (err){
+    finishSampleCapture(capture, 'サンプルの取り込みに失敗しました。' + err.message);
+  }
+}
+
+function stopRecording(capture){
+  if (capture.recorder?.state !== 'recording') return;
+  clearTimeout(capture.timer);
+  capture.recorder.stop();
+  $('sampleStatus').textContent = '録音を取り込んでいます…';
+  syncSampleControls();
+}
+
+async function startRecording(){
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder){
+    $('sampleStatus').textContent = '録音にはマイク対応ブラウザと HTTPS または localhost が必要です。';
+    return;
+  }
+  var capture = sampleCapture = {};
+  syncSampleControls();
+  $('sampleStatus').textContent = 'マイクの許可を待っています…';
+  try {
+    capture.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (sampleCapture !== capture){
+      finishSampleCapture(capture);
+      return;
+    }
+    var chunks = [];
+    var recorder = capture.recorder = new MediaRecorder(capture.stream);
+    recorder.ondataavailable = function(event){
+      if (event.data.size) chunks.push(event.data);
+    };
+    recorder.onstop = function(){
+      clearTimeout(capture.timer);
+      capture.stream.getTracks().forEach(function(track){ track.stop(); });
+      if (sampleCapture === capture){
+        syncSampleControls();
+        addSample(capture, new Blob(chunks, { type: recorder.mimeType }), 'マイク録音');
+      }
+    };
+    recorder.onerror = function(){
+      finishSampleCapture(capture, 'マイク録音中にエラーが発生しました。');
+    };
+    recorder.start();
+    capture.timer = setTimeout(function(){ stopRecording(capture); }, MAX_RECORD_SECONDS * 1000);
+    syncSampleControls();
+    $('sampleStatus').textContent = '録音中です（最長30秒）。';
+  } catch (err){
+    finishSampleCapture(capture, 'マイクを使用できませんでした。ブラウザのマイク設定を確認してください。');
+  }
+}
+
+function bindSampleCapture(){
+  $('btnSampleImport').onclick = function(){ $('sampleFile').click(); };
+  $('sampleFile').onchange = function(){
+    var file = this.files[0];
+    this.value = '';
+    if (!file || sampleCapture) return;
+    var capture = sampleCapture = {};
+    syncSampleControls();
+    $('sampleStatus').textContent = '音声ファイルを取り込んでいます…';
+    addSample(capture, file, file.name);
+  };
+  $('btnRecordStart').onclick = startRecording;
+  $('btnRecordStop').onclick = function(){ if (sampleCapture) stopRecording(sampleCapture); };
 }
 
 /* ---------- オートメーション ---------- */
@@ -1048,6 +1244,7 @@ function startPlay(){
 }
 function stopPlay(){
   playing = false;
+  stopSamples();
   if (timer){ clearInterval(timer); timer = null; }
   countingIn = false;
   if (clickVolume){
@@ -1284,6 +1481,39 @@ function buildDrumGrid(track, controls){
   });
 }
 
+function buildSampleGrid(track, controls){
+  var selectVelocity = resetVelocityEditor(controls.sampleVelocity);
+  var grid = controls.sampleGrid;
+  grid.replaceChildren();
+  grid.style.gridTemplateColumns = 'repeat(' + gridColumnCount() + ', minmax(22px, 1fr))';
+  var hits = new Set(Object.keys(track.hits).map(Number));
+  function getVelocity(position){ return track.hits[position]; }
+  function setVelocity(position, velocity){ track.hits[position] = velocity; }
+  for (let tick = 0; tick < state.stepCount * TICKS_PER_STEP; tick += state.gridSnap){
+    let cell = document.createElement('button');
+    cell.className = 'cell' + (tick % TICKS_PER_BEAT === 0 ? ' beatcol' : '');
+    cell.dataset.tick = tick;
+    cell.dataset.voice = 'サンプル';
+    let positions;
+    function repaint(){ positions = renderCellHits(cell, hits, tick, 'on', getVelocity); }
+    repaint();
+    cell.onclick = function(){
+      if (selectVelocity(cell, positions, getVelocity, setVelocity, repaint)) return;
+      editProject(function(){
+        if (hits.has(tick)){
+          hits.delete(tick);
+          delete track.hits[tick];
+        } else {
+          hits.add(tick);
+          track.hits[tick] = DEFAULT_VELOCITY;
+        }
+        repaint();
+      });
+    };
+    grid.appendChild(cell);
+  }
+}
+
 function buildPianoRoll(track, controls){
   var selectVelocity = resetVelocityEditor(controls[track.type + 'Velocity']);
   var roll = controls[track.type === 'synth' ? 'pianoRoll' : 'bassRoll'];
@@ -1452,7 +1682,8 @@ function clearTrackPatterns(){
         part.fractionalHits = [];
         part.velocities = {};
       });
-    } else track.notes = {};
+    } else if (track.type === 'sample') track.hits = {};
+    else track.notes = {};
   });
 }
 
@@ -1496,6 +1727,15 @@ function quantizePattern(){
   });
   state.tracks.forEach(function(track){
     if (track.type === 'drum') return;
+    if (track.type === 'sample'){
+      var hits = {};
+      Object.entries(track.hits).forEach(function([key, velocity]){
+        var position = quantizePosition(Number(key));
+        hits[position] = Math.max(hits[position] || 0, velocity);
+      });
+      track.hits = hits;
+      return;
+    }
     var notes = {};
     forEachNote(track, function(midi, tick, velocity){
       var key = midi + ':' + quantizePosition(tick);
@@ -1511,6 +1751,7 @@ function refreshTrackGrid(track){
   var controls = trackViews.get(track).controls;
   controls[track.type + 'StepCount'].textContent = gridColumnCount();
   if (track.type === 'drum') buildDrumGrid(track, controls);
+  else if (track.type === 'sample') buildSampleGrid(track, controls);
   else buildPianoRoll(track, controls);
 }
 
@@ -1536,13 +1777,64 @@ function refreshSequence(){
   refreshGridControls();
 }
 
-/* ---------- プロジェクト保存 (localStorage) ---------- */
-var LS_KEY = 'muse-daw-projects-v1';
-function loadProjects(){
-  try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}'); }
-  catch (e){ return {}; }
+/* ---------- プロジェクト保存 ---------- */
+var projectDatabase;
+var projectLoadRequest = 0;
+
+function openProjectDatabase(){
+  if (!projectDatabase){
+    projectDatabase = new Promise(function(resolve, reject){
+      var request = indexedDB.open('muse-daw-projects', 1);
+      request.onupgradeneeded = function(){
+        var store = request.result.createObjectStore('projects', { keyPath: 'name' });
+        store.createIndex('list', ['name', 'savedAt']);
+        // 既存のブラウザ保存を初回だけ移行する。
+        var legacy;
+        try { legacy = JSON.parse(localStorage.getItem('muse-daw-projects-v1') || '{}'); }
+        catch (err){ legacy = {}; }
+        Object.entries(legacy || {}).forEach(function([name, project]){
+          if (project && typeof project === 'object'){
+            store.put({ name: name, savedAt: project.savedAt || '', project: project });
+          }
+        });
+      };
+      request.onsuccess = function(){ resolve(request.result); };
+      request.onerror = function(){ reject(request.error); };
+    }).catch(function(err){
+      projectDatabase = null;
+      throw err;
+    });
+  }
+  return projectDatabase;
 }
-function saveProjects(obj){ localStorage.setItem(LS_KEY, JSON.stringify(obj)); }
+
+async function projectStorage(mode, operation){
+  var db = await openProjectDatabase();
+  return new Promise(function(resolve, reject){
+    var transaction = db.transaction('projects', mode);
+    var request = operation(transaction.objectStore('projects'));
+    transaction.oncomplete = function(){ resolve(request.result); };
+    transaction.onabort = function(){ reject(transaction.error); };
+  });
+}
+
+async function listSavedProjects(){
+  var db = await openProjectDatabase();
+  return new Promise(function(resolve, reject){
+    var entries = [];
+    var transaction = db.transaction('projects');
+    var request = transaction.objectStore('projects').index('list').openKeyCursor();
+    request.onsuccess = function(){
+      var cursor = request.result;
+      if (!cursor) return;
+      entries.push(cursor.key);
+      cursor.continue();
+    };
+    transaction.oncomplete = function(){ resolve(entries); };
+    transaction.onabort = function(){ reject(transaction.error); };
+  });
+}
+
 function pitchedSnapshot(track){
   var notes = Object.keys(track.notes);
   var velocities = {};
@@ -1576,6 +1868,9 @@ function projectSnapshot(){
           saved.fractionalHits = part.fractionalHits.slice();
           return saved;
         });
+      } else if (track.type === 'sample'){
+        data.sample = track.sample;
+        data.hits = Object.assign({}, track.hits);
       } else {
         Object.assign(data, pitchedSnapshot(track));
         if (track.type === 'synth') Object.assign(data, { waveform: track.waveform, octave: track.octave });
@@ -1597,6 +1892,8 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p){
+  stopSamples();
+  if (sampleCapture) finishSampleCapture(sampleCapture, 'サンプル取り込みをキャンセルしました。');
   automationWriting = false;
   automationWriteValues = new WeakMap();
   state.automationEnabled = p.automationEnabled ?? false;
@@ -1640,6 +1937,9 @@ function applyProject(p){
         part.fractionalHits = (source.fractionalHits || []).slice().sort(function(a, b){ return a - b; });
         Object.assign(part, { mute: !!source.mute, solo: !!source.solo, vol: source.vol, pan: source.pan });
       });
+    } else if (track.type === 'sample'){
+      track.sample = saved.sample;
+      track.hits = Object.assign({}, saved.hits);
     } else {
       track.notes = restoreNotes(saved, tickScale);
       if (track.type === 'synth'){
@@ -1661,8 +1961,9 @@ var HISTORY_LIMIT = 50;
 var undoStack = [], redoStack = [];
 var pendingRange = null;
 
-function snapshotJson(){
-  return JSON.stringify(projectSnapshot());
+function historyJson(project){
+  // 音声データは変更されないため、履歴では参照を共有する。
+  return JSON.stringify(project, function(key, value){ return key === 'sample' ? undefined : value; });
 }
 
 function syncHistoryControls(){
@@ -1671,7 +1972,10 @@ function syncHistoryControls(){
 }
 
 function recordEdit(before){
-  if (before === snapshotJson()) return;
+  var after = projectSnapshot();
+  if (historyJson(before) === historyJson(after) && before.tracks.every(function(track, index){
+    return track.sample === after.tracks[index].sample;
+  })) return;
   undoStack.push(before);
   if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
   redoStack.length = 0;
@@ -1687,7 +1991,7 @@ function finishRangeEdit(){
 
 function editProject(edit){
   finishRangeEdit();
-  var before = snapshotJson();
+  var before = projectSnapshot();
   try { edit(); }
   finally {
     recordEdit(before);
@@ -1705,7 +2009,7 @@ function bindRange(input, update){
   input.oninput = function(){
     if (!pendingRange || pendingRange.input !== input){
       finishRangeEdit();
-      pendingRange = { input: input, before: snapshotJson() };
+      pendingRange = { input: input, before: projectSnapshot() };
       syncHistoryControls();
     }
     update.call(input);
@@ -1716,37 +2020,60 @@ function bindRange(input, update){
 function restoreHistory(from, to, message){
   finishRangeEdit();
   if (!from.length) return;
-  to.push(snapshotJson());
-  applyProject(JSON.parse(from.pop()));
+  ++projectLoadRequest;
+  to.push(projectSnapshot());
+  applyProject(from.pop());
   syncHistoryControls();
   setStatus(message);
 }
 
-function renderProjectList(){
-  var all = loadProjects();
+async function renderProjectList(){
   var ul = $('projectList');
-  ul.innerHTML = '';
-  var names = Object.keys(all).sort();
-  if (!names.length){
+  var entries;
+  try {
+    entries = await listSavedProjects();
+  } catch (err){
+    $('projectFileStatus').textContent = 'ブラウザの保存領域を開けませんでした。';
+    return;
+  }
+  ul.replaceChildren();
+  if (!entries.length){
     var li = document.createElement('li');
     li.innerHTML = '<span style="color:var(--muted)">保存されたプロジェクトはまだありません。</span>';
     ul.appendChild(li);
     return;
   }
-  names.forEach(function(name){
+  entries.forEach(function([name, savedAt]){
     var li = document.createElement('li');
     var nm = document.createElement('span'); nm.className = 'pname'; nm.textContent = name;
     var dt = document.createElement('span'); dt.className = 'pdate';
-    dt.textContent = all[name].savedAt ? new Date(all[name].savedAt).toLocaleString('ja-JP') : '';
+    dt.textContent = savedAt ? new Date(savedAt).toLocaleString('ja-JP') : '';
     var loadBtn = document.createElement('button');
     loadBtn.className = 'small'; loadBtn.textContent = '読み込む';
-    loadBtn.onclick = trackEdit(function(){ applyProject(all[name]); setStatus('「' + name + '」を読み込みました。'); });
+    loadBtn.onclick = async function(){
+      var request = ++projectLoadRequest;
+      try {
+        var record = await projectStorage('readonly', function(store){ return store.get(name); });
+        if (!record) throw new Error('保存データが見つかりません。');
+        await prepareProjectSamples(record.project);
+        if (request !== projectLoadRequest) return;
+        editProject(function(){ applyProject(record.project); });
+        setStatus('「' + name + '」を読み込みました。');
+      } catch (err){
+        if (request === projectLoadRequest) setStatus('プロジェクトを読み込めませんでした。' + err.message);
+      }
+    };
     var delBtn = document.createElement('button');
     delBtn.className = 'small danger'; delBtn.textContent = '削除';
-    delBtn.onclick = function(){
+    delBtn.onclick = async function(){
       if (!confirm('「' + name + '」を削除しますか？')) return;
-      var cur = loadProjects(); delete cur[name]; saveProjects(cur);
-      renderProjectList(); setStatus('「' + name + '」を削除しました。');
+      try {
+        await projectStorage('readwrite', function(store){ return store.delete(name); });
+        await renderProjectList();
+        setStatus('「' + name + '」を削除しました。');
+      } catch (err){
+        setStatus('プロジェクトを削除できませんでした。');
+      }
     };
     li.appendChild(nm); li.appendChild(dt); li.appendChild(loadBtn); li.appendChild(delBtn);
     ul.appendChild(li);
@@ -1870,6 +2197,17 @@ function parseProject(json){
           throw new Error('ドラムトラックの音量またはパンが不正です。');
         }
         validateDrumParts(track.parts, storedPositions, tickFormat);
+      } else if (track.type === 'sample'){
+        if (!validMixer(track) || !track.sample || typeof track.sample.data !== 'string' ||
+            !track.sample.data.length || track.sample.data.length > Math.ceil(MAX_SAMPLE_BYTES / 3) * 4 ||
+            !track.hits || typeof track.hits !== 'object' || Array.isArray(track.hits) ||
+            !Object.entries(track.hits).every(function([key, velocity]){
+              var tick = Number(key);
+              return String(tick) === key && tick >= 0 && tick < MAX_TICKS &&
+                     Number.isInteger(velocity) && inRange(velocity, 1, MAX_VELOCITY);
+            })){
+          throw new Error('サンプルトラックの形式が不正です。');
+        }
       } else validatePitchedTrack(track, track.type, storedPositions, tickFormat);
     });
   } else {
@@ -1924,7 +2262,14 @@ function exportProject(){
   setTimeout(function(){ URL.revokeObjectURL(url); }, 5000);
   $('projectFileStatus').textContent = 'JSONをエクスポートしました。';
 }
+async function prepareProjectSamples(project){
+  for (var track of project.tracks || []){
+    if (track.type === 'sample') await decodeSample(track.sample);
+  }
+}
+
 async function importProject(file){
+  var request = ++projectLoadRequest;
   var status = $('projectFileStatus');
   var button = $('btnProjectImport');
   button.disabled = true;
@@ -1932,12 +2277,17 @@ async function importProject(file){
   try {
     var json = await file.text();
     var project = parseProject(json);
+    await prepareProjectSamples(project);
   } catch (err){
     var detail = err instanceof SyntaxError ? 'JSONの構文が不正です。' : err.message;
     status.textContent = 'インポートに失敗しました。' + detail;
     return;
   } finally {
     button.disabled = false;
+  }
+  if (request !== projectLoadRequest){
+    status.textContent = 'JSONのインポートをキャンセルしました。';
+    return;
   }
   editProject(function(){ applyProject(project); });
   status.textContent = 'JSONをインポートしました。';
@@ -1970,7 +2320,18 @@ function exportWav(){
   setStatus('WAVを書き出しています…');
   var sr = 44100;
   var loopSec = state.stepCount * stepDur();
-  var totalSec = loopSec + 2.5; // 残響・ディレイの余韻
+  var lastSound = loopSec;
+  var soloActive = anySolo();
+  state.tracks.forEach(function(track){
+    if (track.type !== 'sample' || !trackAudible(track, soloActive)) return;
+    Object.keys(track.hits).map(Number).forEach(function(tick){
+      if (tick >= state.stepCount * TICKS_PER_STEP) return;
+      var swing = tick % (2 * TICKS_PER_STEP) === TICKS_PER_STEP ? state.swing * stepDur() : 0;
+      lastSound = Math.max(lastSound, tick * stepDur() / TICKS_PER_STEP + swing +
+                           sampleBuffers.get(track.sample).duration);
+    });
+  });
+  var totalSec = lastSound + 2.5; // 残響・ディレイの余韻
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
   var g = buildGraph(off);
   var tickDuration = stepDur() / TICKS_PER_STEP;
@@ -2063,7 +2424,7 @@ function encodeMidi(){
   function midiPan(pan){ return 64 + Math.round(pan * (pan < 0 ? 64 : 63)); }
   var drumPort = 0, pitchedCount = 0;
   var soloActive = anySolo();
-  var tracks = state.tracks.map(function(track){
+  var tracks = state.tracks.filter(function(track){ return track.type !== 'sample'; }).map(function(track){
     var positions = [];
     var audible = trackAudible(track, soloActive);
     if (track.type === 'drum'){
@@ -2259,6 +2620,8 @@ function bindTrackToggle(button, track, key, className){
   }
   button.onclick = trackEdit(function(){
     track[key] = !track[key];
+    var soloActive = anySolo();
+    stopSamples(function(sampleTrack){ return !trackAudible(sampleTrack, soloActive); });
     sync();
   });
   sync();
@@ -2348,6 +2711,7 @@ function mountTrack(track){
     });
   };
   remove.onclick = trackEdit(function(){
+    stopSamples(function(sampleTrack){ return sampleTrack === track; });
     state.tracks.splice(state.tracks.indexOf(track), 1);
     section.remove();
     syncTrackList();
@@ -2355,7 +2719,12 @@ function mountTrack(track){
   });
   bindTrackToggle(controls[track.type + 'Mute'], track, 'mute', 'on-m');
   bindTrackToggle(controls[track.type + 'Solo'], track, 'solo', 'on-s');
-  if (track.type !== 'drum') bindPitchedControls(track, controls);
+  if (track.type === 'sample'){
+    controls.samplePreview.onclick = function(){
+      ensureCtx();
+      playSample(ctx, graph, track, ctx.currentTime + 0.02, DEFAULT_VELOCITY);
+    };
+  } else if (track.type !== 'drum') bindPitchedControls(track, controls);
   syncTrackName(track, view);
   $('tracks').appendChild(section);
 }
@@ -2365,10 +2734,12 @@ function syncTrackList(){
   syncMixerChannels();
   syncAutomationControls();
   $('btnAddTrack').disabled = state.tracks.length >= MAX_TRACKS;
+  syncSampleControls();
 }
 
 /* ---------- イベント結線・初期化 ---------- */
 function bind(){
+  bindSampleCapture();
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
   $('btnStop').onclick = stopPlay;
   $('automationEnabled').onchange = trackEdit(function(){
@@ -2484,14 +2855,19 @@ function bind(){
     trackViews.get(track).section.querySelector('.rename-track').focus();
   });
 
-  $('btnSave').onclick = function(){
+  $('btnSave').onclick = async function(){
     var name = $('projectName').value.trim();
     if (!name){ setStatus('プロジェクト名を入力してください。'); $('projectName').focus(); return; }
-    var all = loadProjects();
-    all[name] = serializeProject();
-    saveProjects(all);
-    renderProjectList();
-    setStatus('「' + name + '」を保存しました。');
+    var project = serializeProject();
+    try {
+      await projectStorage('readwrite', function(store){
+        return store.put({ name: name, savedAt: project.savedAt, project: project });
+      });
+      await renderProjectList();
+      setStatus('「' + name + '」を保存しました。');
+    } catch (err){
+      setStatus(err.name === 'QuotaExceededError' ? '保存容量の上限に達しました。' : 'プロジェクトを保存できませんでした。');
+    }
   };
 
   document.addEventListener('keydown', function(e){
@@ -2510,7 +2886,7 @@ function bind(){
 
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
     if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
-        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #btnQuantize, #btnSetLoop, #btnClearLoop, #btnAddTrack, #tracks .track-actions button, #tracks .ms, #presetLibrary button')){
+        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #btnQuantize, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, [id$="samplePreview"], #tracks .track-actions button, #tracks .ms, #presetLibrary button')){
       e.preventDefault();
       if (!e.repeat) $('btnPlay').click();
     }
