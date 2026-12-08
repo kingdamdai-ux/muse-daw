@@ -207,6 +207,13 @@
       <button id="btnHumanize" aria-pressed="false">ヒューマナイズ適用</button>
       <button id="btnDemo">デモパターンを読み込む</button>
       <button id="btnClear">パターンをクリア</button>
+      <label for="audioFormat">音声書き出し形式
+        <select id="audioFormat">
+          <option value="wav">WAV</option>
+          <option value="mp3">MP3（192 kbps）</option>
+          <option value="flac">FLAC（24 bit）</option>
+        </select>
+      </label>
       <label title="標準形式はミックスが16 bit PCM、ステムが32 bit浮動小数点です">WAV／ステム形式
         <select id="wavFormat">
           <option value="legacy">標準（44.1 kHz）</option>
@@ -652,6 +659,7 @@
   <section aria-label="プロジェクト">
     <h2>プロジェクト <small>— 名前を付けてブラウザに保存</small></h2>
     <div class="row">
+      <button id="btnNewProject" aria-haspopup="dialog">新規プロジェクト</button>
       <input type="text" id="projectName" placeholder="プロジェクト名（例：デモ曲1）" size="28">
       <button id="btnSave" class="primary">保存する</button>
       <button id="btnProjectExport">エクスポート</button>
@@ -684,8 +692,24 @@
 
 </main>
 <footer>
-  muse-daw — 単一HTMLファイルのブラウザDAW。外部ライブラリ不使用。GitHub Pagesでもそのまま公開できます。
+  muse-daw — インストール不要のブラウザDAW。GitHub Pagesでもそのまま公開できます。
 </footer>
+
+<dialog id="newProjectDialog" aria-labelledby="newProjectTitle">
+  <form id="newProjectForm">
+    <h2 id="newProjectTitle">新規プロジェクト</h2>
+    <p>現在の編集内容を置き換えます。</p>
+    <div class="row">
+      <label for="projectTemplate">テンプレート</label>
+      <select id="projectTemplate" autofocus>
+        <option value="">空のプロジェクト</option>
+      </select>
+      <button type="submit" class="primary">作成</button>
+      <button type="button" id="btnCancelNewProject">キャンセル</button>
+    </div>
+    <p id="projectTemplateTracks"></p>
+  </form>
+</dialog>
 
 <dialog id="aiImportDialog" aria-labelledby="aiImportTitle">
   <h2 id="aiImportTitle">ノートを一括インポート</h2>
@@ -1131,31 +1155,35 @@ var GROOVE_PRESETS = {
 var DEFAULT_GROOVE = { enabled: false, template: 'swing-54', amount: 100 };
 var grooveTrack = null;
 
-var state = {
-  stepCount: DEFAULT_STEPS,
-  gridSnap: TICKS_PER_STEP,
-  sections: [],
-  scenes: [],
-  sectionLoop: null,
-  loop: null,
-  harmony: Object.assign({}, DEFAULT_HARMONY),
-  bpm: 120, swing: DEFAULT_SWING, humanize: DEFAULT_HUMANIZE, master: 0.8,
-  groove: DEFAULT_GROOVE,
-  grooveTemplates: [],
-  metronome: Object.assign({}, DEFAULT_METRONOME),
-  delayEnabled: false, delayDivision: 'quarter', delayMix: 0.2, delayTime: 0.28,
-  delayFeedback: 0.35, delayCutoff: 3200,
-  reverbPreset: 'hall', reverbMix: 0.25, reverbEnabled: false,
-  compressor: Object.assign({}, DEFAULT_COMPRESSOR),
-  mastering: structuredClone(DEFAULT_MASTERING),
-  limiter: Object.assign({}, DEFAULT_LIMITER),
-  chorus: Object.assign({}, DEFAULT_CHORUS),
-  quality: { ...QUALITY_DEFAULTS },
-  wavFormat: 'legacy',
-  automationEnabled: false,
-  midiEnabled: false,
-  tracks: ['drum', 'synth', 'bass'].map(createTrack),
-};
+function createEmptyProject(){
+  return {
+    stepCount: DEFAULT_STEPS,
+    gridSnap: TICKS_PER_STEP,
+    sections: [],
+    scenes: [],
+    sectionLoop: null,
+    loop: null,
+    harmony: Object.assign({}, DEFAULT_HARMONY),
+    bpm: 120, swing: DEFAULT_SWING, humanize: DEFAULT_HUMANIZE, master: 0.8,
+    groove: DEFAULT_GROOVE,
+    grooveTemplates: [],
+    metronome: Object.assign({}, DEFAULT_METRONOME),
+    delayEnabled: false, delayDivision: 'quarter', delayMix: 0.2, delayTime: 0.28,
+    delayFeedback: 0.35, delayCutoff: 3200,
+    reverbPreset: 'hall', reverbMix: 0.25, reverbEnabled: false,
+    compressor: Object.assign({}, DEFAULT_COMPRESSOR),
+    mastering: structuredClone(DEFAULT_MASTERING),
+    limiter: Object.assign({}, DEFAULT_LIMITER),
+    chorus: Object.assign({}, DEFAULT_CHORUS),
+    quality: { ...QUALITY_DEFAULTS },
+    audioFormat: 'wav',
+    wavFormat: 'legacy',
+    automationEnabled: false,
+    midiEnabled: false,
+    tracks: ['drum', 'synth', 'bass'].map(createTrack),
+  };
+}
+var state = createEmptyProject();
 // ピアノロールの notes は { "midi:tick": velocity }。
 
 function baseMidi(track){
@@ -4147,28 +4175,54 @@ function buildPianoRoll(track, controls){
 // 1小節分の0始まりのステップ。音程の組は [ステップ, MIDIノート番号]。
 var PRESETS = [
   {
-    name: 'ハウス', bpm: 124,
+    id: 'house', name: 'ハウス', bpm: 124,
     drums: { kick: [0, 4, 8, 12], clap: [4, 12], hihat: [2, 6, 10, 14] },
     synth: [[2, 60], [2, 64], [2, 67], [7, 64], [10, 62], [10, 65], [10, 69], [14, 67]],
     bass: [[0, 45], [3, 45], [6, 48], [8, 43], [11, 43], [14, 40]],
+    tracks: [
+      { type: 'drum', name: 'ハウスドラム', vol: 0.8 },
+      { type: 'bass', name: 'ハウスベース', vol: 0.65 },
+      { type: 'synth', name: 'コードスタブ', waveform: 'sawtooth', vol: 0.5, reverbSend: 0.18 },
+    ],
+    project: { swing: 0.06, reverbEnabled: true, reverbPreset: 'room' },
   },
   {
-    name: 'テクノ', bpm: 138,
+    id: 'techno', name: 'テクノ', bpm: 138,
     drums: { kick: [0, 4, 8, 12], snare: [4, 12], hihat: [2, 5, 6, 9, 10, 13, 14, 15], tom: [11, 15] },
     synth: [[0, 66], [3, 66], [6, 69], [7, 66], [10, 73], [13, 69], [15, 64]],
     bass: [[2, 42], [5, 42], [6, 42], [10, 42], [13, 40], [14, 42]],
+    tracks: [
+      { type: 'drum', name: 'テクノドラム', vol: 0.85 },
+      { type: 'synth', name: 'パルスリード', waveform: 'square', vol: 0.45, delaySend: 0.26 },
+      { type: 'bass', name: 'ローエンド', vol: 0.65 },
+      { type: 'synth', name: 'テクスチャ', waveform: 'sine', vol: 0.35 },
+    ],
+    project: { swing: 0, delayEnabled: true, delayDivision: 'eighth' },
   },
   {
-    name: 'ヒップホップ', bpm: 90,
+    id: 'hip-hop', name: 'ヒップホップ', bpm: 90,
     drums: { kick: [0, 3, 7, 10], snare: [4, 12], hihat: [0, 2, 6, 8, 10, 14, 15] },
     synth: [[0, 63], [0, 67], [0, 70], [6, 67], [8, 61], [8, 65], [8, 68], [13, 70]],
     bass: [[0, 48], [3, 48], [7, 43], [8, 49], [11, 44], [15, 46]],
+    tracks: [
+      { type: 'drum', name: 'ブームバップドラム', vol: 0.85 },
+      { type: 'bass', name: 'サブベース', vol: 0.7 },
+      { type: 'synth', name: 'キーズ', waveform: 'triangle', vol: 0.55, reverbSend: 0.22 },
+    ],
+    project: { swing: 0.2, reverbEnabled: true, reverbPreset: 'room' },
   },
   {
-    name: 'チル', bpm: 76,
+    id: 'chill', name: 'チル', bpm: 76,
     drums: { kick: [0, 9], clap: [4, 12], hihat: [2, 7, 10, 15] },
     synth: [[0, 64], [2, 67], [4, 71], [6, 74], [8, 65], [10, 69], [12, 72], [14, 76]],
     bass: [[0, 48], [6, 43], [8, 41], [14, 48]],
+    tracks: [
+      { type: 'drum', name: 'ソフトドラム', vol: 0.55 },
+      { type: 'synth', name: 'ベル', waveform: 'sine', vol: 0.55, reverbSend: 0.55 },
+      { type: 'bass', name: 'ウォームベース', vol: 0.5 },
+      { type: 'synth', name: 'アンビエントパッド', waveform: 'triangle', vol: 0.35, reverbSend: 0.6 },
+    ],
+    project: { swing: 0.15, reverbEnabled: true, reverbPreset: 'hall', reverbMix: 0.38 },
   },
 ];
 
@@ -4181,7 +4235,12 @@ function loadPreset(preset){
   syncSpatialFxControls();
   clearTrackPatterns();
   var drum = firstTrack('drum'), synth = firstTrack('synth'), bass = firstTrack('bass');
-  var presetLength = Math.max(LEGACY_MAX_STEPS, state.stepCount);
+  fillGenrePattern(preset, drum, synth, bass, Math.max(LEGACY_MAX_STEPS, state.stepCount));
+  refreshSequence();
+  setStatus('「' + preset.name + '」を読み込みました。');
+}
+
+function fillGenrePattern(preset, drum, synth, bass, presetLength){
   if (drum){
     drum.parts.forEach(function(part){
       var hits = preset.drums[part.id] || [];
@@ -4196,8 +4255,49 @@ function loadPreset(preset){
     fillPitchedPattern(synth, preset.synth, offset, presetLength);
     fillPitchedPattern(bass, preset.bass, offset, presetLength);
   }
-  refreshSequence();
-  setStatus('「' + preset.name + '」を読み込みました。');
+}
+
+function bindNewProject(){
+  var dialog = $('newProjectDialog');
+  var select = $('projectTemplate');
+  PRESETS.forEach(function(preset){
+    select.add(new Option(preset.name + '（' + preset.bpm + ' BPM）', preset.id));
+  });
+  select.onchange = function(){
+    var preset = PRESETS.find(function(preset){ return preset.id === select.value; });
+    var names = preset ? preset.tracks.map(function(track){ return track.name; })
+      : [TRACK_NAMES.drum, TRACK_NAMES.synth, TRACK_NAMES.bass];
+    $('projectTemplateTracks').textContent = names.join(' ／ ');
+  };
+  $('btnNewProject').onclick = function(){
+    select.value = '';
+    select.onchange();
+    dialog.showModal();
+  };
+  $('btnCancelNewProject').onclick = function(){ dialog.close(); };
+  $('newProjectForm').onsubmit = function(event){
+    event.preventDefault();
+    var preset = PRESETS.find(function(preset){ return preset.id === select.value; });
+    if (select.value && !preset) return;
+    var project = createEmptyProject();
+    if (preset){
+      Object.assign(project, preset.project, { bpm: preset.bpm, templateId: preset.id });
+      project.tracks = preset.tracks.map(function(track){ return Object.assign(createTrack(track.type), track); });
+      var [drum, synth, bass] = ['drum', 'synth', 'bass'].map(function(type){
+        return project.tracks.find(function(track){ return track.type === type; });
+      });
+      fillGenrePattern(preset, drum, synth, bass, project.stepCount);
+    }
+    ++projectLoadRequest;
+    if (playing) stopPlay();
+    setPerformanceMode(false);
+    editProject(function(){ applyProject(projectSnapshot(project)); });
+    resetReferenceForProject();
+    $('projectName').value = '';
+    dialog.close();
+    $('projectFileStatus').textContent = preset
+      ? '「' + preset.name + '」テンプレートで作成しました。' : '新規プロジェクトを作成しました。';
+  };
 }
 
 function bindPresetLibrary(){
@@ -4658,7 +4758,7 @@ function bindArrangement(){
   $('btnSectionAdd').onclick = function(){ openSectionEditor(null); };
   $('btnSectionEdit').onclick = function(){ openSectionEditor(selectedSection); };
   $('btnSectionLoop').onclick = toggleSectionLoop;
-  $('btnSectionWav').onclick = function(){ void exportWav(state.sections[selectedSection]); };
+  $('btnSectionWav').onclick = function(){ void exportMaster(state.sections[selectedSection], 'wav'); };
   $('btnSectionCancel').onclick = function(){ sectionControls.dialog.close(); };
   $('sectionForm').onsubmit = function(event){
     event.preventDefault();
@@ -4771,33 +4871,35 @@ function pitchedSnapshot(track){
            velocityCutoff: track.velocityCutoff, velocityAttack: track.velocityAttack,
            ...(track.windTone && { windTone: { ...track.windTone } }) };
 }
-function projectSnapshot(){
+function projectSnapshot(project = state){
   return {
-    stepCount: state.stepCount,
+    stepCount: project.stepCount,
     ticksPerStep: TICKS_PER_STEP,
-    harmony: Object.assign({}, state.harmony),
-    automationEnabled: state.automationEnabled,
-    midiEnabled: state.midiEnabled,
-    gridSnap: state.gridSnap,
-    loop: state.loop ? Object.assign({}, state.loop) : null,
-    sections: state.sections.map(function(section){ return { ...section }; }),
-    scenes: state.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
-    sectionLoop: state.sectionLoop,
-    bpm: state.bpm, swing: state.swing, humanize: state.humanize, master: state.master,
-    groove: state.groove,
-    grooveTemplates: state.grooveTemplates,
-    quality: { ...state.quality },
-    wavFormat: state.wavFormat,
-    metronome: Object.assign({}, state.metronome),
-    delayEnabled: state.delayEnabled, delayDivision: state.delayDivision,
-    delayMix: state.delayMix, delayTime: state.delayTime,
-    delayFeedback: state.delayFeedback, delayCutoff: state.delayCutoff,
-    reverbPreset: state.reverbPreset, reverbMix: state.reverbMix, reverbEnabled: state.reverbEnabled,
-    compressor: Object.assign({}, state.compressor),
-    mastering: structuredClone(state.mastering),
-    limiter: Object.assign({}, state.limiter),
-    chorus: Object.assign({}, state.chorus),
-    tracks: state.tracks.map(function(track){
+    harmony: Object.assign({}, project.harmony),
+    automationEnabled: project.automationEnabled,
+    midiEnabled: project.midiEnabled,
+    gridSnap: project.gridSnap,
+    loop: project.loop ? Object.assign({}, project.loop) : null,
+    sections: project.sections.map(function(section){ return { ...section }; }),
+    scenes: project.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
+    sectionLoop: project.sectionLoop,
+    bpm: project.bpm, swing: project.swing, humanize: project.humanize, master: project.master,
+    groove: project.groove,
+    grooveTemplates: project.grooveTemplates,
+    quality: { ...project.quality },
+    ...(project.templateId !== undefined && { templateId: project.templateId }),
+    audioFormat: project.audioFormat,
+    wavFormat: project.wavFormat,
+    metronome: Object.assign({}, project.metronome),
+    delayEnabled: project.delayEnabled, delayDivision: project.delayDivision,
+    delayMix: project.delayMix, delayTime: project.delayTime,
+    delayFeedback: project.delayFeedback, delayCutoff: project.delayCutoff,
+    reverbPreset: project.reverbPreset, reverbMix: project.reverbMix, reverbEnabled: project.reverbEnabled,
+    compressor: Object.assign({}, project.compressor),
+    mastering: structuredClone(project.mastering),
+    limiter: Object.assign({}, project.limiter),
+    chorus: Object.assign({}, project.chorus),
+    tracks: project.tracks.map(function(track){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
                    quality: { ...track.quality }, eq: structuredClone(track.eq), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
@@ -4875,6 +4977,8 @@ function applyProject(p){
   state.grooveTemplates = p.grooveTemplates ?? [];
   grooveTrack = null;
   state.quality = { ...QUALITY_DEFAULTS, ...p.quality };
+  state.templateId = p.templateId;
+  state.audioFormat = p.audioFormat ?? 'wav';
   state.wavFormat = p.wavFormat ?? 'legacy';
   state.metronome = Object.assign({}, DEFAULT_METRONOME, p.metronome);
   // 旧プロジェクトの固定時間と全トラックへの送りを引き継ぐ。
@@ -5261,7 +5365,11 @@ function parseProject(json){
   if (project.midiEnabled !== undefined && typeof project.midiEnabled !== 'boolean'){
     throw new Error('MIDI入力の設定が不正です。');
   }
+  if (project.templateId !== undefined && !PRESETS.some(function(preset){ return preset.id === project.templateId; })){
+    throw new Error('プロジェクトテンプレートの設定が不正です。');
+  }
   if (!validQuality(project.quality) ||
+      (project.audioFormat !== undefined && !AUDIO_FORMATS.includes(project.audioFormat)) ||
       (project.wavFormat !== undefined && !['legacy', 'pcm24'].includes(project.wavFormat))){
     throw new Error('マスター音質または書き出し形式の設定が不正です。');
   }
@@ -6005,7 +6113,14 @@ async function toggleTrackFreeze(track){
   }
 }
 
-/* ---------- WAV書き出し ---------- */
+/* ---------- 音声書き出し ---------- */
+var AUDIO_FORMATS = ['wav', 'mp3', 'flac'];
+
+function syncAudioExportControls(){
+  $('wavFormat').disabled = state.audioFormat !== 'wav';
+  $('btnExport').textContent = state.audioFormat.toUpperCase() + '書き出し';
+}
+
 function encodeWav(buffer, format = 'pcm16'){
   var numCh = buffer.numberOfChannels, sr = buffer.sampleRate;
   var float = format === 'float32';
@@ -6046,6 +6161,101 @@ function encodeWav(buffer, format = 'pcm16'){
     }
   }
   return new Blob([out.buffer], { type: 'audio/wav' });
+}
+
+var audioEncoders = new Map();
+
+function loadAudioEncoder(format){
+  if (!audioEncoders.has(format)){
+    var promise = new Promise(function(resolve, reject){
+      var script = document.createElement('script');
+      script.src = format === 'mp3' ? 'vendor/lamejs.iife.js' : 'vendor/libflac.js';
+      function fail(){
+        script.remove();
+        reject(new Error(format.toUpperCase() + 'エンコーダーを読み込めませんでした。'));
+      }
+      script.onerror = fail;
+      script.onload = function(){
+        var encoder = format === 'mp3' ? window.lamejs : window.Flac;
+        if (format === 'mp3' ? encoder?.Mp3Encoder : encoder?.isReady()) resolve(encoder);
+        else fail();
+      };
+      document.head.appendChild(script);
+    }).catch(function(err){
+      audioEncoders.delete(format);
+      throw err;
+    });
+    audioEncoders.set(format, promise);
+  }
+  return audioEncoders.get(format);
+}
+
+function integerPcm(sample, scale){
+  return Math.round(Math.max(-1, Math.min(1, sample)) * (sample < 0 ? scale : scale - 1));
+}
+
+async function encodeMp3(lame, buffer){
+  var encoder = new lame.Mp3Encoder(2, buffer.sampleRate, 192);
+  var left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+  var pcmLeft = new Int16Array(1152), pcmRight = new Int16Array(1152);
+  var chunks = [];
+  for (var offset = 0; offset < buffer.length; offset += pcmLeft.length){
+    var count = Math.min(pcmLeft.length, buffer.length - offset);
+    for (var i = 0; i < count; i++){
+      pcmLeft[i] = integerPcm(left[offset + i], 0x8000);
+      pcmRight[i] = integerPcm(right[offset + i], 0x8000);
+    }
+    chunks.push(encoder.encodeBuffer(pcmLeft.subarray(0, count), pcmRight.subarray(0, count)));
+    if (offset % (pcmLeft.length * 32) === 0) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  chunks.push(encoder.flush());
+  return new Blob(chunks, { type: 'audio/mpeg' });
+}
+
+async function encodeFlac(flac, buffer){
+  var encoder = flac.create_libflac_encoder(buffer.sampleRate, 2, 24, 5, buffer.length, false);
+  if (!encoder) throw new Error('FLACエンコーダーを作成できませんでした。');
+  var chunks = [], metadata;
+  try {
+    var status = flac.init_encoder_stream(encoder, function(chunk){ chunks.push(chunk); },
+      function(info){ metadata = info; });
+    if (status !== 0) throw new Error('FLACエンコーダーを初期化できませんでした。');
+
+    var left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+    var blockSize = 8192;
+    var pcm = new Int32Array(blockSize * 2);
+    for (var offset = 0; offset < buffer.length; offset += blockSize){
+      var count = Math.min(blockSize, buffer.length - offset);
+      for (var i = 0; i < count; i++){
+        pcm[i * 2] = integerPcm(left[offset + i], 0x800000);
+        pcm[i * 2 + 1] = integerPcm(right[offset + i], 0x800000);
+      }
+      if (!flac.FLAC__stream_encoder_process_interleaved(encoder, pcm.subarray(0, count * 2), count)){
+        throw new Error('FLACフレームを生成できませんでした。');
+      }
+      if (offset % (blockSize * 4) === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    if (!flac.FLAC__stream_encoder_finish(encoder) || !metadata){
+      throw new Error('FLACストリームを確定できませんでした。');
+    }
+    // シークできない出力なので、終了時のサンプル数とMD5をSTREAMINFOに反映する。
+    var info = chunks[0].length === 4 ? chunks[1] : chunks[0].subarray(4);
+    var view = new DataView(info.buffer, info.byteOffset, info.byteLength);
+    view.setUint8(17, (view.getUint8(17) & 0xf0) | Math.floor(metadata.total_samples / 0x100000000));
+    view.setUint32(18, metadata.total_samples);
+    for (var byte = 0; byte < 16; byte++){
+      view.setUint8(22 + byte, parseInt(metadata.md5sum.slice(byte * 2, byte * 2 + 2), 16));
+    }
+    return new Blob(chunks, { type: 'audio/flac' });
+  } finally {
+    flac.FLAC__stream_encoder_delete(encoder);
+  }
+}
+
+async function encodeAudioExport(buffer, format, wavFormat){
+  if (format === 'wav') return encodeWav(buffer, wavFormat);
+  var encoder = await loadAudioEncoder(format);
+  return format === 'mp3' ? encodeMp3(encoder, buffer) : encodeFlac(encoder, buffer);
 }
 
 function wavDuration(project, tracks, loop = null){
@@ -6131,7 +6341,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   return Promise.race([off.startRendering(), failed]);
 }
 
-function downloadWavExport(blob, name){
+function downloadAudioExport(blob, name){
   var url = URL.createObjectURL(blob);
   var link = document.createElement('a');
   link.href = url;
@@ -6140,7 +6350,7 @@ function downloadWavExport(blob, name){
   setTimeout(function(){ URL.revokeObjectURL(url); }, 5000);
 }
 
-function wavExportName(){
+function audioExportName(){
   return $('projectName').value.trim() || 'muse-daw-loop';
 }
 
@@ -6148,23 +6358,28 @@ function safeExportName(name){
   return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
 }
 
-async function exportWav(section = null){
-  setStatus('WAVを書き出しています…');
+async function exportMaster(section = null, format = state.audioFormat){
+  var label = format.toUpperCase();
+  if (!section) $('btnExport').disabled = true;
+  setStatus(label + 'を書き出しています…');
   try {
-    var tracks = audibleTracks(state.tracks);
-    var range = section ? sectionRange(section, state.stepCount) : null;
-    var totalSec = wavDuration(state, tracks, range);
-    var format = state.wavFormat === 'pcm24' ? 'pcm24' : 'pcm16';
-    var name = safeExportName(wavExportName() + (section ? '_' + section.name : '')) + '.wav';
-    var buffer = await renderWav(state, tracks, totalSec, 'mix', range);
-    downloadWavExport(encodeWav(buffer, format), name);
-    setStatus('WAVを書き出しました（' + name + '、約' + totalSec.toFixed(1) + '秒）。');
+    var project = format === 'wav' ? state : { ...state, wavFormat: 'legacy' };
+    var tracks = audibleTracks(project.tracks);
+    var range = section ? sectionRange(section, project.stepCount) : null;
+    var totalSec = wavDuration(project, tracks, range);
+    var wavFormat = project.wavFormat === 'pcm24' ? 'pcm24' : 'pcm16';
+    var name = safeExportName(audioExportName() + (section ? '_' + section.name : '')) + '.' + format;
+    var buffer = await renderWav(project, tracks, totalSec, 'mix', range);
+    downloadAudioExport(await encodeAudioExport(buffer, format, wavFormat), name);
+    setStatus(label + 'を書き出しました（' + name + '、約' + totalSec.toFixed(1) + '秒）。');
   } catch (err){
-    setStatus('WAV書き出しに失敗しました: ' + err.message);
+    setStatus(label + '書き出しに失敗しました: ' + err.message);
+  } finally {
+    if (!section) $('btnExport').disabled = false;
   }
 }
 
-/* WAVを無圧縮のZIPにまとめ、ブラウザから一度にダウンロードする。 */
+/* ステムを無圧縮のZIPにまとめ、ブラウザから一度にダウンロードする。 */
 var zipCrcTable = Uint32Array.from({ length: 256 }, function(_, byte){
   for (var bit = 0; bit < 8; bit++) byte = (byte >>> 1) ^ ((byte & 1) ? 0xedb88320 : 0);
   return byte;
@@ -6227,33 +6442,35 @@ async function exportStems(){
   }
   button.disabled = true;
   try {
-    var project = Object.assign({}, state, { quality: { ...state.quality } });
+    var project = { ...state, quality: { ...state.quality } };
+    var format = project.audioFormat;
+    if (format !== 'wav') project.wavFormat = 'legacy';
+    var wavFormat = project.wavFormat === 'pcm24' ? 'pcm24' : 'float32';
     // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
     project.tracks = state.tracks.map(copyRenderTrack);
     tracks = project.tracks.filter(function(track){ return !track.mute; });
     var triggers = tracks;
-    var projectName = safeExportName(wavExportName());
+    var projectName = safeExportName(audioExportName());
     var totalSec = wavDuration(project, tracks);
     var files = [], directory = [], usedNames = new Set(), offset = 0;
 
     for (var track of tracks){
       setStatus('ステムを書き出しています（' + (files.length + 1) + '/' + tracks.length + '、' + track.name + '）…');
       var base = projectName + '_' + safeExportName(track.name);
-      var name = base + '.wav';
+      var name = base + '.' + format;
       for (var suffix = 2; usedNames.has(name.toLowerCase()); suffix++){
-        name = base + '_' + suffix + '.wav';
+        name = base + '_' + suffix + '.' + format;
       }
       usedNames.add(name.toLowerCase());
       var buffer = await renderWav(project, [track], totalSec, 'stem', null, triggers);
       // 標準ステムは引き続き浮動小数点でピークを保持する。
-      var format = project.wavFormat === 'pcm24' ? 'pcm24' : 'float32';
-      var entry = await zipEntry(name, encodeWav(buffer, format), offset);
+      var entry = await zipEntry(name, await encodeAudioExport(buffer, format, wavFormat), offset);
       files.push(entry.file);
       directory.push(entry.directory);
       offset += entry.file.size;
     }
 
-    downloadWavExport(finishZip(files, directory, offset), projectName + '_ステム.zip');
+    downloadAudioExport(finishZip(files, directory, offset), projectName + '_ステム.zip');
     setStatus('ステムの書き出しが完了しました（' + files.length + 'トラック）。');
   } catch (err){
     setStatus('ステムの書き出しに失敗しました: ' + err.message);
@@ -6503,7 +6720,9 @@ var syncMasterQualityControls;
 
 function syncControls(){
   syncMasterQualityControls();
+  $('audioFormat').value = state.audioFormat;
   $('wavFormat').value = state.wavFormat;
+  syncAudioExportControls();
   syncMidiEnabled();
   syncHarmonyControls();
   syncMetronomeControls();
@@ -7835,7 +8054,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
@@ -8143,8 +8362,13 @@ function bind(){
   $('btnRedo').onclick = function(){ restoreHistory(redoStack, undoStack, 'やり直しました。'); };
   $('btnDemo').onclick = trackEdit(loadDemo);
   bindPresetLibrary();
+  bindNewProject();
   $('btnClear').onclick = function(){ if (confirm('現在のパターンをすべて消しますか？')) editProject(clearPattern); };
   syncMasterQualityControls = mountQualityControls($('masterQuality'), state, function(){ graph?.applyFx(); });
+  $('audioFormat').onchange = trackEdit(function(){
+    state.audioFormat = this.value;
+    syncAudioExportControls();
+  });
   $('wavFormat').onchange = trackEdit(function(){ state.wavFormat = this.value; });
   $('btnAutoGain').onclick = applyAutoGain;
   $('duckTarget').onchange = syncDuckControls;
@@ -8173,7 +8397,7 @@ function bind(){
     });
   });
   bindArrangement();
-  $('btnExport').onclick = function(){ void exportWav(); };
+  $('btnExport').onclick = function(){ void exportMaster(); };
   $('btnExportStems').onclick = exportStems;
   $('btnExportMidi').onclick = exportMidi;
   $('stepCount').onchange = trackEdit(function(){
