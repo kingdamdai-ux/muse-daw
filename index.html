@@ -775,6 +775,67 @@ function validQuality(value, pitched = false){
       inRange(value.voices, 2, 8) && inRange(value.detune, 0, 50)));
 }
 
+/** @type {Record<string, {label: string, min: number, max: number, step?: number, unit?: string}>} */
+var WIND_CONTROLS = {
+  cutoff: { label: 'カットオフ', min: 200, max: 12000, unit: ' Hz' },
+  resonance: { label: 'レゾナンス', min: 0, max: 12, step: 0.1 },
+  attack: { label: 'アタック', min: 5, max: 250, unit: ' ms' },
+  filterAttack: { label: 'フィルターアタック', min: 0, max: 250, unit: ' ms' },
+  layer: { label: '補助波形のミックス', min: 0, max: 100, unit: '%' },
+  breath: { label: 'ブレス', min: 0, max: 30, unit: '%' },
+  vibratoRate: { label: 'ビブラート速度', min: 1, max: 10, step: 0.1, unit: ' Hz' },
+  vibratoDepth: { label: 'ビブラート深さ', min: 0, max: 75, unit: ' cent' },
+  vibratoDelay: { label: 'ビブラート遅延', min: 0, max: 500, unit: ' ms' },
+  vibratoFade: { label: 'ビブラート立ち上がり', min: 10, max: 500, unit: ' ms' },
+};
+var WIND_DEFAULTS = {
+  resonance: 0.7, filterAttack: 25, layerWaveform: 'triangle', layer: 0, breath: 0,
+  vibratoRate: 5, vibratoDepth: 0, vibratoDelay: 100, vibratoFade: 160,
+};
+/** @typedef {'sine'|'triangle'|'sawtooth'|'square'} SynthWaveform */
+/** @typedef {{cutoff: number, attack: number, resonance: number, filterAttack: number, layerWaveform: SynthWaveform, layer: number, breath: number, vibratoRate: number, vibratoDepth: number, vibratoDelay: number, vibratoFade: number}} WindTone */
+/** @type {Record<string, {name: string, waveform: SynthWaveform, reverbSend: number, velocityCutoff: number, tone: Partial<WindTone>, quality?: Partial<typeof QUALITY_DEFAULTS & typeof UNISON_DEFAULTS>}>} */
+var WIND_PRESETS = {
+  'orchestral-horn': {
+    name: 'Orchestral Horn', waveform: 'sawtooth', reverbSend: 0.42, velocityCutoff: 0.3,
+    tone: { cutoff: 1550, attack: 75, layer: 48, filterAttack: 65 },
+  },
+  'orchestral-brass': {
+    name: 'Orchestral Brass Section', waveform: 'sawtooth', reverbSend: 0.32, velocityCutoff: 1,
+    tone: { cutoff: 5300, attack: 40, filterAttack: 36 },
+    quality: { unison: true, voices: 5, detune: 23 },
+  },
+  'orchestral-flute': {
+    name: 'Orchestral Flute', waveform: 'sine', reverbSend: 0.24, velocityCutoff: 0.12,
+    tone: { cutoff: 5600, attack: 44, layer: 19, breath: 7, vibratoRate: 5.1,
+            vibratoDepth: 18, vibratoDelay: 55, vibratoFade: 120 },
+  },
+  'orchestral-clarinet': {
+    name: 'Orchestral Clarinet', waveform: 'square', reverbSend: 0.22, velocityCutoff: 0.22,
+    tone: { cutoff: 2050, attack: 43, layer: 20, filterAttack: 35 },
+  },
+  'rock-funk-horns': {
+    name: 'Rock / Funk Horn Section', waveform: 'sawtooth', reverbSend: 0.08, velocityCutoff: 0.65,
+    tone: { cutoff: 3900, attack: 14, filterAttack: 15, resonance: 1.4 },
+    quality: { unison: true, voices: 3, detune: 16, saturation: true, warmth: 78 },
+  },
+  'lead-saxophone': {
+    name: 'Lead Saxophone', waveform: 'sawtooth', reverbSend: 0.19, velocityCutoff: 0.85,
+    tone: { cutoff: 3450, attack: 26, layerWaveform: 'square', layer: 32, breath: 4,
+            resonance: 1.8, vibratoRate: 5.6, vibratoDepth: 38, vibratoDelay: 60, vibratoFade: 155 },
+    quality: { saturation: true, warmth: 47 },
+  },
+};
+
+/** @param {any} tone */
+function validWindTone(tone){
+  return tone === undefined || (tone && Object.hasOwn(WIND_PRESETS, tone.preset) &&
+    ['sawtooth', 'square', 'triangle', 'sine'].includes(tone.layerWaveform) &&
+    Object.entries(WIND_CONTROLS).every(function([key, { min, max }]){
+      return inRange(tone[key], min, max);
+    }));
+}
+
 var SEND_KEYS = ['reverbSend', 'delaySend'];
 var AUTOMATION_KEYS = ['vol', 'pan', ...SEND_KEYS];
 
@@ -1043,69 +1104,154 @@ function synthWave(c, waveform, frequency, oversample){
   return wave;
 }
 
-function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality){
+/**
+ * @param {BaseAudioContext} c
+ * @param {AudioNode} dest
+ * @param {number} midi
+ * @param {number} t
+ * @param {number|null} dur
+ * @param {SynthWaveform} waveform
+ * @param {number} cutoff
+ * @param {number} resonance
+ * @param {number} velocity
+ * @param {number} attack
+ * @param {typeof QUALITY_DEFAULTS & typeof UNISON_DEFAULTS} quality
+ * @param {WindTone} [tone]
+ */
+function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality, tone){
   var level = velocity / DEFAULT_VELOCITY;
   var f = c.createBiquadFilter(), g = c.createGain();
   var count = quality.unison ? quality.voices : 1;
+  /** @type {OscillatorNode[]} */
   var voices = [];
-  var panners = [];
+  /** @type {AudioNode[]} */
+  var voiceNodes = [];
+  /** @type {OscillatorNode|undefined} */
+  var vibrato;
+  /** @type {GainNode|undefined} */
+  var vibratoGain;
+  /** @type {AudioBufferSourceNode|undefined} */
+  var breath;
+  if (tone?.vibratoDepth){
+    vibrato = c.createOscillator();
+    vibrato.frequency.value = tone.vibratoRate;
+    vibratoGain = c.createGain();
+    vibratoGain.gain.value = 0;
+    var onset = t + tone.vibratoDelay / 1000;
+    vibratoGain.gain.setValueAtTime(0, onset);
+    vibratoGain.gain.linearRampToValueAtTime(tone.vibratoDepth, onset + tone.vibratoFade / 1000);
+    vibrato.connect(vibratoGain);
+    vibrato.start(t);
+    voiceNodes.push(vibratoGain);
+  }
+  /** @param {SynthWaveform} wave @param {number} frequency @param {AudioNode} output */
+  function addOscillator(wave, frequency, output){
+    var oscillator = c.createOscillator();
+    oscillator.frequency.value = frequency;
+    oscillator.type = wave;
+    if (quality.oversample !== 'none' && wave !== 'sine'){
+      oscillator.setPeriodicWave(synthWave(c, wave, frequency, quality.oversample));
+    }
+    vibratoGain?.connect(oscillator.detune);
+    oscillator.connect(output);
+    oscillator.start(t);
+    voices.push(oscillator);
+  }
   var voiceGain = count > 1 ? c.createGain() : null;
   if (voiceGain) voiceGain.gain.value = 1 / count;
   for (var i = 0; i < count; i++){
-    var o = c.createOscillator();
     var spread = count === 1 ? 0 : 2 * i / (count - 1) - 1;
     var frequency = midiFreq(midi) * 2 ** (spread * quality.detune / 1200);
-    o.frequency.value = frequency;
-    o.type = waveform;
-    if (quality.oversample !== 'none' && waveform !== 'sine'){
-      o.setPeriodicWave(synthWave(c, waveform, frequency, quality.oversample));
-    }
-    if (count > 1){
+    /** @type {AudioNode} */
+    var output = f;
+    if (voiceGain){
       var pan = c.createStereoPanner();
       pan.pan.value = spread * 0.8;
-      o.connect(pan);
       pan.connect(voiceGain);
-      panners.push(pan);
-    } else o.connect(f);
-    voices.push(o);
-    o.start(t);
+      voiceNodes.push(pan);
+      output = pan;
+    }
+    if (tone && tone.layer > 0){
+      var layer = tone.layer / 100;
+      var primary = c.createGain(), secondary = c.createGain();
+      primary.gain.value = 1 - layer;
+      secondary.gain.value = layer;
+      primary.connect(output);
+      secondary.connect(output);
+      voiceNodes.push(primary, secondary);
+      addOscillator(waveform, frequency, primary);
+      addOscillator(tone.layerWaveform, frequency, secondary);
+    } else addOscillator(waveform, frequency, output);
   }
   f.type = 'lowpass'; f.frequency.value = cutoff; f.Q.value = resonance;
+  if (tone?.filterAttack){
+    var sweep = tone.filterAttack / 1000;
+    if (dur !== null) sweep = Math.min(sweep, dur);
+    f.frequency.setValueAtTime(cutoff * 0.45, t);
+    f.frequency.exponentialRampToValueAtTime(cutoff, t + sweep);
+  }
+  if (tone?.breath){
+    var source = noiseSource(c);
+    breath = source;
+    var breathFilter = c.createBiquadFilter(), breathGain = c.createGain();
+    breathFilter.type = 'bandpass';
+    breathFilter.frequency.value = 2400;
+    breathFilter.Q.value = 0.9;
+    breathGain.gain.value = tone.breath / 100;
+    source.connect(breathFilter);
+    breathFilter.connect(breathGain);
+    breathGain.connect(f);
+    source.start(t);
+    voiceNodes.push(breathFilter, breathGain);
+  }
   var d = dur === null ? 0.12 : Math.min(0.12, dur * 0.5), peak = 0.5;
-  if (dur !== null && attack > 0.008) d = Math.min(d, Math.max(0, dur - 0.03 - attack));
-  var sustain = peak * 0.45 * level;
+  if (tone && dur !== null) d = Math.min(d, (dur - attack) * 0.9);
+  else if (dur !== null && attack > 0.008) d = Math.min(d, Math.max(0, dur - 0.03 - attack));
+  var sustain = peak * (tone ? 0.78 : 0.45) * level;
+  var release = tone ? 0.075 : 0.05;
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(peak * level, t + attack);
   g.gain.exponentialRampToValueAtTime(sustain, t + attack + d);
   voiceGain?.connect(f); f.connect(g); g.connect(dest);
   voices[0].onended = function(){
     voices.forEach(function(voice){ voice.disconnect(); });
-    panners.forEach(function(pan){ pan.disconnect(); });
+    voiceNodes.forEach(function(node){ node.disconnect(); });
+    vibrato?.disconnect(); breath?.disconnect();
     voiceGain?.disconnect(); f.disconnect(); g.disconnect();
   };
+  /** @param {number} end */
+  function stopVoices(end){
+    voices.forEach(function(voice){ voice.stop(end); });
+    vibrato?.stop(end);
+    breath?.stop(end);
+  }
   if (dur === null){
     return function(){
       var now = c.currentTime;
       g.gain.cancelAndHoldAtTime(now);
-      g.gain.linearRampToValueAtTime(0, now + 0.04);
-      voices.forEach(function(voice){ voice.stop(now + 0.045); });
+      var fade = tone ? release : 0.04;
+      g.gain.linearRampToValueAtTime(0, now + fade);
+      stopVoices(now + fade + 0.005);
     };
   }
-  g.gain.setValueAtTime(sustain, t + dur - 0.03);
-  g.gain.exponentialRampToValueAtTime(0.001 * level, t + dur + 0.05);
-  voices.forEach(function(voice){ voice.stop(t + dur + 0.08); });
+  g.gain.setValueAtTime(sustain, t + dur - (tone ? 0 : 0.03));
+  g.gain.exponentialRampToValueAtTime(0.001 * level, t + dur + release);
+  stopVoices(t + dur + release + 0.03);
 }
 
 function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY){
   var bass = track.type === 'bass';
   var softness = (MAX_VELOCITY - velocity) / (MAX_VELOCITY - 1);
-  var cutoff = (bass ? 320 : 3200) * 2 ** (-2 * softness * track.velocityCutoff);
+  var tone = track.windTone;
+  var cutoff = (tone?.cutoff ?? (bass ? 320 : 3200)) * 2 ** (-2 * softness * track.velocityCutoff);
   var extraAttack = 0.04 * softness * track.velocityAttack;
   // 短いノートでは、伸ばしたアタックがリリースに重ならないようにする。
   if (duration !== null) extraAttack = Math.min(extraAttack, Math.max(0, duration - 0.048));
+  var attack = (tone ? tone.attack / 1000 : 0.008) + extraAttack;
+  if (tone && duration !== null) attack = Math.min(attack, duration * 0.8);
   return playSynth(c, g.inputs.get(track).gain, midi, time, duration,
-                   bass ? 'triangle' : track.waveform, cutoff, bass ? 0.7 : 4,
-                   velocity, 0.008 + extraAttack, track.quality);
+                   bass ? 'triangle' : track.waveform, cutoff, tone?.resonance ?? (bass ? 0.7 : 4),
+                   velocity, attack, track.quality, tone);
 }
 
 function stereoMeter(c, source){
@@ -3162,7 +3308,7 @@ function loadDemo(){
   }
   fillPitchedPattern(synth, [[0,60],[2,64],[4,67],[6,69],[8,67],[10,64],[12,65],[14,62]], 0);
   fillPitchedPattern(bass, [[0,45],[3,45],[4,45],[7,40],[8,45],[11,45],[12,45],[14,43]], 0);
-  if (synth){
+  if (synth && !('windTone' in synth)){
     synth.waveform = 'sawtooth';
     trackViews.get(synth).controls.waveform.value = synth.waveform;
   }
@@ -3480,7 +3626,8 @@ function pitchedSnapshot(track){
   });
   return { notes: notes, velocities: velocities, vol: track.vol, pan: track.pan,
            mute: track.mute, solo: track.solo,
-           velocityCutoff: track.velocityCutoff, velocityAttack: track.velocityAttack };
+           velocityCutoff: track.velocityCutoff, velocityAttack: track.velocityAttack,
+           ...(track.windTone && { windTone: { ...track.windTone } }) };
 }
 function projectSnapshot(){
   return {
@@ -3628,6 +3775,7 @@ function applyProject(p){
       track.velocityCutoff = saved.velocityCutoff ?? 0;
       track.velocityAttack = saved.velocityAttack ?? 0;
       if (track.type === 'synth'){
+        if (saved.windTone) Object.assign(track, { windTone: { ...saved.windTone } });
         track.waveform = saved.waveform ?? track.waveform;
         track.octave = saved.octave ?? track.octave;
       }
@@ -4031,6 +4179,7 @@ function validatePitchedTrack(track, type, storedPositions, tickFormat){
       !validVelocities(track.velocities, track.notes) ||
       (track.velocityCutoff !== undefined && !inRange(track.velocityCutoff, 0, 1)) ||
       (track.velocityAttack !== undefined && !inRange(track.velocityAttack, 0, 1)) ||
+      (synth && !validWindTone(track.windTone)) ||
       (synth && (!['sawtooth', 'square', 'triangle', 'sine'].includes(track.waveform) ||
                  ![-1, 0, 1].includes(track.octave)))){
     throw new Error(TRACK_NAMES[type] + 'トラックの形式が不正です。');
@@ -5524,7 +5673,105 @@ function mountQualityControls(container, owner, update, pitched = false){
   });
   container.appendChild(controls);
   sync();
-  return sync;
+  return function(apply = false){
+    sync();
+    if (apply) update();
+  };
+}
+
+/**
+ * @param {any} track
+ * @param {Record<string, any>} controls
+ * @param {() => void} syncExpression
+ */
+function mountWindControls(track, controls, syncExpression){
+  var row = document.createElement('div');
+  row.className = 'row';
+  var label = document.createElement('label');
+  label.append('管楽器プリセット ');
+  var select = document.createElement('select');
+  select.add(new Option('標準シンセ', ''));
+  Object.entries(WIND_PRESETS).forEach(function([key, preset]){
+    select.add(new Option(preset.name, key));
+  });
+  label.append(select);
+  row.append(label);
+
+  var toneControls = document.createElement('details');
+  var summary = document.createElement('summary');
+  summary.textContent = '管楽器の音色設定';
+  toneControls.append(summary);
+  var settings = document.createElement('div');
+  settings.className = 'row';
+  toneControls.append(settings);
+  var waveLabel = document.createElement('label');
+  waveLabel.append('補助波形 ');
+  var layerWave = /** @type {HTMLSelectElement} */ (controls.waveform.cloneNode(true));
+  layerWave.removeAttribute('id');
+  layerWave.onchange = trackEdit(function(){ track.windTone.layerWaveform = layerWave.value; });
+  waveLabel.append(layerWave);
+  settings.append(waveLabel);
+
+  var syncTone = Object.entries(WIND_CONTROLS).map(function([key, spec]){
+    var label = document.createElement('label');
+    var output = document.createElement('output');
+    var input = document.createElement('input');
+    input.type = 'range';
+    input.min = String(spec.min);
+    input.max = String(spec.max);
+    input.step = String(spec.step ?? 1);
+    function sync(){
+      input.value = String(track.windTone[key]);
+      output.value = input.value + (spec.unit ?? '');
+    }
+    bindRange(input, function(){
+      track.windTone[key] = input.valueAsNumber;
+      sync();
+    });
+    var control = document.createElement('div');
+    label.append(spec.label + ' ', input);
+    control.append(label, output);
+    settings.append(control);
+    return sync;
+  });
+  function sync(){
+    select.value = track.windTone?.preset ?? '';
+    toneControls.hidden = !track.windTone;
+    if (track.windTone){
+      layerWave.value = track.windTone.layerWaveform;
+      syncTone.forEach(function(syncControl){ syncControl(); });
+    }
+  }
+  select.onchange = trackEdit(function(){
+    var preset = WIND_PRESETS[select.value];
+    if (preset){
+      track.windTone = { ...WIND_DEFAULTS, ...preset.tone, preset: select.value };
+      track.waveform = preset.waveform;
+      track.velocityCutoff = preset.velocityCutoff;
+      track.velocityAttack = 0;
+      Object.assign(track.quality, QUALITY_DEFAULTS, UNISON_DEFAULTS, preset.quality);
+      track.reverbSend = preset.reverbSend;
+      if (!state.reverbEnabled){
+        state.reverbEnabled = true;
+        state.reverbPreset = 'hall';
+        if (!state.reverbMix) state.reverbMix = 0.25;
+      }
+      syncSpatialFxControls();
+    } else {
+      delete track.windTone;
+      track.waveform = 'sawtooth';
+      track.velocityCutoff = track.velocityAttack = track.reverbSend = 0;
+      Object.assign(track.quality, QUALITY_DEFAULTS, UNISON_DEFAULTS);
+    }
+    controls.waveform.value = track.waveform;
+    syncExpression();
+    trackViews.get(track).syncQuality(true);
+    syncSendControl(track, 'reverbSend');
+    refreshAutomationParam(track, 'reverbSend');
+    sync();
+  });
+  controls.synthVelocity.before(row, toneControls);
+  sync();
 }
 
 function mountTrackEffects(track, section){
@@ -5539,7 +5786,7 @@ function mountTrackEffects(track, section){
       syncSendControl(track, key);
     });
   });
-  mountQualityControls(effects, track, function(){ graph?.applyTrackFx(track); },
+  trackViews.get(track).syncQuality = mountQualityControls(effects, track, function(){ graph?.applyTrackFx(track); },
     track.type === 'synth' || track.type === 'bass');
   section.querySelector('.track-actions').after(effects);
 }
@@ -5607,17 +5854,23 @@ function mountTrack(track){
     controls.harmonyStatus = chordControls.querySelector('[role=status]');
     place.onclick = trackEdit(function(){ placeChordProgression(track, controls.harmonyStatus); });
     var expression = $('velocityExpression').content.firstElementChild.cloneNode(true);
-    expression.querySelectorAll('[data-expression]').forEach(function(input){
+    var syncExpression = Array.from(expression.querySelectorAll('[data-expression]'), function(input){
       var key = input.dataset.expression;
       var output = input.parentElement.querySelector('output');
-      input.value = Math.round(track[key] * 100);
-      output.value = input.value + '%';
+      function sync(){
+        input.value = Math.round(track[key] * 100);
+        output.value = input.value + '%';
+      }
+      sync();
       bindRange(input, function(){
         track[key] = Number(this.value) / 100;
-        output.value = this.value + '%';
+        sync();
       });
+      return sync;
     });
+    function syncVelocityExpression(){ syncExpression.forEach(function(sync){ sync(); }); }
     controls[track.type + 'Velocity'].before(chordControls, expression);
+    if (track.type === 'synth') mountWindControls(track, controls, syncVelocityExpression);
   }
   syncTrackName(track, view);
   $('tracks').appendChild(section);
