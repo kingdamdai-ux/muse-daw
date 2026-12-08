@@ -42,7 +42,8 @@
   .master-fx{margin-top:12px}
   .sequence-controls{margin-top:12px;gap:8px 16px}
   .presets{margin-top:12px;gap:8px}
-  .ctl output{color:var(--text);font-weight:bold}
+  .ctl output,.track-fx strong{color:var(--text);font-weight:bold}
+  .track-fx{margin-bottom:10px}
   /* ステップ表示 */
   .steps{display:flex;gap:4px;margin-top:10px}
   .steps i{width:18px;height:18px;border-radius:50%;background:#2a2f3a;display:block}
@@ -282,6 +283,19 @@
     </div>
   </template>
 
+  <template id="trackEffects">
+    <div class="row track-fx" role="group" aria-label="トラック EQ・センドリバーブ">
+      <label class="ctl"><span>EQ 低域 <strong>0 dB</strong></span>
+        <input type="range" name="low" min="-12" max="12" value="0"></label>
+      <label class="ctl"><span>EQ 中域 <strong>0 dB</strong></span>
+        <input type="range" name="mid" min="-12" max="12" value="0"></label>
+      <label class="ctl"><span>EQ 高域 <strong>0 dB</strong></span>
+        <input type="range" name="high" min="-12" max="12" value="0"></label>
+      <label class="ctl"><span>リバーブセンド <strong>0%</strong></span>
+        <input type="range" name="reverbSend" min="0" max="100" value="0"></label>
+    </div>
+  </template>
+
   <!-- エフェクト -->
   <section aria-label="エフェクト">
     <h2>エフェクト / マスター</h2>
@@ -294,7 +308,10 @@
         <input type="range" id="delayTime" min="5" max="80" step="1" value="28"></div>
       <div class="ctl"><label>ディレイ・フィードバック <output id="delayFbVal">35%</output></label>
         <input type="range" id="delayFb" min="0" max="85" value="35"></div>
-      <div class="ctl"><label>リバーブ量 <output id="reverbVal">25%</output></label>
+    </div>
+    <div class="row master-fx" role="group" aria-label="センドリバーブ">
+      <label><input type="checkbox" id="reverbEnabled"> センドリバーブ</label>
+      <div class="ctl"><label for="reverbMix">リバーブ量 <output id="reverbVal">25%</output></label>
         <input type="range" id="reverbMix" min="0" max="100" value="25"></div>
     </div>
     <div class="row master-fx" role="group" aria-label="コンプレッサー">
@@ -385,8 +402,17 @@ var TRACK_NAMES = { drum: 'ドラム', synth: 'シンセ', bass: 'ベース' };
 var MAX_TRACKS = 128;
 var MAX_TRACK_NAME = 80;
 
+var EQ_BANDS = [
+  { key: 'low', type: 'lowshelf', frequency: 200 },
+  { key: 'mid', type: 'peaking', frequency: 1000 },
+  { key: 'high', type: 'highshelf', frequency: 4000 },
+];
+var DEFAULT_EQ = { low: 0, mid: 0, high: 0 };
+var MAX_EQ_GAIN = 12;
+
 function createTrack(type){
-  var track = { type: type, name: TRACK_NAMES[type], mute: false, solo: false };
+  var track = { type: type, name: TRACK_NAMES[type], mute: false, solo: false,
+                eq: Object.assign({}, DEFAULT_EQ), reverbSend: 0 };
   if (type === 'drum') track.parts = emptyDrums();
   else {
     track.notes = {};
@@ -411,7 +437,7 @@ var state = {
   loop: null,
   bpm: 120, swing: 0.15, master: 0.8,
   metronome: Object.assign({}, DEFAULT_METRONOME),
-  delayMix: 0.2, delayTime: 0.28, delayFeedback: 0.35, reverbMix: 0.25,
+  delayMix: 0.2, delayTime: 0.28, delayFeedback: 0.35, reverbMix: 0.25, reverbEnabled: false,
   compressor: Object.assign({}, DEFAULT_COMPRESSOR),
   limiter: Object.assign({}, DEFAULT_LIMITER),
   chorus: Object.assign({}, DEFAULT_CHORUS),
@@ -648,41 +674,82 @@ function buildGraph(c, withMeters = false){
   delay.connect(damp); damp.connect(fb); fb.connect(delay);
   delay.connect(delayWet); delayWet.connect(mix);
 
-  var reverbSend = c.createGain();
   var verb = c.createConvolver();
   verb.buffer = impulseResponse(c);
-  var verbWet = c.createGain(); verbWet.gain.value = 1;
-  reverbSend.connect(verb); verb.connect(verbWet); verbWet.connect(mix);
-
-  function trackInput(vol, pan){
-    var g = c.createGain(); g.gain.value = vol;
-    var p = c.createStereoPanner ? c.createStereoPanner() : null;
-    if (p){ p.pan.value = pan; g.connect(p); p.connect(mix); p.connect(delaySend); p.connect(reverbSend); }
-    else { g.connect(mix); g.connect(delaySend); g.connect(reverbSend); }
-    return { gain: g, pan: p, meter: withMeters ? stereoMeter(c, p || g) : null };
-  }
+  var verbWet = c.createGain();
+  verb.connect(verbWet);
+  verbWet.connect(mix);
 
   var inputs = new Map();
+  var channels = new Map();
+
+  function trackInput(source, destination){
+    var gain = c.createGain();
+    gain.gain.value = source.vol;
+    var pan = c.createStereoPanner ? c.createStereoPanner() : null;
+    if (pan){
+      pan.pan.value = source.pan;
+      gain.connect(pan);
+    }
+    var output = pan || gain;
+    output.connect(destination);
+    return { gain: gain, pan: pan, meter: withMeters ? stereoMeter(c, output) : null };
+  }
+
+  function addChannel(track){
+    var sources = track.type === 'drum' ? track.parts : [track];
+    var filters = EQ_BANDS.map(function(band){
+      var filter = c.createBiquadFilter();
+      filter.type = band.type;
+      filter.frequency.value = band.frequency;
+      return filter;
+    });
+    filters[0].connect(filters[1]);
+    filters[1].connect(filters[2]);
+    var equalized = filters[2];
+    var send = c.createGain();
+    equalized.connect(mix);
+    equalized.connect(delaySend);
+    equalized.connect(send);
+    send.connect(verb);
+    sources.forEach(function(source){
+      inputs.set(source, trackInput(source, filters[0]));
+    });
+    channels.set(track, { sources: sources, filters: filters, send: send });
+    applyTrackFx(track);
+  }
+
+  function applyTrackFx(track){
+    var channel = channels.get(track);
+    EQ_BANDS.forEach(function(band, index){
+      channel.filters[index].gain.value = track.eq[band.key];
+    });
+    channel.send.gain.value = track.reverbSend;
+  }
 
   function syncTracks(){
-    var sources = new Set(state.tracks.flatMap(function(track){
-      return track.type === 'drum' ? track.parts : [track];
-    }));
-    inputs.forEach(function(input, source){
-      if (sources.has(source)) return;
-      input.gain.disconnect();
-      if (input.pan) input.pan.disconnect();
-      inputs.delete(source);
+    var active = new Set(state.tracks);
+    channels.forEach(function(channel, track){
+      if (active.has(track)) return;
+      channel.sources.forEach(function(source){
+        var input = inputs.get(source);
+        input.gain.disconnect();
+        if (input.pan) input.pan.disconnect();
+        inputs.delete(source);
+      });
+      channel.filters.forEach(function(filter){ filter.disconnect(); });
+      channel.send.disconnect();
+      channels.delete(track);
     });
-    sources.forEach(function(source){
-      if (!inputs.has(source)) inputs.set(source, trackInput(source.vol, source.pan));
+    state.tracks.forEach(function(track){
+      if (!channels.has(track)) addChannel(track);
     });
   }
 
   function applyFx(){
     master.gain.value = state.master;
     delaySend.gain.value = state.delayMix * 0.8;
-    reverbSend.gain.value = state.reverbMix * 0.9;
+    verbWet.gain.value = state.reverbEnabled ? state.reverbMix * 0.9 : 0;
     delay.delayTime.value = state.delayTime;
     fb.gain.value = state.delayFeedback;
 
@@ -707,7 +774,8 @@ function buildGraph(c, withMeters = false){
   }
   syncTracks();
   applyFx();
-  return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx, masterMeter: masterMeter };
+  return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx,
+           applyTrackFx: applyTrackFx, masterMeter: masterMeter };
 }
 
 function syncTrackInput(source){
@@ -1353,12 +1421,13 @@ function projectSnapshot(){
     bpm: state.bpm, swing: state.swing, master: state.master,
     metronome: Object.assign({}, state.metronome),
     delayMix: state.delayMix, delayTime: state.delayTime,
-    delayFeedback: state.delayFeedback, reverbMix: state.reverbMix,
+    delayFeedback: state.delayFeedback, reverbMix: state.reverbMix, reverbEnabled: state.reverbEnabled,
     compressor: Object.assign({}, state.compressor),
     limiter: Object.assign({}, state.limiter),
     chorus: Object.assign({}, state.chorus),
     tracks: state.tracks.map(function(track){
-      var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo };
+      var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
+                   eq: Object.assign({}, track.eq), reverbSend: track.reverbSend };
       if (track.type === 'drum'){
         data.parts = track.parts.map(function(part){
           var saved = Object.assign({}, part, { steps: part.steps.slice(), velocities: Object.assign({}, part.velocities) });
@@ -1393,7 +1462,8 @@ function applyProject(p){
   state.bpm = p.bpm; state.swing = p.swing; state.master = p.master;
   state.metronome = Object.assign({}, DEFAULT_METRONOME, p.metronome);
   state.delayMix = p.delayMix; state.delayTime = p.delayTime;
-  state.delayFeedback = p.delayFeedback; state.reverbMix = p.reverbMix;
+  state.delayFeedback = p.delayFeedback; state.reverbMix = p.reverbMix ?? 0.25;
+  state.reverbEnabled = p.reverbEnabled ?? false;
   state.compressor = Object.assign({}, DEFAULT_COMPRESSOR, p.compressor);
   state.limiter = Object.assign({}, DEFAULT_LIMITER, p.limiter);
   state.chorus = Object.assign({}, DEFAULT_CHORUS, p.chorus);
@@ -1407,6 +1477,8 @@ function applyProject(p){
     track.name = saved.name ?? track.name;
     track.mute = !!saved.mute;
     track.solo = !!saved.solo;
+    Object.assign(track.eq, saved.eq);
+    track.reverbSend = saved.reverbSend ?? 0;
     if (track.type === 'drum'){
       track.parts.forEach(function(part){
         var source = saved.parts.find(function(item){ return item.id === part.id; });
@@ -1570,7 +1642,9 @@ function parseProject(json){
   if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 60, 180) ||
       !inRange(project.swing, 0, 0.5) || !inRange(project.master, 0, 1) ||
       !inRange(project.delayMix, 0, 1) || !inRange(project.delayTime, 0.05, 0.8) ||
-      !inRange(project.delayFeedback, 0, 0.85) || !inRange(project.reverbMix, 0, 1)){
+      !inRange(project.delayFeedback, 0, 0.85) ||
+      (project.reverbMix !== undefined && !inRange(project.reverbMix, 0, 1)) ||
+      (project.reverbEnabled !== undefined && typeof project.reverbEnabled !== 'boolean')){
     throw new Error('テンポ、スウィング、またはエフェクト設定が不正です。');
   }
   var legacy = project.stepCount === undefined;
@@ -1613,6 +1687,15 @@ function parseProject(json){
           typeof track.name !== 'string' || !track.name.trim() || track.name.length > MAX_TRACK_NAME ||
           typeof track.mute !== 'boolean' || typeof track.solo !== 'boolean'){
         throw new Error('トラックの形式が不正です。');
+      }
+      if (track.eq !== undefined && (!track.eq || typeof track.eq !== 'object' ||
+          Array.isArray(track.eq) || !EQ_BANDS.every(function(band){
+            return inRange(track.eq[band.key], -MAX_EQ_GAIN, MAX_EQ_GAIN);
+          }))){
+        throw new Error('トラックの EQ 設定が不正です。');
+      }
+      if (track.reverbSend !== undefined && !inRange(track.reverbSend, 0, 1)){
+        throw new Error('トラックのリバーブセンド量が不正です。');
       }
       if (track.type === 'drum') validateDrumParts(track.parts, storedPositions, tickFormat);
       else validatePitchedTrack(track, track.type, storedPositions, tickFormat);
@@ -1896,6 +1979,7 @@ function syncControls(){
   $('delayTimeVal').textContent = state.delayTime.toFixed(2) + '秒';
   $('delayFb').value = Math.round(state.delayFeedback * 100);
   $('delayFbVal').textContent = Math.round(state.delayFeedback * 100) + '%';
+  $('reverbEnabled').checked = state.reverbEnabled;
   $('reverbMix').value = Math.round(state.reverbMix * 100);
   $('reverbVal').textContent = Math.round(state.reverbMix * 100) + '%';
   syncMasterFxControls();
@@ -2026,6 +2110,31 @@ function bindPitchedControls(track, controls){
   }
 }
 
+function mountTrackEffects(track, section){
+  var effects = $('trackEffects').content.firstElementChild.cloneNode(true);
+  EQ_BANDS.forEach(function(band){
+    var input = effects.querySelector('[name="' + band.key + '"]');
+    var output = input.parentElement.querySelector('strong');
+    input.value = track.eq[band.key];
+    output.textContent = input.value + ' dB';
+    bindRange(input, function(){
+      track.eq[band.key] = Number(this.value);
+      output.textContent = this.value + ' dB';
+      if (graph) graph.applyTrackFx(track);
+    });
+  });
+  var send = effects.querySelector('[name="reverbSend"]');
+  var sendValue = send.parentElement.querySelector('strong');
+  send.value = Math.round(track.reverbSend * 100);
+  sendValue.textContent = send.value + '%';
+  bindRange(send, function(){
+    track.reverbSend = Number(this.value) / 100;
+    sendValue.textContent = this.value + '%';
+    if (graph) graph.applyTrackFx(track);
+  });
+  section.querySelector('.track-actions').after(effects);
+}
+
 function mountTrack(track){
   var section = $(track.type + 'TrackTemplate').content.firstElementChild.cloneNode(true);
   var controls = {};
@@ -2039,6 +2148,7 @@ function mountTrack(track){
   var view = { section: section, controls: controls };
   trackViews.set(track, view);
   section.querySelector('h2').after($('trackActions').content.cloneNode(true));
+  mountTrackEffects(track, section);
   var rename = section.querySelector('.rename-track');
   var remove = section.querySelector('.delete-track');
   rename.onclick = function(){
@@ -2141,6 +2251,10 @@ function bind(){
   bindRange($('delayMix'), function(){ state.delayMix = +$('delayMix').value / 100; $('delayMixVal').textContent = $('delayMix').value + '%'; if (graph) graph.applyFx(); });
   bindRange($('delayTime'), function(){ state.delayTime = +$('delayTime').value / 100; $('delayTimeVal').textContent = state.delayTime.toFixed(2) + '秒'; if (graph) graph.applyFx(); });
   bindRange($('delayFb'), function(){ state.delayFeedback = +$('delayFb').value / 100; $('delayFbVal').textContent = $('delayFb').value + '%'; if (graph) graph.applyFx(); });
+  $('reverbEnabled').onchange = trackEdit(function(){
+    state.reverbEnabled = this.checked;
+    if (graph) graph.applyFx();
+  });
   bindRange($('reverbMix'), function(){ state.reverbMix = +$('reverbMix').value / 100; $('reverbVal').textContent = $('reverbMix').value + '%'; if (graph) graph.applyFx(); });
 
   ['compressor', 'chorus', 'limiter'].forEach(function(effect){
