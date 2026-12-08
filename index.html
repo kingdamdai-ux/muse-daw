@@ -45,8 +45,8 @@
   .ctl output,.track-fx strong{color:var(--text);font-weight:bold}
   .track-fx{margin-bottom:10px}
   /* ステップ表示 */
-  .steps{display:flex;gap:4px;margin-top:10px}
-  .steps i{width:18px;height:18px;border-radius:50%;background:#2a2f3a;display:block}
+  .steps{display:flex;gap:4px;margin-top:10px;overflow-x:auto}
+  .steps i{flex:none;width:18px;height:18px;border-radius:50%;background:#2a2f3a;display:block}
   .steps i.beat{background:#3a4152}
   .steps i.in-loop{box-shadow:inset 0 0 0 2px var(--accent2)}
   .steps i.on{background:var(--accent)}
@@ -169,6 +169,18 @@
       <button id="btnSetLoop">ループ設定</button>
       <button id="btnClearLoop" disabled>ループ解除</button>
       <output id="loopStatus" aria-live="polite"></output>
+    </div>
+    <div class="row sequence-controls" id="patternRepeat" role="group" aria-label="パターンの複製・展開">
+      <label for="repeatTrack">対象トラック</label>
+      <select id="repeatTrack"></select>
+      <label for="repeatStart">範囲の開始</label>
+      <select id="repeatStart"></select>
+      <label for="repeatEnd">範囲の終了（含む）</label>
+      <select id="repeatEnd"></select>
+      <button id="btnDuplicate" type="button">末尾に複製</button>
+      <label for="repeatCount">追加回数</label>
+      <select id="repeatCount"></select>
+      <button id="btnRepeat" type="button">末尾にループ展開</button>
     </div>
     <div class="row presets" id="presetLibrary" role="group" aria-labelledby="presetLabel">
       <label id="presetLabel">プリセットライブラリ</label>
@@ -423,7 +435,8 @@
 var DEFAULT_VELOCITY = 100;
 var MAX_VELOCITY = 127;
 var DEFAULT_STEPS = 16;
-var MAX_STEPS = 32;
+var LEGACY_MAX_STEPS = 32;
+var MAX_STEPS = 16 * DEFAULT_STEPS;
 // 1拍を12分割すると、16分音符と8分3連符を整数の位置で扱える。
 var TICKS_PER_STEP = 3;
 var TICKS_PER_BEAT = 4 * TICKS_PER_STEP;
@@ -1352,7 +1365,7 @@ function clearStepMarks(){
 }
 
 function gridColumnCount(){
-  return state.stepCount * TICKS_PER_STEP / state.gridSnap;
+  return Math.ceil(state.stepCount * TICKS_PER_STEP / state.gridSnap);
 }
 
 function resetVelocityEditor(editor){
@@ -1414,7 +1427,7 @@ function resetVelocityEditor(editor){
 function renderCellHits(cell, hits, tick, activeClass, velocity){
   cell.replaceChildren();
   var positions = Array.from(hits).filter(function(position){
-    return position >= tick && position < tick + state.gridSnap;
+    return position >= tick && position < Math.min(tick + state.gridSnap, state.stepCount * TICKS_PER_STEP);
   }).sort(function(a, b){ return a - b; });
   var aligned = positions.includes(tick);
   cell.classList.toggle(activeClass, aligned);
@@ -1725,18 +1738,20 @@ function loadPreset(preset){
   $('bpmVal').textContent = state.bpm;
   clearTrackPatterns();
   var drum = firstTrack('drum'), synth = firstTrack('synth'), bass = firstTrack('bass');
+  var presetLength = Math.max(LEGACY_MAX_STEPS, state.stepCount);
   if (drum){
     drum.parts.forEach(function(part){
       var hits = preset.drums[part.id] || [];
-      hits.forEach(function(step){
-        part.steps[step * TICKS_PER_STEP] = true;
-        part.steps[(step + DEFAULT_STEPS) * TICKS_PER_STEP] = true;
-      });
+      for (var offset = 0; offset < presetLength; offset += DEFAULT_STEPS){
+        hits.forEach(function(step){
+          if (step + offset < presetLength) part.steps[(step + offset) * TICKS_PER_STEP] = true;
+        });
+      }
     });
   }
-  for (var offset = 0; offset < MAX_STEPS; offset += DEFAULT_STEPS){
-    fillPitchedPattern(synth, preset.synth, offset);
-    fillPitchedPattern(bass, preset.bass, offset);
+  for (var offset = 0; offset < presetLength; offset += DEFAULT_STEPS){
+    fillPitchedPattern(synth, preset.synth, offset, presetLength);
+    fillPitchedPattern(bass, preset.bass, offset, presetLength);
   }
   refreshSequence();
   setStatus('「' + preset.name + '」を読み込みました。');
@@ -1757,10 +1772,11 @@ function firstTrack(type){
   return state.tracks.find(function(track){ return track.type === type; });
 }
 
-function fillPitchedPattern(track, pattern, offset){
+function fillPitchedPattern(track, pattern, offset, end = state.stepCount){
   if (!track) return;
   var transpose = track.type === 'synth' ? baseMidi(track) - BASE_MIDI : 0;
   pattern.forEach(function(note){
+    if (note[0] + offset >= end) return;
     track.notes[(note[1] + transpose) + ':' + ((note[0] + offset) * TICKS_PER_STEP)] = DEFAULT_VELOCITY;
   });
 }
@@ -1812,8 +1828,11 @@ function quantizePattern(){
   function quantizePosition(tick){
     if (tick % snap === 0) return tick;
     // 短いパターンで隠れている後半のノートも、その範囲内で補正する。
-    var end = tick < visibleEnd ? visibleEnd : MAX_TICKS;
-    var nearest = Math.min(Math.round(tick / snap) * snap, end - snap);
+    var hidden = tick >= visibleEnd;
+    var first = hidden ? Math.ceil(visibleEnd / snap) * snap : 0;
+    var end = hidden ? MAX_TICKS : visibleEnd;
+    if (first >= end) return tick;
+    var nearest = Math.max(first, Math.min(Math.round(tick / snap) * snap, Math.floor((end - 1) / snap) * snap));
     var position = strength === 1 ? nearest : (tick + nearest) / 2;
     if (position !== tick) changed = true;
     return position;
@@ -1858,6 +1877,86 @@ function quantizePattern(){
   setStatus(changed ? 'クオンタイズしました。' : '補正するノートはありません。');
 }
 
+function syncRepeatActions(){
+  var length = Number($('repeatEnd').value) - Number($('repeatStart').value) + 1;
+  var limit = length > 0 ? Math.floor((MAX_STEPS - state.stepCount) / length) : 0;
+  var count = $('repeatCount');
+  var previous = Number(count.value);
+  count.replaceChildren();
+  for (var copies = 2; copies <= limit; copies++) count.add(new Option(copies, copies));
+  if (limit >= 2) count.value = Math.max(2, Math.min(previous, limit));
+  var noTracks = !state.tracks.length;
+  $('btnDuplicate').disabled = noTracks || limit < 1;
+  $('btnRepeat').disabled = count.disabled = noTracks || limit < 2;
+}
+
+function repeatPattern(copies){
+  var start = Number($('repeatStart').value) * TICKS_PER_STEP;
+  var end = (Number($('repeatEnd').value) + 1) * TICKS_PER_STEP;
+  var length = end - start;
+  var destination = state.stepCount * TICKS_PER_STEP;
+  var added = length * copies;
+  if (length <= 0 || destination + added > MAX_TICKS) return;
+  var selected = $('repeatTrack').value;
+  var overflow = false;
+
+  function place(tick, copy, write){
+    // パターンを短くすると隠れる音は、追加区間の後ろに移動して保持する。
+    var position = tick < destination ? tick : tick + added;
+    if (position >= MAX_TICKS) overflow = true;
+    else write(position);
+    if (!copy || tick < start || tick >= end) return;
+    for (var index = 0; index < copies; index++){
+      write(destination + index * length + (tick - start));
+    }
+  }
+
+  var updates = state.tracks.map(function(track, index){
+    var copy = selected === 'all' || Number(selected) === index;
+    if (track.type === 'drum'){
+      var parts = track.parts.map(function(part){
+        var steps = new Array(MAX_TICKS).fill(false);
+        var fractionalHits = [];
+        var velocities = {};
+        drumHitPositions(part).forEach(function(tick){
+          var velocity = drumVelocity(part, tick);
+          place(tick, copy, function(position){
+            if (Number.isInteger(position)) steps[position] = true;
+            else fractionalHits.push(position);
+            if (velocity !== DEFAULT_VELOCITY) velocities[position] = velocity;
+          });
+        });
+        fractionalHits.sort(function(a, b){ return a - b; });
+        return { steps: steps, fractionalHits: fractionalHits, velocities: velocities };
+      });
+      return function(){
+        track.parts.forEach(function(part, index){ Object.assign(part, parts[index]); });
+      };
+    }
+    if (track.type === 'sample'){
+      var hits = {};
+      Object.entries(track.hits).forEach(function([tick, velocity]){
+        place(Number(tick), copy, function(position){ hits[position] = velocity; });
+      });
+      return function(){ track.hits = hits; };
+    }
+    var notes = {};
+    forEachNote(track, function(midi, tick, velocity){
+      place(tick, copy, function(position){ notes[midi + ':' + position] = velocity; });
+    });
+    return function(){ track.notes = notes; };
+  });
+
+  if (overflow){
+    setStatus('非表示の音を含めると' + MAX_STEPS + 'ステップを超えるため追加できません。');
+    return;
+  }
+  updates.forEach(function(update){ update(); });
+  state.stepCount += added / TICKS_PER_STEP;
+  refreshSequence();
+  setStatus(copies + '回分を末尾に追加しました。');
+}
+
 function refreshTrackGrid(track){
   var controls = trackViews.get(track).controls;
   controls[track.type + 'StepCount'].textContent = gridColumnCount();
@@ -1882,8 +1981,47 @@ function refreshLoopControls(){
   buildStepDots();
 }
 
+function validStepCount(steps){
+  return Number.isInteger(steps) && steps >= DEFAULT_STEPS && steps <= MAX_STEPS;
+}
+
+function syncRepeatTracks(){
+  var select = $('repeatTrack');
+  var previous = select.value;
+  select.replaceChildren(new Option('全トラック', 'all'));
+  state.tracks.forEach(function(track, index){
+    select.add(new Option((index + 1) + '. ' + track.name, index));
+  });
+  select.value = [...select.options].some(function(option){ return option.value === previous; }) ? previous : 'all';
+  syncRepeatActions();
+}
+
+function syncRepeatRange(){
+  ['repeatStart', 'repeatEnd'].forEach(function(id){
+    var select = $(id);
+    var previous = select.options.length;
+    var value = Number(select.value);
+    select.replaceChildren();
+    for (var step = 0; step < state.stepCount; step++){
+      var label = (step + 1) + '（' + (Math.floor(step / DEFAULT_STEPS) + 1) + '小節目）';
+      select.add(new Option(label, step));
+    }
+    select.value = id === 'repeatEnd' && !previous ?
+      state.stepCount - 1 : Math.min(value, state.stepCount - 1);
+  });
+}
+
 function refreshSequence(){
-  $('stepCount').value = String(state.stepCount);
+  var select = $('stepCount');
+  var lengths = new Set([state.stepCount]);
+  for (var steps = DEFAULT_STEPS; steps <= MAX_STEPS; steps += DEFAULT_STEPS) lengths.add(steps);
+  select.replaceChildren();
+  [...lengths].sort(function(a, b){ return a - b; }).forEach(function(length){
+    select.add(new Option(length + 'ステップ', length));
+  });
+  select.value = String(state.stepCount);
+  syncRepeatRange();
+  syncRepeatActions();
   refreshLoopControls();
   refreshGridControls();
 }
@@ -2011,7 +2149,7 @@ function applyProject(p){
   state.harmony = { ...(p.harmony ?? DEFAULT_HARMONY) };
   state.automationEnabled = p.automationEnabled ?? false;
   var tickScale = p.ticksPerStep === TICKS_PER_STEP ? 1 : TICKS_PER_STEP;
-  state.stepCount = p.stepCount === MAX_STEPS ? MAX_STEPS : DEFAULT_STEPS;
+  state.stepCount = validStepCount(p.stepCount) ? p.stepCount : DEFAULT_STEPS;
   state.gridSnap = GRID_SNAP_OPTIONS.includes(p.gridSnap) ? p.gridSnap : TICKS_PER_STEP;
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
   state.bpm = p.bpm; state.swing = p.swing; state.master = p.master;
@@ -2063,6 +2201,7 @@ function applyProject(p){
     return track;
   });
   $('tracks').replaceChildren();
+  $('repeatTrack').value = 'all';
   state.tracks.forEach(mountTrack);
   syncTrackList();
   refreshAutomation();
@@ -2255,17 +2394,18 @@ function parseProject(json){
     throw new Error('コード進行またはスケールの設定が不正です。');
   }
   var legacy = project.stepCount === undefined;
-  if (!legacy && project.stepCount !== DEFAULT_STEPS && project.stepCount !== MAX_STEPS){
-    throw new Error('ステップ数は16または32にしてください。');
+  var tickFormat = project.ticksPerStep === TICKS_PER_STEP;
+  if (!legacy && !(tickFormat ? validStepCount(project.stepCount) :
+      [DEFAULT_STEPS, LEGACY_MAX_STEPS].includes(project.stepCount))){
+    throw new Error('ステップ数の設定が不正です。');
   }
   if ((project.ticksPerStep !== undefined && (legacy || project.ticksPerStep !== TICKS_PER_STEP)) ||
       (project.gridSnap !== undefined && !GRID_SNAP_OPTIONS.includes(project.gridSnap)) ||
       (project.loop != null && !validLoop(project.loop, legacy ? DEFAULT_STEPS : project.stepCount))){
     throw new Error('グリッドまたはループ範囲の設定が不正です。');
   }
-  var storedPositions = legacy ? DEFAULT_STEPS : MAX_STEPS;
-  var tickFormat = project.ticksPerStep === TICKS_PER_STEP;
-  if (tickFormat) storedPositions *= TICKS_PER_STEP;
+  var storedPositions = tickFormat ? MAX_TICKS : legacy ? DEFAULT_STEPS : LEGACY_MAX_STEPS;
+  var allowLegacyDrumLength = tickFormat && project.stepCount <= LEGACY_MAX_STEPS;
   var metronome = project.metronome;
   if (metronome !== undefined && (!metronome || typeof metronome.enabled !== 'boolean' ||
       typeof metronome.countIn !== 'boolean' || !inRange(metronome.volume, 0, 1))){
@@ -2316,7 +2456,7 @@ function parseProject(json){
             (track.pan !== undefined && !inRange(track.pan, -1, 1))){
           throw new Error('ドラムトラックの音量またはパンが不正です。');
         }
-        validateDrumParts(track.parts, storedPositions, tickFormat);
+        validateDrumParts(track.parts, storedPositions, tickFormat, allowLegacyDrumLength);
       } else if (track.type === 'sample'){
         if (!validMixer(track) || !track.sample || typeof track.sample.data !== 'string' ||
             !track.sample.data.length || track.sample.data.length > Math.ceil(MAX_SAMPLE_BYTES / 3) * 4 ||
@@ -2331,20 +2471,21 @@ function parseProject(json){
       } else validatePitchedTrack(track, track.type, storedPositions, tickFormat);
     });
   } else {
-    validateDrumParts(project.drums, storedPositions, tickFormat);
+    validateDrumParts(project.drums, storedPositions, tickFormat, allowLegacyDrumLength);
     validatePitchedTrack(project.synth, 'synth', storedPositions, tickFormat);
     if (project.bass !== undefined) validatePitchedTrack(project.bass, 'bass', storedPositions, tickFormat);
   }
   return project;
 }
 
-function validateDrumParts(parts, storedPositions, tickFormat){
+function validateDrumParts(parts, storedPositions, tickFormat, allowLegacyDrumLength){
   if (!Array.isArray(parts) || parts.length !== DRUMS.length){
     throw new Error('ドラムトラックの形式が不正です。');
   }
   DRUMS.forEach(function(drum){
     var track = parts.find(function(track){ return track && track.id === drum.id; });
-    if (!validMixer(track) || !Array.isArray(track.steps) || track.steps.length !== storedPositions ||
+    if (!validMixer(track) || !Array.isArray(track.steps) || (track.steps.length !== storedPositions &&
+          !(allowLegacyDrumLength && track.steps.length === LEGACY_MAX_STEPS * TICKS_PER_STEP)) ||
         !track.steps.every(function(step){ return typeof step === 'boolean'; }) ||
         (track.fractionalHits !== undefined && (!tickFormat || !Array.isArray(track.fractionalHits) ||
           !track.fractionalHits.every(function(tick){
@@ -2829,11 +2970,16 @@ function mountTrack(track){
       track.name = name;
       syncTrackName(track, view);
       syncMixerChannels();
+      syncRepeatTracks();
     });
   };
   remove.onclick = trackEdit(function(){
     stopSamples(function(sampleTrack){ return sampleTrack === track; });
-    state.tracks.splice(state.tracks.indexOf(track), 1);
+    var removed = state.tracks.indexOf(track);
+    var selected = $('repeatTrack').value;
+    state.tracks.splice(removed, 1);
+    if (Number(selected) === removed) $('repeatTrack').value = 'all';
+    else if (Number(selected) > removed) $('repeatTrack').value = Number(selected) - 1;
     section.remove();
     syncTrackList();
     $('btnAddTrack').focus();
@@ -2860,6 +3006,7 @@ function mountTrack(track){
 function syncTrackList(){
   if (graph) graph.syncTracks();
   syncMixerChannels();
+  syncRepeatTracks();
   syncAutomationControls();
   $('btnAddTrack').disabled = state.tracks.length >= MAX_TRACKS;
   syncSampleControls();
@@ -2906,6 +3053,9 @@ function bind(){
     refreshGridControls();
   });
   $('btnQuantize').onclick = trackEdit(quantizePattern);
+  $('repeatStart').onchange = $('repeatEnd').onchange = syncRepeatActions;
+  $('btnDuplicate').onclick = trackEdit(function(){ repeatPattern(1); });
+  $('btnRepeat').onclick = trackEdit(function(){ repeatPattern(Number($('repeatCount').value)); });
   $('btnSetLoop').onclick = trackEdit(function(){
     var range = { start: +$('loopStart').value, end: +$('loopEnd').value };
     if (!validLoop(range, state.stepCount)){
@@ -3015,7 +3165,7 @@ function bind(){
 
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
     if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
-        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #btnQuantize, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, [id$="samplePreview"], #tracks .track-actions button, .chord-controls button, #tracks .ms, #presetLibrary button')){
+        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, [id$="samplePreview"], #tracks .track-actions button, .chord-controls button, #tracks .ms, #presetLibrary button')){
       e.preventDefault();
       if (!e.repeat) $('btnPlay').click();
     }
