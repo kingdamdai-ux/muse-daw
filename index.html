@@ -74,6 +74,8 @@
     background:var(--cell);border-radius:4px;padding:0;cursor:pointer;position:relative}
   .off-grid-hit{position:absolute;top:20%;bottom:20%;width:3px;border-radius:2px;
     background:#fff;transform:translateX(-50%);pointer-events:none}
+  .drum-grid .cell{border-radius:5px;font-size:10px;font-variant-numeric:tabular-nums}
+  .drum-grid .step-expression{position:absolute;inset:auto 0 2px;pointer-events:none}
   .velocity-editor,.velocity-expression{margin-bottom:10px;gap:8px 16px}
   #tracks .current-track{border-color:var(--accent2)}
   .cell.shortcut-selected::after{content:"";position:absolute;inset:2px;border:2px solid var(--accent2);
@@ -360,7 +362,7 @@
       <button id="drumSolo" class="ms">ソロ</button>
     </div>
     <div id="drumVelocity" class="row velocity-editor"></div>
-    <div class="scroll"><div id="drumGrid" class="grid"></div></div>
+    <div class="scroll"><div id="drumGrid" class="grid drum-grid"></div></div>
   </section>
 
   </template>
@@ -649,6 +651,8 @@
 /* ---------- 定数・状態 ---------- */
 var DEFAULT_VELOCITY = 100;
 var MAX_VELOCITY = 127;
+var DEFAULT_DRUM_CHANCE = 100;
+var MAX_HAT_HITS = 4;
 var DEFAULT_STEPS = 16;
 var LEGACY_MAX_STEPS = 32;
 var MAX_STEPS = 16 * DEFAULT_STEPS;
@@ -688,7 +692,7 @@ function stepDur(project = state){ return 60 / project.bpm / 4; } // 16分音符
 
 function emptyDrums(){
   return DRUMS.map(function(d){
-    return { id: d.id, steps: new Array(MAX_TICKS).fill(false), fractionalHits: [], velocities: {},
+    return { id: d.id, steps: new Array(MAX_TICKS).fill(false), fractionalHits: [], velocities: {}, stepSettings: {},
              mute: false, solo: false, vol: 0.9, pan: 0 };
   });
 }
@@ -840,6 +844,10 @@ function drumHitPositions(drum){
 }
 function drumVelocity(drum, tick){
   return drum.velocities[tick] ?? DEFAULT_VELOCITY;
+}
+function setDrumStepSettings(part, tick, chance, roll){
+  if (chance === DEFAULT_DRUM_CHANCE && roll === 1) delete part.stepSettings[tick];
+  else part.stepSettings[tick] = { chance: chance, roll: roll };
 }
 function velocityFill(velocity){
   return (22 + 78 * velocity / MAX_VELOCITY) + '%';
@@ -1609,12 +1617,37 @@ function grooveVelocity(project, track, key, position, velocity){
   return Math.max(1, Math.min(MAX_VELOCITY, Math.round(velocity + change)));
 }
 
+// 1回目の再生と書き出しで同じ判定を使い、ループごとに判定を変える。
+function drumStepTriggers(part, position, pass){
+  var chance = part.stepSettings[position]?.chance ?? DEFAULT_DRUM_CHANCE;
+  return chance === DEFAULT_DRUM_CHANCE || (chance > 0 &&
+    grooveRandom(part.id, position, pass + 2) * 100 < chance);
+}
+
+function forEachDrumStrike(project, track, part, position, firstTick, endTick, pass, visit){
+  if (position >= endTick || !drumStepTriggers(part, position, pass)) return;
+  var start = groovePosition(project, track, part.id, position, firstTick, endTick);
+  var count = part.stepSettings[position]?.roll ?? 1;
+  var velocity = grooveVelocity(project, track, part.id, position, drumVelocity(part, position));
+  var span = Math.min(endTick, position + TICKS_PER_STEP) - Math.max(position, start);
+  for (var strike = 0; strike < count; strike++){
+    visit(start + strike * span / count, velocity, count > 1 ? span / count : TICKS_PER_STEP);
+  }
+}
+
+function forEachDrumHitAtTick(part, tick, hit){
+  if (part.steps[tick]) hit(tick);
+  part.fractionalHits.forEach(function(position){
+    if (position >= tick && position < tick + 1) hit(position);
+  });
+}
+
 function audibleTracks(tracks){
   var soloActive = anySolo(tracks);
   return tracks.filter(function(track){ return trackAudible(track, soloActive); });
 }
 // Trigger times share the same fractional positions and groove as sequenced audio.
-function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick, endTick){
+function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick, endTick, pass = 0){
   var tickDuration = stepDur(project) / TICKS_PER_STEP;
   var hits = new Map();
   targets.forEach(function(target){
@@ -1634,9 +1667,8 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
       if (key === 'kick'){
         var kick = trigger.parts.find(function(part){ return part.id === 'kick'; });
         if (partAudible(kick, hasPartSolo(trigger)) && kick.vol > 0){
-          if (kick.steps[tick]) positions.push(tick);
-          kick.fractionalHits.forEach(function(position){
-            if (position >= tick && position < tick + 1) positions.push(position);
+          forEachDrumHitAtTick(kick, tick, function(position){
+            if (drumStepTriggers(kick, position, trigger.frozen ? 0 : pass)) positions.push(position);
           });
         }
       } else {
@@ -1655,7 +1687,7 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
 }
 
 function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project.tracks),
-                      firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null){
+                      firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null, pass = 0){
   var duration = stepDur(project);
   var tickDuration = duration / TICKS_PER_STEP;
   tracks.forEach(function(track){
@@ -1669,13 +1701,10 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
       track.parts.forEach(function(part){
         if (!partAudible(part, partSolo)) return;
         var dest = g.inputs.get(part).gain;
-        function hit(position){
-          var velocity = grooveVelocity(project, track, part.id, position, drumVelocity(part, position));
-          playDrum(c, dest, part.id, startTime(part.id, position), velocity);
-        }
-        if (part.steps[tick]) hit(tick);
-        part.fractionalHits.forEach(function(position){
-          if (position >= tick && position < tick + 1) hit(position);
+        forEachDrumHitAtTick(part, tick, function(position){
+          forEachDrumStrike(project, track, part, position, firstTick, endTick, pass, function(strike, velocity){
+            playDrum(c, dest, part.id, Math.max(c.currentTime, time + (strike - tick) * tickDuration), velocity);
+          });
         });
       });
     } else if (track.type === 'sample'){
@@ -2135,6 +2164,8 @@ function loopEndTick(){
   return (state.loop ? state.loop.end + 1 : state.stepCount) * TICKS_PER_STEP;
 }
 
+var drumLoopPass = 0;
+
 function schedulerTick(){
   if (!playing) return;
   if (countingIn){
@@ -2157,21 +2188,25 @@ function schedulerTick(){
     scheduleAutomation(graph, currentTick, nextTime);
     scheduleFrozenTick(currentTick, nextTime, start, end);
     var tracks = audibleTracks(state.tracks);
-    scheduleDucking(ctx, graph, currentTick, nextTime, state, tracks, new Set(tracks), start, end);
+    scheduleDucking(ctx, graph, currentTick, nextTime, state, tracks, new Set(tracks), start, end, drumLoopPass);
     scheduleTick(ctx, graph, currentTick, nextTime, state, tracks, start, end,
-      aiComparison?.playB ? aiComparison : null);
+      aiComparison?.playB ? aiComparison : null, drumLoopPass);
     scheduledPositions.push({ tick: currentTick, time: nextTime });
     audiblePosition(ctx.currentTime);
     markPosition(currentTick);
     nextTime += stepDur() / TICKS_PER_STEP;
     currentTick++;
-    if (currentTick === end) currentTick = start;
+    if (currentTick === end){
+      currentTick = start;
+      drumLoopPass++;
+    }
   }
 }
 function startPlay(){
   ensureCtx();
   if (playing) return;
   playing = true;
+  drumLoopPass = 0;
   scheduledPositions.length = 0;
   currentTick = loopStartTick();
   nextTime = ctx.currentTime + 0.06;
@@ -2275,7 +2310,7 @@ function gridColumnCount(){
   return Math.ceil(state.stepCount * TICKS_PER_STEP / state.gridSnap);
 }
 
-function resetVelocityEditor(editor){
+function resetVelocityEditor(editor, drumEditor = false){
   if (!editor.firstChild){
     editor.appendChild($('velocityEditor').content.cloneNode(true));
   }
@@ -2283,12 +2318,34 @@ function resetVelocityEditor(editor){
   var positions = editor.querySelector('select');
   var slider = editor.querySelector('[type=range]');
   var output = editor.querySelector('output');
-  var selectedCell, read, write, paint;
+  var selectedCell, read, write, paint, part;
+  var chance, roll;
+  if (drumEditor){
+    if (!editor.querySelector('.drum-chance')){
+      mode.parentElement.lastChild.textContent = ' ステップ編集';
+      editor.querySelector('span').before(
+        drumStepSelect('発音確率', 'drum-chance', 0, DEFAULT_DRUM_CHANCE, '%'),
+        drumStepSelect('ハイハットロール', 'drum-roll', 1, MAX_HAT_HITS, '打')
+      );
+    }
+    chance = editor.querySelector('.drum-chance');
+    roll = editor.querySelector('.drum-roll');
+    chance.onchange = roll.onchange = trackEdit(function(){
+      setDrumStepSettings(part, Number(positions.value), Number(chance.value), Number(roll.value));
+      paint();
+    });
+  }
 
   function sync(){
     var tick = Number(positions.value);
     slider.value = read(tick);
     output.value = slider.value;
+    if (drumEditor){
+      chance.value = part.stepSettings[tick]?.chance ?? DEFAULT_DRUM_CHANCE;
+      roll.value = part.stepSettings[tick]?.roll ?? 1;
+      chance.disabled = false;
+      roll.disabled = part.id !== 'hihat';
+    }
   }
 
   function clear(){
@@ -2297,6 +2354,7 @@ function resetVelocityEditor(editor){
     positions.replaceChildren();
     positions.disabled = slider.disabled = true;
     output.value = '—';
+    if (drumEditor) chance.disabled = roll.disabled = true;
   }
 
   mode.onchange = function(){
@@ -2311,7 +2369,7 @@ function resetVelocityEditor(editor){
   });
   clear();
 
-  return function(cell, positionsInCell, getVelocity, setVelocity, repaint){
+  return function(cell, positionsInCell, getVelocity, setVelocity, repaint, drumPart){
     if (!mode.checked) return false;
     finishRangeEdit();
     clear();
@@ -2321,6 +2379,7 @@ function resetVelocityEditor(editor){
     read = getVelocity;
     write = setVelocity;
     paint = repaint;
+    part = drumPart;
     positionsInCell.forEach(function(tick){
       positions.add(new Option(cell.dataset.voice + ' · ' + (tick + 1), tick));
     });
@@ -2357,8 +2416,19 @@ function renderCellHits(cell, hits, tick, activeClass, velocity){
   return positions;
 }
 
+function drumStepSelect(text, className, first, last, suffix){
+  var label = document.createElement('label');
+  var select = document.createElement('select');
+  select.className = className;
+  for (var value = first; value <= last; value++) {
+    select.add(new Option(className === 'drum-roll' && value === 1 ? 'なし' : value + suffix, value));
+  }
+  label.append(text + ' ', select);
+  return label;
+}
+
 function buildDrumGrid(track, controls){
-  var selectVelocity = resetVelocityEditor(controls.drumVelocity);
+  var selectVelocity = resetVelocityEditor(controls.drumVelocity, true);
   var grid = controls.drumGrid;
   grid.innerHTML = '';
   grid.style.gridTemplateColumns = '250px repeat(' + gridColumnCount() + ', minmax(22px, 1fr))';
@@ -2370,7 +2440,7 @@ function buildDrumGrid(track, controls){
   for (var tick = 0; tick < state.stepCount * TICKS_PER_STEP; tick += state.gridSnap){
     var n = document.createElement('div');
     n.style.cssText = 'text-align:center;font-size:11px;color:var(--muted)';
-    n.textContent = tick % TICKS_PER_BEAT === 0 ? tick / TICKS_PER_BEAT + 1 : '';
+    n.textContent = tick / state.gridSnap + 1;
     grid.appendChild(n);
   }
   track.parts.forEach(function(d, di){
@@ -2416,10 +2486,25 @@ function buildDrumGrid(track, controls){
         var positions;
         function repaint(){
           positions = renderCellHits(c, hits, tick, 'on', getVelocity);
+          c.setAttribute('aria-pressed', d.steps[tick]);
+          var settings = positions.map(function(position){ return d.stepSettings[position]; }).filter(Boolean);
+          if (settings.length){
+            var detail = settings.map(function(step){
+              return step.chance + '%' + (step.roll > 1 ? ' ×' + step.roll : '');
+            }).join(' / ');
+            var marker = document.createElement('span');
+            marker.className = 'step-expression';
+            marker.setAttribute('aria-hidden', 'true');
+            marker.textContent = settings.length === 1
+              ? (settings[0].roll > 1 ? '×' + settings[0].roll : settings[0].chance + '%') : '•';
+            c.appendChild(marker);
+            c.title += '、発音確率・打数 ' + detail;
+            c.setAttribute('aria-label', c.title);
+          }
         }
         repaint();
         c.onclick = function(){
-          if (selectVelocity(c, positions, getVelocity, setVelocity, repaint)) return;
+          if (selectVelocity(c, positions, getVelocity, setVelocity, repaint, d)) return;
           editProject(function(){
             d.steps[tick] = !d.steps[tick];
             if (d.steps[tick]){
@@ -2429,6 +2514,7 @@ function buildDrumGrid(track, controls){
             } else {
               hits.delete(tick);
               delete d.velocities[tick];
+              delete d.stepSettings[tick];
             }
             repaint();
           });
@@ -2732,6 +2818,7 @@ function clearTrackPatterns(){
         part.steps.fill(false);
         part.fractionalHits = [];
         part.velocities = {};
+        part.stepSettings = {};
       });
     } else if (track.type === 'sample') track.hits = {};
     else track.notes = {};
@@ -2767,13 +2854,19 @@ function quantizePattern(){
     var hits = new Map();
     drumHitPositions(drum).forEach(function(tick){
       var position = quantizePosition(tick);
-      hits.set(position, Math.max(hits.get(position) || 0, drumVelocity(drum, tick)));
+      var velocity = drumVelocity(drum, tick);
+      var prior = hits.get(position);
+      if (!prior || velocity > prior.velocity || (velocity === prior.velocity && tick === position)){
+        hits.set(position, { velocity: velocity, settings: drum.stepSettings[tick] });
+      }
     });
     drum.steps.fill(false);
     drum.fractionalHits = [];
     drum.velocities = {};
-    hits.forEach(function(velocity, tick){
+    drum.stepSettings = {};
+    hits.forEach(function({ velocity, settings }, tick){
       if (velocity !== DEFAULT_VELOCITY) drum.velocities[tick] = velocity;
+      if (settings) drum.stepSettings[tick] = settings;
       if (Number.isInteger(tick)) drum.steps[tick] = true;
       else drum.fractionalHits.push(tick);
     });
@@ -2842,17 +2935,18 @@ function repeatPattern(copies){
       var parts = track.parts.map(function(part){
         var steps = new Array(MAX_TICKS).fill(false);
         var fractionalHits = [];
-        var velocities = {};
+        var velocities = {}, stepSettings = {};
         drumHitPositions(part).forEach(function(tick){
           var velocity = drumVelocity(part, tick);
           place(tick, copy, function(position){
             if (Number.isInteger(position)) steps[position] = true;
             else fractionalHits.push(position);
             if (velocity !== DEFAULT_VELOCITY) velocities[position] = velocity;
+            if (part.stepSettings[tick]) stepSettings[position] = part.stepSettings[tick];
           });
         });
         fractionalHits.sort(function(a, b){ return a - b; });
-        return { steps: steps, fractionalHits: fractionalHits, velocities: velocities };
+        return { steps: steps, fractionalHits: fractionalHits, velocities: velocities, stepSettings: stepSettings };
       });
       return function(){
         track.parts.forEach(function(part, index){ Object.assign(part, parts[index]); });
@@ -3063,6 +3157,7 @@ function projectSnapshot(){
         data.parts = track.parts.map(function(part){
           var saved = Object.assign({}, part, { steps: part.steps.slice(), velocities: Object.assign({}, part.velocities) });
           saved.fractionalHits = part.fractionalHits.slice();
+          saved.stepSettings = { ...part.stepSettings };
           return saved;
         });
       } else if (track.type === 'sample'){
@@ -3158,6 +3253,9 @@ function applyProject(p){
         });
         Object.keys(source.velocities || {}).forEach(function(position){
           part.velocities[Number(position) * tickScale] = source.velocities[position];
+        });
+        Object.entries(source.stepSettings || {}).forEach(function([position, settings]){
+          setDrumStepSettings(part, Number(position) * tickScale, settings.chance, settings.roll);
         });
         part.fractionalHits = (source.fractionalHits || []).slice().sort(function(a, b){ return a - b; });
         Object.assign(part, { mute: !!source.mute, solo: !!source.solo, vol: source.vol, pan: source.pan });
@@ -3546,10 +3644,20 @@ function validateDrumParts(parts, storedPositions, tickFormat, allowLegacyDrumLe
           }) || new Set(track.fractionalHits).size !== track.fractionalHits.length))){
       throw new Error('ドラムトラックの形式が不正です。');
     }
-    if (!validVelocities(track.velocities, drumHitPositions({
-      steps: track.steps, fractionalHits: track.fractionalHits || []
-    }))){
+    var positions = drumHitPositions({ steps: track.steps, fractionalHits: track.fractionalHits || [] });
+    if (!validVelocities(track.velocities, positions)){
       throw new Error('ドラムのベロシティが不正です。');
+    }
+    if (track.stepSettings !== undefined){
+      var keys = new Set(positions.map(String));
+      if (!track.stepSettings || typeof track.stepSettings !== 'object' || Array.isArray(track.stepSettings) ||
+          !Object.entries(track.stepSettings).every(function([key, settings]){
+            return keys.has(key) && settings && Number.isInteger(settings.chance) &&
+              inRange(settings.chance, 0, DEFAULT_DRUM_CHANCE) && Number.isInteger(settings.roll) &&
+              inRange(settings.roll, 1, drum.id === 'hihat' ? MAX_HAT_HITS : 1);
+          })){
+        throw new Error('ドラムのステップ設定が不正です。');
+      }
     }
   });
 }
@@ -4377,11 +4485,13 @@ function encodeMidi(){
     var events = [];
     var nextNoteOn = new Map();
     positions.filter(function(event){ return event.position < positionCount; }).map(function(event){
-      var position = groovePosition(state, track, event.key, event.position, 0, positionCount);
+      var position = event.strike ?? groovePosition(state, track, event.key, event.position, 0, positionCount);
       return {
         tick: Math.min(Math.round(position * ticksPerPosition), endTick - 1),
         note: event.note,
-        velocity: grooveVelocity(state, track, event.key, event.position, event.velocity),
+        velocity: event.strike === undefined
+          ? grooveVelocity(state, track, event.key, event.position, event.velocity) : event.velocity,
+        length: event.length === undefined ? ticksPerStep : Math.max(1, Math.round(event.length * ticksPerPosition)),
       };
     }).sort(function(a, b){ return b.tick - a.tick; }).forEach(function(event){
       var tick = event.tick;
@@ -4390,7 +4500,7 @@ function encodeMidi(){
       var next = nextNoteOn.get(note) ?? endTick;
       if (next === tick) return;
       events.push({ tick: tick, status: 0x90, note: note, velocity: event.velocity });
-      events.push({ tick: Math.min(tick + ticksPerStep, next), status: 0x80, note: note, velocity: 0 });
+      events.push({ tick: Math.min(tick + event.length, next), status: 0x80, note: note, velocity: 0 });
       nextNoteOn.set(note, tick);
     });
     events.sort(function(a, b){ return a.tick - b.tick || a.status - b.status; });
@@ -4425,7 +4535,9 @@ function encodeMidi(){
         track.parts.forEach(function(part){
           if (!partAudible(part, partSolo)) return;
           drumHitPositions(part).forEach(function(position){
-            positions.push({ key: part.id, note: gmDrums[part.id], position: position, velocity: drumVelocity(part, position) });
+            forEachDrumStrike(state, track, part, position, 0, positionCount, 0, function(strike, velocity, length){
+              positions.push({ note: gmDrums[part.id], position: position, strike: strike, velocity: velocity, length: length });
+            });
           });
         });
       }
@@ -5253,7 +5365,8 @@ function trackEvents(track){
   if (track.type === 'drum'){
     track.parts.forEach(function(part, row){
       drumHitPositions(part).forEach(function(tick){
-        events.push({ row: row, tick: tick, velocity: drumVelocity(part, tick), part: part });
+        events.push({ row: row, tick: tick, velocity: drumVelocity(part, tick),
+          part: part, settings: part.stepSettings[tick] });
       });
     });
   } else if (track.type === 'sample'){
@@ -5281,6 +5394,8 @@ function writeTrackEvent(track, event, tick, add){
     }
     if (add && event.velocity !== DEFAULT_VELOCITY) part.velocities[tick] = event.velocity;
     else delete part.velocities[tick];
+    if (add && event.settings) part.stepSettings[tick] = event.settings;
+    else delete part.stepSettings[tick];
     return;
   }
   var events = track.type === 'sample' ? track.hits : track.notes;
