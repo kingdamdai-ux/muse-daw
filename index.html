@@ -209,7 +209,7 @@
       <div class="ctl"><label for="humanizeAmount">適用量 <output id="humanizeAmountVal">100%</output></label>
         <input type="range" id="humanizeAmount" min="0" max="100" step="1" value="100"></div>
       <button id="btnHumanize" aria-pressed="false">ヒューマナイズ適用</button>
-      <button id="btnDemo">デモパターンを読み込む</button>
+      <button id="btnDemo">デモプロジェクトを読み込む</button>
       <button id="btnClear">パターンをクリア</button>
       <label for="audioFormat">音声書き出し形式
         <select id="audioFormat">
@@ -338,6 +338,20 @@
       <label>リリース <input id="duckRelease" type="number" min="20" max="1000" value="180" step="1"> ms</label>
       <output id="autoGainStatus" aria-live="polite"></output>
     </div>
+    <details id="mixSnapshots">
+      <summary>スナップショット ／ ミックス A/B</summary>
+      <form id="mixSnapshotForm" class="row">
+        <label>名前 <input id="mixSnapshotName" required maxlength="80"></label>
+        <button type="submit">現在のミックスを保存</button>
+      </form>
+      <ul id="mixSnapshotList" aria-label="保存したミックス"></ul>
+      <div class="row">
+        <label>A <select id="mixSnapshotA"></select></label>
+        <button type="button" id="btnMixA">Aを適用</button>
+        <label>B <select id="mixSnapshotB"></select></label>
+        <button type="button" id="btnMixB">Bを適用</button>
+      </div>
+    </details>
     <div class="mixer-layout">
       <div id="mixerChannels" class="mixer-channels" tabindex="0" role="group" aria-label="トラック"></div>
       <div class="mixer-strip mixer-master" role="group" aria-label="マスター">
@@ -1259,6 +1273,8 @@ function createEmptyProject(){
     stepCount: DEFAULT_STEPS,
     gridSnap: TICKS_PER_STEP,
     sections: [],
+    mixSnapshots: [],
+    mixAB: { A: null, B: null },
     scenes: [],
     sectionLoop: null,
     loop: null,
@@ -4456,24 +4472,66 @@ function fillPitchedPattern(track, pattern, offset, end = state.stepCount){
   });
 }
 
-function loadDemo(){
-  clearTrackPatterns();
-  var drum = firstTrack('drum'), synth = firstTrack('synth'), bass = firstTrack('bass');
-  if (drum){
-    var hits = { kick: [0, 4, 8, 12], snare: [4, 12], hihat: [0, 2, 4, 6, 8, 10, 12, 14],
-                 clap: [4, 12], tom: [15] };
-    drum.parts.forEach(function(part){
-      hits[part.id].forEach(function(step){ part.steps[step * TICKS_PER_STEP] = true; });
+function demoProject(){
+  var project = createEmptyProject();
+  project.bpm = 112;
+  project.stepCount = 192;
+  project.sections = [
+    { name: 'イントロ', color: '#3c8dbc', startBar: 1, endBar: 4 },
+    { name: 'バース', color: '#60a767', startBar: 5, endBar: 8 },
+    { name: 'コーラス', color: '#a670c7', startBar: 9, endBar: 12 },
+  ];
+  var [drum, lead, bass] = project.tracks;
+  var sax = createTrack('synth');
+  var preset = WIND_PRESETS['lead-saxophone'];
+  Object.assign(sax, {
+    name: preset.name, waveform: preset.waveform, reverbSend: preset.reverbSend,
+    velocityCutoff: preset.velocityCutoff, vol: 0.66,
+    windTone: { ...WIND_DEFAULTS, ...preset.tone, preset: 'lead-saxophone' },
+    quality: { ...sax.quality, ...preset.quality },
+  });
+  project.tracks.push(sax);
+  project.reverbEnabled = true;
+
+  // 各セクションで Am–F–C–G を1周する。
+  var chords = [
+    { root: 45, notes: [69, 72, 76, 81] },
+    { root: 41, notes: [65, 69, 72, 77] },
+    { root: 36, notes: [67, 72, 76, 79] },
+    { root: 43, notes: [67, 71, 74, 79] },
+  ];
+  var patterns = [
+    { lead: [[0, 0], [6, 1], [12, 2]], bass: [[0, 0], [8, 0]],
+      drums: { kick: [0, 8], hihat: [4, 12] } },
+    { lead: [[0, 1], [3, 2], [7, 1], [10, 0], [14, 2]], bass: [[0, 0], [6, 7], [8, 0], [14, 12]],
+      drums: { kick: [0, 6, 8], snare: [4, 12], hihat: [0, 2, 4, 6, 8, 10, 12, 14] } },
+    { lead: [[0, 2], [2, 3], [5, 3], [8, 2], [11, 1], [14, 0]], bass: [[0, 0], [3, 12], [6, 7], [8, 0], [11, 12], [14, 7]],
+      drums: { kick: [0, 3, 8, 10], snare: [4, 12], hihat: [0, 2, 4, 6, 8, 10, 12, 14, 15], clap: [4, 12] } },
+  ];
+  patterns.forEach(function(pattern, section){
+    chords.forEach(function(chord, bar){
+      var offset = (section * chords.length + bar) * DEFAULT_STEPS;
+      fillPitchedPattern(section === 2 ? sax : lead,
+        pattern.lead.map(([step, degree]) => [step, chord.notes[degree]]), offset, project.stepCount);
+      fillPitchedPattern(bass, pattern.bass.map(([step, interval]) => [step, chord.root + interval]), offset, project.stepCount);
+      drum.parts.forEach(function(part){
+        (pattern.drums[part.id] ?? []).forEach(function(step){
+          part.steps[(offset + step) * TICKS_PER_STEP] = true;
+        });
+      });
     });
-  }
-  fillPitchedPattern(synth, [[0,60],[2,64],[4,67],[6,69],[8,67],[10,64],[12,65],[14,62]], 0);
-  fillPitchedPattern(bass, [[0,45],[3,45],[4,45],[7,40],[8,45],[11,45],[12,45],[14,43]], 0);
-  if (synth && !('windTone' in synth)){
-    synth.waveform = 'sawtooth';
-    trackViews.get(synth).controls.waveform.value = synth.waveform;
-  }
-  refreshGrids();
-  setStatus('デモパターンを読み込みました。「▶ 再生」を押してください。');
+  });
+  return project;
+}
+
+function loadDemo(){
+  ++projectLoadRequest;
+  if (playing) stopPlay();
+  setPerformanceMode(false);
+  applyProject(projectSnapshot(demoProject()));
+  resetReferenceForProject();
+  $('projectName').value = '';
+  setStatus('デモプロジェクトを読み込みました。「▶ 再生」を押してください。');
 }
 
 function clearTrackPatterns(){
@@ -5034,6 +5092,8 @@ function projectSnapshot(project = state){
     sections: project.sections.map(function(section){ return { ...section }; }),
     scenes: project.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
     sectionLoop: project.sectionLoop,
+    mixSnapshots: structuredClone(project.mixSnapshots),
+    mixAB: { ...project.mixAB },
     ...(project.midiTempos && { midiTempos: structuredClone(project.midiTempos) }),
     ...(project.midiMeters && { midiMeters: structuredClone(project.midiMeters) }),
     bpm: project.bpm, swing: project.swing, humanize: project.humanize, master: project.master,
@@ -5122,6 +5182,9 @@ function applyProject(p){
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
   state.sections = (p.sections ?? []).map(function(section){ return { ...section }; });
   state.scenes = structuredClone(p.scenes ?? []);
+  state.mixSnapshots = structuredClone(p.mixSnapshots ?? []);
+  state.mixAB = { A: null, B: null, ...p.mixAB };
+  syncMixSnapshots();
   state.sectionLoop = matchesSectionLoop(p, state.stepCount) ? p.sectionLoop : null;
   selectedSection = state.sectionLoop;
   state.midiTempos = p.midiTempos && structuredClone(p.midiTempos);
@@ -5219,6 +5282,206 @@ function applyProject(p){
   syncControls();
   refreshSequence();
 }
+/* ---------- ミックススナップショット ---------- */
+var MAX_MIX_SNAPSHOTS = 64;
+var MIX_FADERS = ['vol', 'pan', 'mute', 'solo'];
+var MIX_TRACK_FIELDS = [...MIX_FADERS, ...SEND_KEYS, 'eq', 'quality', 'automation', 'sidechain'];
+var MIX_MASTER_FIELDS = [
+  'master', 'quality', 'automationEnabled', 'delayEnabled', 'delayDivision', 'delayMix',
+  'delayTime', 'delayFeedback', 'delayCutoff', 'reverbPreset', 'reverbMix', 'reverbEnabled',
+  'compressor', 'mastering', 'limiter', 'chorus',
+];
+
+function mixFields(source, fields){
+  return Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
+}
+
+function captureMix(name){
+  return structuredClone({
+    name: name,
+    master: mixFields(state, MIX_MASTER_FIELDS),
+    tracks: state.tracks.map(function(track){
+      var mix = { type: track.type, ...mixFields(track, MIX_TRACK_FIELDS) };
+      if (track.type === 'drum') mix.parts = track.parts.map(part => mixFields(part, MIX_FADERS));
+      return mix;
+    }),
+  });
+}
+
+function validateMixSnapshots(project){
+  var snapshots = project.mixSnapshots === undefined ? [] : project.mixSnapshots;
+  var slots = project.mixAB === undefined ? { A: null, B: null } : project.mixAB;
+  if (!Array.isArray(snapshots) || snapshots.length > MAX_MIX_SNAPSHOTS ||
+      !slots || !['A', 'B'].every(function(slot){
+        return slots[slot] === null || (Number.isInteger(slots[slot]) && slots[slot] >= 0 && slots[slot] < snapshots.length);
+      })){
+    throw new Error('ミックススナップショット一覧またはA/Bの割り当てが不正です。');
+  }
+  snapshots.forEach(function(snapshot){
+    var master = snapshot?.master;
+    if (typeof snapshot?.name !== 'string' || !snapshot.name.trim() || snapshot.name.length > 80 ||
+        !master || !MIX_MASTER_FIELDS.every(key => Object.hasOwn(master, key)) ||
+        !validQuality(master.quality) || typeof master.automationEnabled !== 'boolean' ||
+        !Array.isArray(project.tracks) || !Array.isArray(snapshot.tracks) ||
+        snapshot.tracks.length !== project.tracks.length){
+      throw new Error('ミックススナップショットの形式が不正です。');
+    }
+    validateMasterMix(master);
+    snapshot.tracks.forEach(function(mix, index){
+      if (mix === null) return;
+      var type = project.tracks[index]?.type;
+      if (!validMixer(mix) || mix.type !== type || !mix.quality ||
+          !validQuality(mix.quality, type === 'synth' || type === 'bass') ||
+          !validEq(mix.eq) || !Array.isArray(mix.eq.bands) || !validAutomation(mix.automation) ||
+          !SEND_KEYS.every(key => inRange(mix[key], 0, 1)) ||
+          !validSidechain(mix.sidechain, project.tracks, index) ||
+          (type === 'drum' && (!Array.isArray(mix.parts) || mix.parts.length !== DRUMS.length ||
+            !mix.parts.every(validMixer)))){
+        throw new Error('ミックススナップショットのトラック設定が不正です。');
+      }
+    });
+  });
+}
+
+function applyMix(snapshot){
+  var mix = structuredClone(snapshot);
+  Object.assign(state, mixFields(mix.master, MIX_MASTER_FIELDS));
+  mix.tracks.forEach(function(saved, index){
+    if (!saved) return;
+    var track = state.tracks[index];
+    delete track.sidechain;
+    Object.assign(track, mixFields(saved, MIX_TRACK_FIELDS));
+    if (track.type === 'drum'){
+      track.parts.forEach(function(part, partIndex){
+        Object.assign(part, mixFields(saved.parts[partIndex], MIX_FADERS));
+        if (!track.frozen) syncTrackInput(part);
+        Object.values(mixToggleControls.get(part) ?? {}).forEach(sync => sync());
+      });
+    }
+    var view = trackViews.get(track);
+    view.syncEq();
+    view.syncQuality();
+    Object.values(mixToggleControls.get(track) ?? {}).forEach(sync => sync());
+  });
+
+  automationWriting = false;
+  automationWriteValues = new WeakMap();
+  refreshAutomation();
+  state.tracks.forEach(function(track){
+    syncSourceControls(track);
+    if (track.type === 'drum') track.parts.forEach(syncSourceControls);
+    SEND_KEYS.forEach(key => syncSendControl(track, key));
+    graph?.updateFrozenFader(track);
+  });
+  syncAutomationControls();
+  syncMasterFaders();
+  syncMasterQualityControls();
+  syncMasterFxControls();
+  syncSpatialFxControls();
+  syncDuckControls();
+  syncPerformanceGates();
+  if (graph){
+    graph.resetDuck();
+    var soloActive = anySolo();
+    var isMuted = track => !trackAudible(track, soloActive);
+    stopSamples(isMuted);
+    var liveMidiTrack = midiTrack();
+    if (liveMidiTrack && isMuted(liveMidiTrack)) releaseMidiNotes();
+    state.tracks.forEach(function(track){
+      var audible = !isMuted(track);
+      if (track.frozen){
+        var playback = liveFrozenPlayback.get(track);
+        if (playback){
+          var gain = graph.frozenInput(track).gain;
+          gain.cancelScheduledValues(ctx.currentTime);
+          gain.setValueAtTime(Number(audible), ctx.currentTime);
+          playback.audible = audible;
+        }
+        return;
+      }
+      var sources = track.type === 'drum' ? track.parts : [track];
+      var partSolo = hasPartSolo(track);
+      sources.forEach(function(source){
+        if (audible && (source === track || partAudible(source, partSolo))) return;
+        var destination = graph.inputs.get(source).gain;
+        sequenceBuses.get(destination)?.disconnect();
+        sequenceBuses.delete(destination);
+      });
+    });
+  }
+  setStatus('ミックス「' + mix.name + '」を適用しました。');
+}
+
+function syncMixSnapshots(){
+  var buttons = state.mixSnapshots.map(function(snapshot, index){
+    var row = document.createElement('li');
+    var recall = document.createElement('button');
+    recall.type = 'button';
+    recall.textContent = snapshot.name;
+    recall.onclick = trackEdit(function(){ applyMix(snapshot); });
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '削除';
+    remove.setAttribute('aria-label', snapshot.name + 'を削除');
+    remove.onclick = trackEdit(function(){
+      state.mixSnapshots.splice(index, 1);
+      ['A', 'B'].forEach(function(slot){
+        var selected = state.mixAB[slot];
+        if (selected === index) state.mixAB[slot] = null;
+        else if (selected > index) state.mixAB[slot]--;
+      });
+      syncMixSnapshots();
+      $('mixSnapshotName').focus();
+    });
+    row.append(recall, ' ', remove);
+    return row;
+  });
+  $('mixSnapshotList').replaceChildren(...buttons);
+  ['A', 'B'].forEach(function(slot){
+    var select = $('mixSnapshot' + slot);
+    select.replaceChildren(new Option('未割り当て', ''),
+      ...state.mixSnapshots.map((snapshot, index) => new Option(snapshot.name, index)));
+    select.value = state.mixAB[slot] ?? '';
+    $('btnMix' + slot).disabled = state.mixAB[slot] === null;
+  });
+}
+
+function bindMixSnapshots(){
+  var name = $('mixSnapshotName');
+  name.oninput = function(){ name.setCustomValidity(''); };
+  $('mixSnapshotForm').onsubmit = function(event){
+    event.preventDefault();
+    var label = name.value.trim();
+    if (!label){
+      name.setCustomValidity('名前を入力してください。');
+      name.reportValidity();
+      return;
+    }
+    if (state.mixSnapshots.length >= MAX_MIX_SNAPSHOTS){
+      setStatus('保存できるスナップショットは' + MAX_MIX_SNAPSHOTS + '件までです。');
+      return;
+    }
+    editProject(function(){
+      var index = state.mixSnapshots.push(captureMix(label)) - 1;
+      if (state.mixAB.A === null) state.mixAB.A = index;
+      else if (state.mixAB.B === null) state.mixAB.B = index;
+      name.value = '';
+      syncMixSnapshots();
+      setStatus('ミックス「' + label + '」を保存しました。');
+    });
+  };
+  ['A', 'B'].forEach(function(slot){
+    var select = $('mixSnapshot' + slot);
+    select.onchange = trackEdit(function(){
+      state.mixAB[slot] = select.value === '' ? null : Number(select.value);
+      $('btnMix' + slot).disabled = state.mixAB[slot] === null;
+    });
+    $('btnMix' + slot).onclick = trackEdit(function(){
+      applyMix(state.mixSnapshots[state.mixAB[slot]]);
+    });
+  });
+}
+
 /* ---------- 編集履歴 ---------- */
 var HISTORY_LIMIT = 50;
 var undoStack = [], redoStack = [];
@@ -5371,6 +5634,7 @@ async function renderProjectList(){
       try {
         var record = await projectStorage('readonly', function(store){ return store.get(name); });
         if (!record) throw new Error('保存データが見つかりません。');
+        validateMixSnapshots(record.project);
         await prepareProjectAudio(record.project);
         if (request !== projectLoadRequest) return;
         editProject(function(){ applyProject(record.project); });
@@ -5413,6 +5677,13 @@ function validMastering(settings){
     multiband.bands.length === MASTER_BANDS.length &&
     multiband.bands.every(band => validFields(band, BAND_FIELDS)) &&
     validFields(maximizer, MAXIMIZER_FIELDS) && typeof maximizer.enabled === 'boolean';
+}
+
+function validSidechain(duck, tracks, index){
+  return duck === undefined || (duck && typeof duck.enabled === 'boolean' &&
+    Number.isInteger(duck.trigger) && duck.trigger !== index && isDuckTrigger(tracks[duck.trigger]) &&
+    Number.isInteger(duck.depth) && inRange(duck.depth, 0, 100) &&
+    Number.isInteger(duck.release) && inRange(duck.release, 20, 1000));
 }
 
 function validMixer(track){
@@ -5511,10 +5782,8 @@ function validNoteLengths(track){
   return Object.entries(lengths).every(([key, length]) => keys.has(key) && inRange(length, 0.025, MAX_TICKS));
 }
 
-function parseProject(json){
-  var project = JSON.parse(json);
-  if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 4, 1000) ||
-      !inRange(project.master, 0, 1) ||
+function validateMasterMix(project){
+  if (!inRange(project.master, 0, 1) ||
       (project.delayMix !== undefined && !inRange(project.delayMix, 0, 1)) ||
       (project.delayTime !== undefined && !inRange(project.delayTime, 0.05, 0.8)) ||
       (project.delayFeedback !== undefined && !inRange(project.delayFeedback, 0, MAX_DELAY_FEEDBACK)) ||
@@ -5527,6 +5796,31 @@ function parseProject(json){
       (project.reverbEnabled !== undefined && typeof project.reverbEnabled !== 'boolean')){
     throw new Error('テンポ、スウィング、またはエフェクト設定が不正です。');
   }
+  if (project.mastering !== undefined && !validMastering(project.mastering)){
+    throw new Error('マスタリングチェーンの設定が不正です。');
+  }
+  var limiter = project.limiter;
+  if (limiter !== undefined &&
+      (!limiter || typeof limiter.enabled !== 'boolean' || !inRange(limiter.strength, 0, 100))){
+    throw new Error('リミッターの設定が不正です。');
+  }
+  var compressor = project.compressor;
+  var chorus = project.chorus;
+  if ((compressor !== undefined &&
+       (!compressor || typeof compressor.enabled !== 'boolean' || !inRange(compressor.strength, 0, 100))) ||
+      (chorus !== undefined &&
+       (!chorus || typeof chorus.enabled !== 'boolean' ||
+        !inRange(chorus.depth, 0, 8) || !inRange(chorus.rate, 0.1, 5)))){
+    throw new Error('コンプレッサーまたはコーラスの設定が不正です。');
+  }
+}
+
+function parseProject(json){
+  var project = JSON.parse(json);
+  if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 4, 1000)){
+    throw new Error('テンポの設定が不正です。');
+  }
+  validateMasterMix(project);
   if (!validMidiTimeline(project.midiTempos, point => Number.isInteger(point.us) && inRange(point.us, 60000, 0xffffff)) ||
       !validMidiTimeline(project.midiMeters, point => Number.isInteger(point.numerator) &&
         inRange(point.numerator, 1, 255) && [1, 2, 4, 8, 16, 32, 64, 128].includes(point.denominator))){
@@ -5578,23 +5872,6 @@ function parseProject(json){
       typeof metronome.countIn !== 'boolean' || !inRange(metronome.volume, 0, 1))){
     throw new Error('メトロノームまたはカウントインの設定が不正です。');
   }
-  if (project.mastering !== undefined && !validMastering(project.mastering)){
-    throw new Error('マスタリングチェーンの設定が不正です。');
-  }
-  var limiter = project.limiter;
-  if (limiter !== undefined &&
-      (!limiter || typeof limiter.enabled !== 'boolean' || !inRange(limiter.strength, 0, 100))){
-    throw new Error('リミッターの設定が不正です。');
-  }
-  var compressor = project.compressor;
-  var chorus = project.chorus;
-  if ((compressor !== undefined &&
-       (!compressor || typeof compressor.enabled !== 'boolean' || !inRange(compressor.strength, 0, 100))) ||
-      (chorus !== undefined &&
-       (!chorus || typeof chorus.enabled !== 'boolean' ||
-        !inRange(chorus.depth, 0, 8) || !inRange(chorus.rate, 0.1, 5)))){
-    throw new Error('コンプレッサーまたはコーラスの設定が不正です。');
-  }
   if (project.automationEnabled !== undefined &&
       (!tickFormat || typeof project.automationEnabled !== 'boolean')){
     throw new Error('オートメーションの設定が不正です。');
@@ -5609,12 +5886,7 @@ function parseProject(json){
           typeof track.mute !== 'boolean' || typeof track.solo !== 'boolean'){
         throw new Error('トラックの形式が不正です。');
       }
-      var duck = track.sidechain;
-      if (duck !== undefined && (!duck || typeof duck.enabled !== 'boolean' ||
-          !Number.isInteger(duck.trigger) || duck.trigger === index ||
-          !isDuckTrigger(project.tracks[duck.trigger]) ||
-          !Number.isInteger(duck.depth) || !inRange(duck.depth, 0, 100) ||
-          !Number.isInteger(duck.release) || !inRange(duck.release, 20, 1000))){
+      if (!validSidechain(track.sidechain, project.tracks, index)){
         throw new Error('サイドチェイン設定が不正です。');
       }
       if (track.freezeFader !== undefined && (!track.frozen || !inRange(track.freezeFader, 0, 1))){
@@ -5672,6 +5944,7 @@ function parseProject(json){
   if (project.scenes !== undefined && !validLauncherScenes(project.scenes, project.tracks ?? [])){
     throw new Error('クリップランチャーの構成が不正です。');
   }
+  validateMixSnapshots(project);
   return project;
 }
 
@@ -5927,6 +6200,7 @@ function importMidiGroups(midi, destinations){
       instrument.name = (group.name + ' / Ch ' + (group.channel + 1)).slice(0, MAX_TRACK_NAME);
       track = { ...instrument, ...pitchedSnapshot(instrument) };
       project.tracks.push(track);
+      project.mixSnapshots.forEach(snapshot => snapshot.tracks.push(null));
       project.scenes.forEach(scene => scene.clips.push(null));
     } else {
       track = project.tracks[Number(destination)];
@@ -7383,6 +7657,11 @@ function syncMasterFaders(){
   });
 }
 
+function removeDuckTrigger(mix, removed){
+  if (mix.sidechain?.trigger === removed) delete mix.sidechain;
+  else if (mix.sidechain?.trigger > removed) mix.sidechain.trigger--;
+}
+
 function isDuckTrigger(track){
   return track?.type === 'drum' || track?.type === 'sample';
 }
@@ -7562,7 +7841,11 @@ function syncTrackName(track, view){
   if (track === shortcutTrack) syncMidiStatus();
 }
 
+var mixToggleControls = new WeakMap();
+
 function bindTrackToggle(button, track, key, className){
+  if (!mixToggleControls.has(track)) mixToggleControls.set(track, {});
+  mixToggleControls.get(track)[key] = sync;
   function sync(){
     button.classList.toggle(className, track[key]);
     button.setAttribute('aria-pressed', track[key]);
@@ -7783,6 +8066,11 @@ function mountTrackEq(track, effects){
     drawEqChart(view);
   };
   renderBands();
+  trackViews.get(track).syncEq = function(){
+    enabled.checked = track.eq.enabled;
+    renderBands();
+    apply();
+  };
 }
 
 function mountQualityControls(container, owner, update, pitched = false){
@@ -8245,12 +8533,15 @@ function mountTrack(track){
     var removed = state.tracks.indexOf(track);
     var selected = $('repeatTrack').value;
     state.tracks.splice(removed, 1);
+    state.mixSnapshots.forEach(function(snapshot){
+      snapshot.tracks.splice(removed, 1);
+      snapshot.tracks.forEach(function(mix){
+        if (mix) removeDuckTrigger(mix, removed);
+      });
+    });
     state.scenes.forEach(function(scene){ scene.clips.splice(removed, 1); });
     graph?.resetDuck();
-    state.tracks.forEach(function(target){
-      if (target.sidechain?.trigger === removed) delete target.sidechain;
-      else if (target.sidechain?.trigger > removed) target.sidechain.trigger--;
-    });
+    state.tracks.forEach(function(target){ removeDuckTrigger(target, removed); });
     if (Number(selected) === removed) $('repeatTrack').value = 'all';
     else if (Number(selected) > removed) $('repeatTrack').value = Number(selected) - 1;
     if (track === shortcutTrack) setShortcutTrack(state.tracks[removed] || state.tracks[removed - 1] || null);
@@ -8316,6 +8607,7 @@ function mountVelocityExpression(track, controls){
 }
 
 function appendTrack(track){
+  state.mixSnapshots.forEach(function(snapshot){ snapshot.tracks.push(null); });
   state.tracks.push(track);
   state.scenes.forEach(function(scene){ scene.clips.push(null); });
   mountTrack(track);
@@ -8533,7 +8825,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
@@ -8793,6 +9085,7 @@ function bindLauncher(){
 /* ---------- イベント結線・初期化 ---------- */
 function bind(){
   bindLauncher();
+  bindMixSnapshots();
   bindHarmony();
   $('btnAiImport').onclick = function(){
     syncAiTargets();
@@ -9023,15 +9316,10 @@ function bind(){
   document.addEventListener('keydown', handleShortcut);
 }
 
-state.tracks.forEach(mountTrack);
-syncTrackList();
-refreshSequence();
 renderProjectList();
 bind();
 mountMasteringControls();
-syncControls();
 loadDemo();
-setStatus('デモパターンを読み込みました。「▶ 再生」を押してください。');
 </script>
 </body>
 </html>
