@@ -160,6 +160,12 @@
   .mixer-strip label{display:block}
   .mixer-strip input[type=range]:not(.mixer-volume){width:100%;margin:0;accent-color:var(--accent2)}
   .mixer-strip output{color:var(--text)}
+  .midi-lane { margin: 0.75rem 0; }
+  .midi-lane summary { cursor: pointer; }
+  .midi-lane .row { margin: 0.5rem 0; }
+  .midi-lane input[type=number] { width: 6em; }
+  .midi-lane-scroll { overflow-x: auto; }
+  .midi-lane canvas { display: block; cursor: crosshair; touch-action: pan-x; }
 </style>
 </head>
 <body>
@@ -787,6 +793,27 @@
   <span>編集をオンにしてグリッド上の音を選択</span>
 </template>
 
+<template id="midiLaneTemplate">
+  <details class="midi-lane">
+    <summary>MIDI CCオートメーション</summary>
+    <div class="row">
+      <label>コントローラー <select class="midi-lane-controller"></select></label>
+      <label>補間 <select class="midi-lane-mode"></select></label>
+    </div>
+    <div class="midi-lane-scroll">
+      <canvas height="110" aria-hidden="true"></canvas>
+    </div>
+    <p class="small">クリックまたはドラッグで描画。右クリックでポイントを削除。</p>
+    <form class="row midi-lane-point">
+      <label>ステップ <input type="number" min="1" step="1" value="1" required></label>
+      <label>値 <input type="number" min="0" step="1" required></label>
+      <button type="submit">ポイントを設定</button>
+      <button type="button" class="midi-lane-remove">ポイントを削除</button>
+      <button type="button" class="midi-lane-clear">レーンをクリア</button>
+    </form>
+  </details>
+</template>
+
 <script>
 'use strict';
 /* ============================================================
@@ -963,6 +990,17 @@ function validWindTone(tone){
 }
 
 var SEND_KEYS = ['reverbSend', 'delaySend'];
+var MIDI_LANES = {
+  cc1: { label: 'モジュレーション (CC1)', max: 127, initial: 0, controller: 1 },
+  pitch: { label: 'ピッチベンド (±2半音)', max: 16383, initial: 8192 },
+  cc11: { label: 'エクスプレッション (CC11)', max: 127, initial: 127, controller: 11 },
+};
+var MIDI_INTERPOLATIONS = { step: 'ステップ', linear: '直線', curve: '曲線' };
+var MIDI_SAMPLES_PER_TICK = 4;
+function supportsMidiLanes(track){
+  return track.type === 'synth' || track.type === 'bass';
+}
+
 var AUTOMATION_KEYS = ['vol', 'pan', ...SEND_KEYS];
 
 function createTrack(type){
@@ -1259,7 +1297,7 @@ function synthWave(c, waveform, frequency, oversample){
  * @param {typeof QUALITY_DEFAULTS & typeof UNISON_DEFAULTS} quality
  * @param {WindTone} [tone]
  */
-function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality, tone){
+function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality, tone, midiControls){
   var level = velocity / DEFAULT_VELOCITY;
   var f = c.createBiquadFilter(), g = c.createGain();
   var count = quality.unison ? quality.voices : 1;
@@ -1294,6 +1332,8 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
       oscillator.setPeriodicWave(synthWave(c, wave, frequency, quality.oversample));
     }
     vibratoGain?.connect(oscillator.detune);
+    midiControls?.pitch.connect(oscillator.detune);
+    midiControls?.mod.connect(oscillator.detune);
     oscillator.connect(output);
     oscillator.start(t);
     voices.push(oscillator);
@@ -1355,7 +1395,13 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
   g.gain.exponentialRampToValueAtTime(sustain, t + attack + d);
   voiceGain?.connect(f); f.connect(g); g.connect(dest);
   voices[0].onended = function(){
-    voices.forEach(function(voice){ voice.disconnect(); });
+    voices.forEach(function(voice){
+      if (midiControls && !midiControls.disposed){
+        midiControls.pitch.disconnect(voice.detune);
+        midiControls.mod.disconnect(voice.detune);
+      }
+      voice.disconnect();
+    });
     voiceNodes.forEach(function(node){ node.disconnect(); });
     vibrato?.disconnect(); breath?.disconnect();
     voiceGain?.disconnect(); f.disconnect(); g.disconnect();
@@ -1397,7 +1443,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   if (tone && duration !== null) attack = Math.min(attack, duration * 0.8);
   return playSynth(c, dest, midi, time, duration,
                    bass ? 'triangle' : track.waveform, cutoff, tone?.resonance ?? (bass ? 0.7 : 4),
-                   velocity, attack, track.quality, tone);
+                   velocity, attack, track.quality, tone, g.midiControls(track));
 }
 
 function stereoMeter(c, source){
@@ -1744,11 +1790,26 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
       output.connect(send);
       if (routing !== 'analysis') send.connect(key === 'reverbSend' ? verb : delayInput);
     });
+    var midi;
+    if (supportsMidiLanes(track)){
+      var pitch = c.createConstantSource();
+      pitch.offset.value = 0;
+      pitch.start();
+      var lfo = c.createOscillator();
+      lfo.frequency.value = 5;
+      var mod = c.createGain();
+      mod.gain.value = 0;
+      lfo.connect(mod);
+      lfo.start();
+      var expression = c.createGain();
+      expression.connect(eqInput);
+      midi = { pitch, lfo, mod, expression, params: { pitch: pitch.offset, cc1: mod.gain, cc11: expression.gain } };
+    }
     sources.forEach(function(source){
-      inputs.set(source, trackInput(source, eqInput));
+      inputs.set(source, trackInput(source, midi?.expression ?? eqInput));
     });
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
-                          output: output, duck: duck, quality: quality, sends: sends, bands: [], filters: [] });
+                          output: output, duck: duck, quality: quality, sends: sends, midi: midi, bands: [], filters: [] });
     applyTrackFx(track);
   }
 
@@ -1823,6 +1884,16 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
         if (bus.pan) bus.pan.disconnect();
         inputs.delete(track);
       }
+      if (channel.midi){
+        var midi = channel.midi;
+        midi.disposed = true;
+        midi.pitch.stop();
+        midi.lfo.stop();
+        midi.pitch.disconnect();
+        midi.lfo.disconnect();
+        midi.mod.disconnect();
+        midi.expression.disconnect();
+      }
       channel.eqInput.disconnect();
       channel.equalized.disconnect();
       channel.quality.output.disconnect();
@@ -1882,6 +1953,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
            updateFrozenFader: function(track){
              channels.get(track)?.trim?.gain.setTargetAtTime(frozenFaderGain(track), c.currentTime, 0.005);
            },
+           midiControls: function(track){ return channels.get(track)?.midi; },
            frozenInput: function(track){ return channels.get(track).playback; } };
 }
 
@@ -2267,6 +2339,73 @@ function automationValue(points, tick){
   return a.value + (b.value - a.value) * (tick - a.tick) / (b.tick - a.tick);
 }
 
+function midiLaneValue(key, lane, tick){
+  if (!lane?.points.length) return MIDI_LANES[key].initial;
+  var points = lane.points;
+  var low = 0, high = points.length;
+  while (low < high){
+    var mid = Math.floor((low + high) / 2);
+    if (points[mid].tick <= tick) low = mid + 1;
+    else high = mid;
+  }
+  if (!low) return MIDI_LANES[key].initial;
+  var a = points[low - 1], b = points[low];
+  if (!b || lane.interpolation === 'step') return a.value;
+  var position = (tick - a.tick) / (b.tick - a.tick);
+  if (lane.interpolation === 'curve') position *= position * (3 - 2 * position);
+  return a.value + (b.value - a.value) * position;
+}
+
+function midiAudioValue(key, value){
+  if (key === 'pitch') return 200 * (value - 8192) / (value < 8192 ? 8192 : 8191);
+  return value / 127 * (key === 'cc1' ? 50 : 1);
+}
+
+function scheduleMidiLane(param, key, lane, tick, time, tickDuration){
+  var initial = midiLaneValue(key, lane, tick);
+  param.setValueAtTime(midiAudioValue(key, initial), time);
+  if (lane.interpolation === 'step') return;
+  var previous = initial;
+  for (var sample = 1; sample <= MIDI_SAMPLES_PER_TICK; sample++){
+    // 次の tick にある段差やループの折り返しを先取りしない。
+    var fraction = Math.min(sample / MIDI_SAMPLES_PER_TICK, 0.999);
+    var value = midiLaneValue(key, lane, tick + fraction);
+    if (value !== previous){
+      param.linearRampToValueAtTime(midiAudioValue(key, value), time + fraction * tickDuration);
+      previous = value;
+    }
+  }
+}
+
+function scheduleMidiAutomation(g, tick, time, project){
+  var duration = stepDur(project) / TICKS_PER_STEP;
+  project.tracks.forEach(function(track){
+    var params = g.midiControls(track)?.params;
+    if (!params || !track.midiAutomation) return;
+    Object.entries(track.midiAutomation).forEach(function([key, lane]){
+      scheduleMidiLane(params[key], key, lane, tick, time, duration);
+    });
+  });
+}
+
+function refreshMidiAutomation(track){
+  var params = graph?.midiControls(track)?.params;
+  if (!params) return;
+  var now = ctx.currentTime;
+  var position = playing && !performanceMode && audiblePosition(now);
+  var duration = stepDur() / TICKS_PER_STEP;
+  Object.entries(params).forEach(function([key, param]){
+    var lane = track.midiAutomation?.[key];
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(midiAudioValue(key, midiLaneValue(key, lane, position ? position.tick : -1)), now);
+    if (lane && playing && !performanceMode){
+      scheduledPositions.forEach(function(next){
+        if (next.time > now) scheduleMidiLane(param, key, lane, next.tick, next.time, duration);
+      });
+    }
+  });
+}
+
 function scheduleAutomation(g, tick, time, project = state){
   if (!project.automationEnabled) return;
   project.tracks.forEach(function(track){
@@ -2305,6 +2444,7 @@ function refreshAutomationParam(track, key){
 function refreshAutomation(){
   state.tracks.forEach(function(track){
     AUTOMATION_KEYS.forEach(function(key){ refreshAutomationParam(track, key); });
+    refreshMidiAutomation(track);
   });
 }
 
@@ -2931,6 +3071,7 @@ function schedulerTick(){
       scheduleClick(nextTime, beat % BEATS_PER_BAR === 0, metronomeGate);
     }
     scheduleAutomation(graph, currentTick, nextTime);
+    scheduleMidiAutomation(graph, currentTick, nextTime, state);
     scheduleFrozenTick(currentTick, nextTime, start, end);
     var tracks = audibleTracks(state.tracks);
     scheduleDucking(ctx, graph, currentTick, nextTime, state, tracks, new Set(tracks), start, end, drumLoopPass);
@@ -4297,6 +4438,9 @@ function projectSnapshot(){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
                    quality: { ...track.quality }, eq: structuredClone(track.eq), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
+      if (track.midiAutomation && Object.keys(track.midiAutomation).length){
+        data.midiAutomation = structuredClone(track.midiAutomation);
+      }
       if (track.swing !== undefined) data.swing = track.swing;
       if (track.humanize) data.humanize = track.humanize;
       if (track.groove) data.groove = track.groove;
@@ -4399,6 +4543,7 @@ function applyProject(p){
     track.vol = saved.vol ?? track.vol;
     track.pan = saved.pan ?? track.pan;
     track.automation = structuredClone(saved.automation ?? {});
+    if (saved.midiAutomation) track.midiAutomation = structuredClone(saved.midiAutomation);
     if (saved.swing !== undefined) track.swing = saved.swing;
     if (saved.humanize) track.humanize = saved.humanize;
     if (saved.groove) track.groove = saved.groove;
@@ -4532,12 +4677,24 @@ function restoreHistory(from, to, message){
   var trackIndex = state.tracks.indexOf(shortcutTrack);
   var eqIndex = state.tracks.indexOf(activeEqView?.track);
   var grooveIndex = state.tracks.indexOf(grooveTrack);
+  var openMidiLanes = state.tracks.map(function(track){
+    var lane = trackViews.get(track).midiLane;
+    return lane?.editor.open ? { type: track.type, controller: lane.controller.value } : null;
+  });
   var focusGrid = document.activeElement.matches('.cell');
   var cursor = selectionCursor;
   var trackType = shortcutTrack?.type;
   to.push(historySnapshot());
   var entry = from.pop();
   applyProject(entry.project);
+  openMidiLanes.forEach(function(saved, index){
+    var track = state.tracks[index];
+    if (!saved || track?.type !== saved.type) return;
+    var lane = trackViews.get(track).midiLane;
+    lane.controller.value = saved.controller;
+    lane.editor.open = true;
+    lane.sync();
+  });
   if (entry.comparison){
     aiComparison = { ...entry.comparison, track: state.tracks[entry.comparison.track] };
     syncAiComparison();
@@ -4644,6 +4801,21 @@ function validNotes(notes, minMidi, maxMidi, storedPositions, allowFractional){
 function validLoop(loop, steps){
   return loop && Number.isInteger(loop.start) && Number.isInteger(loop.end) &&
     loop.start >= 0 && loop.start <= loop.end && loop.end < steps;
+}
+
+function validMidiAutomation(track){
+  var lanes = track.midiAutomation;
+  return supportsMidiLanes(track) && lanes && typeof lanes === 'object' && !Array.isArray(lanes) &&
+    Object.entries(lanes).every(function([key, lane]){
+      return Object.hasOwn(MIDI_LANES, key) && lane &&
+        typeof lane.interpolation === 'string' && Object.hasOwn(MIDI_INTERPOLATIONS, lane.interpolation) &&
+        Array.isArray(lane.points) && lane.points.length > 0 && lane.points.length <= MAX_STEPS &&
+        lane.points.every(function(point, index){
+          return point && Number.isInteger(point.tick) && point.tick % TICKS_PER_STEP === 0 &&
+            inRange(point.tick, 0, MAX_TICKS - 1) && (!index || lane.points[index - 1].tick < point.tick) &&
+            Number.isInteger(point.value) && inRange(point.value, 0, MIDI_LANES[key].max);
+        });
+    });
 }
 
 function validAutomation(curves){
@@ -4796,6 +4968,9 @@ function parseProject(json){
       }
       if (SEND_KEYS.some(function(key){ return track[key] !== undefined && !inRange(track[key], 0, 1); })){
         throw new Error('トラックのセンド量が不正です。');
+      }
+      if (track.midiAutomation !== undefined && (!tickFormat || !validMidiAutomation(track))){
+        throw new Error('MIDI CCオートメーションのカーブが不正です。');
       }
       if (track.automation !== undefined && !validAutomation(track.automation)){
         throw new Error('オートメーションのカーブが不正です。');
@@ -5366,8 +5541,9 @@ function syncFreezeControls(track){
   });
   section.querySelector('.eq-settings').disabled = frozen;
   section.querySelector('.quality-controls').disabled = frozen;
+  trackViews.get(track).midiLane?.sync();
   section.querySelectorAll('input[type=range], select:not(.eq-type, .sampler-map select), [id$=samplePreview]').forEach(function(control){
-    if (!control.closest('.scroll, .velocity-editor')) control.disabled = frozen;
+    if (!control.closest('.scroll, .velocity-editor, .midi-lane')) control.disabled = frozen;
   });
 }
 
@@ -5547,6 +5723,7 @@ function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, trig
       scheduleDucking(off, g, tick, time, project, tracks, sources, firstTick, end);
     }
     scheduleAutomation(g, tick, time, audioProject);
+    scheduleMidiAutomation(g, tick, time, audioProject);
     scheduleTick(off, g, tick, time, project, tracks, firstTick, end);
   }
   return off.startRendering();
@@ -5737,7 +5914,21 @@ function encodeMidi(){
       events.push({ tick: Math.min(tick + event.length, next), status: 0x80, note: note, velocity: 0 });
       nextNoteOn.set(note, tick);
     });
-    events.sort(function(a, b){ return a.tick - b.tick || a.status - b.status; });
+    Object.entries(track.midiAutomation ?? {}).forEach(function([key, lane]){
+      var previous;
+      var interval = lane.interpolation === 'step' ? ticksPerStep : ticksPerPosition / MIDI_SAMPLES_PER_TICK;
+      for (var tick = 0; tick < endTick; tick += interval){
+        var value = Math.round(midiLaneValue(key, lane, tick / ticksPerPosition));
+        if (value === previous) continue;
+        previous = value;
+        events.push(key === 'pitch'
+          ? { tick, status: 0xe0, note: value & 0x7f, velocity: value >> 7, order: 1 }
+          : { tick, status: 0xb0, note: MIDI_LANES[key].controller, velocity: value, order: 1 });
+      }
+    });
+    // 同時刻のノートオフ、コントローラー、ノートオンの順序を保つ。
+    function eventOrder(event){ return event.order ?? (event.status === 0x80 ? 0 : 2); }
+    events.sort(function(a, b){ return a.tick - b.tick || eventOrder(a) - eventOrder(b); });
     events.forEach(function(event){
       bytes.push(...midiDelta(event.tick - lastTick), event.status | channel, event.note, event.velocity);
       lastTick = event.tick;
@@ -5794,7 +5985,12 @@ function encodeMidi(){
     var port = Math.floor(pitchedCount / 15);
     var channel = pitchedCount++ % 15;
     if (channel >= 9) channel++;
-    return noteTrack(track, port, channel, [[7, Math.round(track.vol * 127)], [10, midiPan(track.pan)]], positions);
+    var controls = [[7, Math.round(track.vol * 127)], [10, midiPan(track.pan)]];
+    if (track.midiAutomation?.pitch){
+      // RPN 0: ピッチベンド感度をシンセと同じ ±2 半音に設定する。
+      controls.push([101, 0], [100, 0], [6, 2], [38, 0], [101, 127], [100, 127]);
+    }
+    return noteTrack(track, port, channel, controls, positions);
   });
   var count = tracks.length + 1;
   return new Blob([
@@ -6689,6 +6885,170 @@ function mountSamplerKeymap(track, controls){
   renderKeymap();
 }
 
+function mountMidiLane(track, view){
+  var editor = $('midiLaneTemplate').content.firstElementChild.cloneNode(true);
+  var controller = editor.querySelector('.midi-lane-controller');
+  var mode = editor.querySelector('.midi-lane-mode');
+  var canvas = editor.querySelector('canvas');
+  var drawing = canvas.getContext('2d');
+  var form = editor.querySelector('form');
+  var [step, value] = form.querySelectorAll('input');
+  var remove = form.querySelector('.midi-lane-remove');
+  var clear = form.querySelector('.midi-lane-clear');
+  var cellWidth = 28, padding = 10;
+  var gesture;
+  function key(){ return controller.value; }
+  function lane(){ return track.midiAutomation?.[key()]; }
+  function editable(){ return !track.frozen && !freezePending.has(track); }
+  Object.entries(MIDI_LANES).forEach(function([id, info]){ controller.add(new Option(info.label, id)); });
+  Object.entries(MIDI_INTERPOLATIONS).forEach(function([id, label]){ mode.add(new Option(label, id)); });
+
+  function draw(){
+    if (!editor.open) return;
+    var width = state.stepCount * cellWidth, height = canvas.height;
+    if (canvas.width !== width) canvas.width = width;
+    drawing.fillStyle = '#141e2a';
+    drawing.fillRect(0, 0, width, height);
+    var selected = gesture?.draft ?? lane();
+    var maximum = MIDI_LANES[key()].max;
+    function y(amount){ return height - padding - amount / maximum * (height - 2 * padding); }
+    for (var i = 0; i < state.stepCount; i++){
+      var x = i * cellWidth;
+      drawing.fillStyle = i % 4 === 0 ? '#435369' : '#293747';
+      drawing.fillRect(x, 0, 1, height);
+      drawing.fillStyle = '#b6c9de';
+      drawing.font = '10px sans-serif';
+      drawing.fillText(i + 1, x + 3, height - 1);
+    }
+    drawing.fillStyle = '#435369';
+    drawing.fillRect(0, y(MIDI_LANES[key()].initial), width, 1);
+    drawing.strokeStyle = drawing.fillStyle = '#68daf4';
+    drawing.lineWidth = 2;
+    drawing.beginPath();
+    for (var x = 0; x < width; x++){
+      var tick = Math.max(0, x / cellWidth - 0.5) * TICKS_PER_STEP;
+      var pointY = y(midiLaneValue(key(), selected, tick));
+      if (x === 0) drawing.moveTo(x, pointY);
+      else drawing.lineTo(x, pointY);
+    }
+    drawing.stroke();
+    selected?.points.forEach(function(point){
+      if (point.tick >= state.stepCount * TICKS_PER_STEP) return;
+      drawing.beginPath();
+      drawing.arc((point.tick / TICKS_PER_STEP + 0.5) * cellWidth, y(point.value), 4, 0, 2 * Math.PI);
+      drawing.fill();
+    });
+  }
+  function syncPoint(){
+    var tick = (step.valueAsNumber - 1) * TICKS_PER_STEP;
+    value.value = Math.round(midiLaneValue(key(), lane(), tick));
+    remove.disabled = !editable() || !lane()?.points.some(function(point){ return point.tick === tick; });
+  }
+  function sync(){
+    step.max = state.stepCount;
+    if (step.valueAsNumber > state.stepCount) step.value = state.stepCount;
+    value.max = MIDI_LANES[key()].max;
+    mode.value = lane()?.interpolation ?? 'linear';
+    mode.disabled = !editable() || !lane();
+    clear.disabled = !editable() || !lane();
+    editor.inert = !editable();
+    syncPoint();
+    draw();
+  }
+  function commit(next){
+    if (!editable()) return;
+    editProject(function(){
+      if (next.points.length){
+        (track.midiAutomation ??= {})[key()] = next;
+      } else if (track.midiAutomation){
+        delete track.midiAutomation[key()];
+        if (!Object.keys(track.midiAutomation).length) delete track.midiAutomation;
+      }
+      refreshMidiAutomation(track);
+      sync();
+    });
+  }
+  function draft(){
+    return lane() ? structuredClone(lane()) : { interpolation: mode.value, points: [] };
+  }
+  function writePoint(points, index, amount){
+    var tick = index * TICKS_PER_STEP;
+    var existing = points.findIndex(function(point){ return point.tick >= tick; });
+    var point = { tick, value: amount };
+    if (existing === -1) points.push(point);
+    else points.splice(existing, Number(points[existing].tick === tick), point);
+  }
+  function coordinates(event){
+    var bounds = canvas.getBoundingClientRect();
+    var index = Math.floor((event.clientX - bounds.left) / cellWidth);
+    var ratio = (bounds.bottom - padding - event.clientY) / (bounds.height - 2 * padding);
+    return {
+      index: Math.max(0, Math.min(state.stepCount - 1, index)),
+      amount: Math.round(Math.max(0, Math.min(1, ratio)) * MIDI_LANES[key()].max),
+    };
+  }
+  function paint(event){
+    var point = coordinates(event);
+    var previous = gesture.last ?? point;
+    var distance = point.index - previous.index;
+    for (var offset = 0; offset < Math.abs(distance); offset++){
+      var amount = previous.amount + (point.amount - previous.amount) * offset / Math.abs(distance);
+      writePoint(gesture.draft.points, previous.index + Math.sign(distance) * offset, Math.round(amount));
+    }
+    writePoint(gesture.draft.points, point.index, point.amount);
+    gesture.last = point;
+    draw();
+  }
+  canvas.onpointerdown = function(event){
+    if (!editable() || gesture || event.button !== 0) return;
+    canvas.setPointerCapture(event.pointerId);
+    gesture = { pointer: event.pointerId, draft: draft() };
+    paint(event);
+  };
+  canvas.onpointermove = function(event){
+    if (gesture?.pointer === event.pointerId) paint(event);
+  };
+  canvas.onpointerup = function(event){
+    if (gesture?.pointer !== event.pointerId) return;
+    paint(event);
+    var completed = gesture;
+    gesture = null;
+    step.value = completed.last.index + 1;
+    commit(completed.draft);
+  };
+  canvas.onlostpointercapture = function(){
+    if (!gesture) return;
+    gesture = null;
+    draw();
+  };
+  function removePoint(index){
+    var next = draft();
+    next.points = next.points.filter(function(point){ return point.tick !== index * TICKS_PER_STEP; });
+    commit(next);
+  }
+  canvas.oncontextmenu = function(event){
+    event.preventDefault();
+    var index = coordinates(event).index;
+    step.value = index + 1;
+    removePoint(index);
+  };
+  editor.ontoggle = draw;
+  controller.onchange = sync;
+  mode.onchange = function(){ commit({ ...draft(), interpolation: mode.value }); };
+  step.oninput = syncPoint;
+  form.onsubmit = function(event){
+    event.preventDefault();
+    var next = draft();
+    writePoint(next.points, step.valueAsNumber - 1, value.valueAsNumber);
+    commit(next);
+  };
+  remove.onclick = function(){ removePoint(step.valueAsNumber - 1); };
+  clear.onclick = function(){ commit({ points: [] }); };
+  view.section.append(editor);
+  view.midiLane = { editor, controller, sync };
+  sync();
+}
+
 function mountTrack(track){
   var section = $(track.type + 'TrackTemplate').content.firstElementChild.cloneNode(true);
   var controls = {};
@@ -6758,6 +7118,7 @@ function mountTrack(track){
       mountSamplerKeymap(track, controls);
     } else {
       mountVelocityExpression(track, controls);
+      mountMidiLane(track, view);
     }
   }
   syncTrackName(track, view);
@@ -7011,7 +7372,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
