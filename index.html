@@ -57,6 +57,14 @@
   .off-grid-hit{position:absolute;top:20%;bottom:20%;width:3px;border-radius:2px;
     background:#fff;transform:translateX(-50%);pointer-events:none}
   .velocity-editor{margin-bottom:10px;gap:8px 16px}
+  #tracks .current-track{border-color:var(--accent2)}
+  .cell.shortcut-selected::after{content:"";position:absolute;inset:2px;border:2px solid var(--accent2);
+    border-radius:2px;pointer-events:none}
+  #shortcutHelp{max-width:calc(100% - 32px);background:var(--panel);color:var(--text);
+    border:1px solid var(--line);border-radius:10px}
+  #shortcutHelp::backdrop{background:#0009}
+  #shortcutHelp dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px}
+  #shortcutHelp dd{margin:0}
   .cell.velocity-selected{box-shadow:inset 0 0 0 2px var(--accent2)}
   .cell.on{--hit-color:var(--cell-on)}
   .cell.synth-on{--hit-color:var(--cell-synth)}
@@ -125,6 +133,7 @@
       <button id="btnStop">■ 停止</button>
       <button id="btnUndo" disabled>元に戻す</button>
       <button id="btnRedo" disabled>やり直す</button>
+      <button id="btnShortcutHelp" aria-haspopup="dialog" aria-keyshortcuts="?">ショートカット</button>
       <div class="ctl"><label>BPM <output id="bpmVal">120</output></label>
         <input type="range" id="bpm" min="60" max="180" step="1" value="120"></div>
       <div class="ctl"><label>スウィング <output id="swingVal">15%</output></label>
@@ -414,6 +423,25 @@
 <footer>
   muse-daw — 単一HTMLファイルのブラウザDAW。外部ライブラリ不使用。GitHub Pagesでもそのまま公開できます。
 </footer>
+
+<dialog id="shortcutHelp" aria-labelledby="shortcutTitle">
+  <h2 id="shortcutTitle">キーボードショートカット</h2>
+  <dl>
+    <dt><kbd>Space</kbd></dt><dd>再生／停止</dd>
+    <dt><kbd>Ctrl／Cmd+Z</kbd></dt><dd>元に戻す</dd>
+    <dt><kbd>Ctrl／Cmd+Shift+Z</kbd></dt><dd>やり直す</dd>
+    <dt><kbd>Ctrl／Cmd+D</kbd></dt><dd>選択中のノート／ヒットを右隣に複製</dd>
+    <dt><kbd>Delete／Backspace</kbd></dt><dd>選択中のノート／ヒットを削除</dd>
+    <dt><kbd>Ctrl／Cmd+A</kbd></dt><dd>現在のトラックの全ノート／ヒットを選択</dd>
+    <dt><kbd>Ctrl／Cmd+S</kbd></dt><dd>プロジェクトをブラウザに保存</dd>
+    <dt><kbd>矢印キー</kbd></dt><dd>セルを選択・移動</dd>
+    <dt><kbd>Shift+矢印キー</kbd></dt><dd>選択範囲を広げる</dd>
+    <dt><kbd>?</kbd></dt><dd>この一覧を表示</dd>
+  </dl>
+  <p>セルをクリックして編集するか、矢印キーで選択します。<br>
+    複製先に音がある場合やパターンの末尾を超える場合、その音の複製は省略します。</p>
+  <form method="dialog"><button autofocus>閉じる</button></form>
+</dialog>
 
 <template id="velocityEditor">
   <label><input type="checkbox"> ベロシティ編集</label>
@@ -1958,11 +1986,19 @@ function repeatPattern(copies){
 }
 
 function refreshTrackGrid(track){
-  var controls = trackViews.get(track).controls;
+  var view = trackViews.get(track);
+  var controls = view.controls;
+  var restoreFocus = document.activeElement.matches('.cell') && view.section.contains(document.activeElement);
   controls[track.type + 'StepCount'].textContent = gridColumnCount();
   if (track.type === 'drum') buildDrumGrid(track, controls);
   else if (track.type === 'sample') buildSampleGrid(track, controls);
   else buildPianoRoll(track, controls);
+  view.cells = Array.from(view.section.querySelectorAll('.cell'));
+  if (track === shortcutTrack){
+    clampSelection();
+    paintSelection();
+    if (restoreFocus && selectionCursor) selectionCell().focus({ preventScroll: true });
+  }
 }
 
 function refreshGrids(){
@@ -2200,6 +2236,7 @@ function applyProject(p){
     }
     return track;
   });
+  setShortcutTrack(null);
   $('tracks').replaceChildren();
   $('repeatTrack').value = 'all';
   state.tracks.forEach(mountTrack);
@@ -2273,8 +2310,22 @@ function restoreHistory(from, to, message){
   finishRangeEdit();
   if (!from.length) return;
   ++projectLoadRequest;
+  var trackIndex = state.tracks.indexOf(shortcutTrack);
+  var focusGrid = document.activeElement.matches('.cell');
+  var cursor = selectionCursor;
+  var trackType = shortcutTrack?.type;
   to.push(projectSnapshot());
   applyProject(from.pop());
+  var track = state.tracks[trackIndex];
+  if (track && track.type === trackType){
+    setShortcutTrack(track);
+    if (focusGrid && cursor){
+      selectionAnchor = selectionCursor = cursor;
+      clampSelection();
+      selectionCell().focus({ preventScroll: true });
+      paintSelection();
+    }
+  }
   syncHistoryControls();
   setStatus(message);
 }
@@ -2310,6 +2361,7 @@ async function renderProjectList(){
         await prepareProjectSamples(record.project);
         if (request !== projectLoadRequest) return;
         editProject(function(){ applyProject(record.project); });
+        $('projectName').value = name;
         setStatus('「' + name + '」を読み込みました。');
       } catch (err){
         if (request === projectLoadRequest) setStatus('プロジェクトを読み込めませんでした。' + err.message);
@@ -2980,6 +3032,7 @@ function mountTrack(track){
     state.tracks.splice(removed, 1);
     if (Number(selected) === removed) $('repeatTrack').value = 'all';
     else if (Number(selected) > removed) $('repeatTrack').value = Number(selected) - 1;
+    if (track === shortcutTrack) setShortcutTrack(state.tracks[removed] || state.tracks[removed - 1] || null);
     section.remove();
     syncTrackList();
     $('btnAddTrack').focus();
@@ -3001,6 +3054,18 @@ function mountTrack(track){
   }
   syncTrackName(track, view);
   $('tracks').appendChild(section);
+  if (!shortcutTrack) setShortcutTrack(track);
+  section.addEventListener('focusin', function(e){
+    setShortcutTrack(track);
+    if (!e.target.matches('.cell') || e.target === selectionCell()) return;
+    selectCell(view.cells.indexOf(e.target));
+  });
+  section.addEventListener('click', function(e){
+    if (!section.isConnected) return;
+    setShortcutTrack(track);
+    var cell = e.target.closest('.cell');
+    if (cell) selectCell(view.cells.indexOf(cell));
+  });
 }
 
 function syncTrackList(){
@@ -3010,6 +3075,193 @@ function syncTrackList(){
   syncAutomationControls();
   $('btnAddTrack').disabled = state.tracks.length >= MAX_TRACKS;
   syncSampleControls();
+}
+
+/* ---------- キーボード選択と編集 ---------- */
+var shortcutTrack = null;
+var selectionAnchor = null, selectionCursor = null, selectAllEvents = false;
+var arrowOffsets = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+
+function setShortcutTrack(track){
+  if (track === shortcutTrack) return;
+  selectionAnchor = selectionCursor = null;
+  selectAllEvents = false;
+  if (shortcutTrack){
+    paintSelection();
+    trackViews.get(shortcutTrack).section.classList.remove('current-track');
+  }
+  shortcutTrack = track;
+  if (track) trackViews.get(track).section.classList.add('current-track');
+}
+
+function clampCell(row, column){
+  var columns = gridColumnCount();
+  var rows = trackViews.get(shortcutTrack).cells.length / columns;
+  return { row: Math.max(0, Math.min(rows - 1, row)),
+           column: Math.max(0, Math.min(columns - 1, column)) };
+}
+
+function clampSelection(){
+  if (!selectionCursor) return;
+  selectionAnchor = clampCell(selectionAnchor.row, selectionAnchor.column);
+  selectionCursor = clampCell(selectionCursor.row, selectionCursor.column);
+}
+
+function selectionCell(){
+  if (!selectionCursor) return null;
+  return trackViews.get(shortcutTrack).cells[selectionCursor.row * gridColumnCount() + selectionCursor.column];
+}
+
+function selectCell(index){
+  var columns = gridColumnCount();
+  selectionAnchor = selectionCursor = { row: Math.floor(index / columns), column: index % columns };
+  selectAllEvents = false;
+  paintSelection();
+}
+
+function selectionContains(row, column){
+  return selectionAnchor &&
+    row >= Math.min(selectionAnchor.row, selectionCursor.row) &&
+    row <= Math.max(selectionAnchor.row, selectionCursor.row) &&
+    column >= Math.min(selectionAnchor.column, selectionCursor.column) &&
+    column <= Math.max(selectionAnchor.column, selectionCursor.column);
+}
+
+function paintSelection(){
+  var columns = gridColumnCount();
+  trackViews.get(shortcutTrack).cells?.forEach(function(cell, index){
+    var selected = selectAllEvents
+      ? cell.matches('.on, .synth-on') || cell.hasChildNodes()
+      : !!selectionContains(Math.floor(index / columns), index % columns);
+    cell.classList.toggle('shortcut-selected', selected);
+  });
+}
+
+function moveSelection(key, extend){
+  var [rowOffset, columnOffset] = arrowOffsets[key];
+  var firstCell = { row: 0, column: 0 };
+  var current = selectionCursor || firstCell;
+  var next = selectionCursor || extend
+    ? clampCell(current.row + rowOffset, current.column + columnOffset)
+    : firstCell;
+  selectionAnchor = extend ? selectionAnchor || current : next;
+  selectionCursor = next;
+  selectAllEvents = false;
+  paintSelection();
+  selectionCell().focus();
+}
+
+function trackEvents(track){
+  var events = [];
+  if (track.type === 'drum'){
+    track.parts.forEach(function(part, row){
+      drumHitPositions(part).forEach(function(tick){
+        events.push({ row: row, tick: tick, velocity: drumVelocity(part, tick), part: part });
+      });
+    });
+  } else if (track.type === 'sample'){
+    Object.entries(track.hits).forEach(function([tick, velocity]){
+      events.push({ row: 0, tick: Number(tick), velocity: velocity });
+    });
+  } else {
+    var top = baseMidi(track) + ROWS - 1;
+    forEachNote(track, function(midi, tick, velocity){
+      events.push({ row: top - midi, tick: tick, velocity: velocity, midi: midi });
+    });
+  }
+  return events;
+}
+
+function writeTrackEvent(track, event, tick, add){
+  if (event.part){
+    var part = event.part;
+    if (Number.isInteger(tick)) part.steps[tick] = add;
+    else if (add){
+      part.fractionalHits.push(tick);
+      part.fractionalHits.sort(function(a, b){ return a - b; });
+    } else {
+      part.fractionalHits = part.fractionalHits.filter(function(hit){ return hit !== tick; });
+    }
+    if (add && event.velocity !== DEFAULT_VELOCITY) part.velocities[tick] = event.velocity;
+    else delete part.velocities[tick];
+    return;
+  }
+  var events = track.type === 'sample' ? track.hits : track.notes;
+  var key = track.type === 'sample' ? tick : event.midi + ':' + tick;
+  if (add) events[key] = event.velocity;
+  else delete events[key];
+}
+
+function editSelectedEvents(duplicate){
+  var track = shortcutTrack;
+  var snap = state.gridSnap;
+  var events = trackEvents(track);
+  var selected = events.filter(function(event){
+    return selectAllEvents || selectionContains(event.row, Math.floor(event.tick / snap));
+  });
+  if (!selected.length) return;
+  var offset = 0;
+  if (duplicate){
+    var occupied = new Set(events.map(function(event){ return event.row + ':' + event.tick; }));
+    var columns = selectAllEvents
+      ? selected.map(function(event){ return Math.floor(event.tick / snap); })
+      : [selectionAnchor.column, selectionCursor.column];
+    offset = (Math.max(...columns) - Math.min(...columns) + 1) * snap;
+    selected = selected.filter(function(event){
+      var destination = event.tick + offset;
+      return destination < state.stepCount * TICKS_PER_STEP &&
+        !occupied.has(event.row + ':' + destination);
+    });
+    if (!selected.length){
+      setStatus('パターン内に複製できる位置がありません。');
+      return;
+    }
+  }
+  editProject(function(){
+    selected.forEach(function(event){
+      writeTrackEvent(track, event, event.tick + offset, duplicate);
+    });
+    refreshTrackGrid(track);
+    markedColumn = -1;
+  });
+  setStatus(selected.length + (duplicate ? '音を複製しました。' : '音を削除しました。'));
+}
+
+function handleShortcut(e){
+  var active = document.activeElement;
+  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open ||
+      active.isContentEditable || active.matches('textarea, input:not([type=checkbox]):not([type=file])')) return;
+
+  var command = e.ctrlKey !== e.metaKey;
+  var plain = !e.ctrlKey && !e.metaKey;
+  var key = e.key.toLowerCase();
+  if (command && key === 'z'){
+    e.preventDefault();
+    if (!e.repeat) $(e.shiftKey ? 'btnRedo' : 'btnUndo').click();
+  } else if (command && !e.shiftKey && key === 's'){
+    e.preventDefault();
+    if (!e.repeat) $('btnSave').click();
+  } else if (plain && e.key === '?'){
+    e.preventDefault();
+    if (!e.repeat) $('btnShortcutHelp').click();
+  } else if (shortcutTrack && plain && Object.hasOwn(arrowOffsets, e.key) && !active.matches('select, input')){
+    e.preventDefault();
+    moveSelection(e.key, e.shiftKey);
+  } else if (shortcutTrack && !e.shiftKey &&
+             (command && (key === 'a' || key === 'd') ||
+              plain && (key === 'delete' || key === 'backspace'))){
+    e.preventDefault();
+    if (e.repeat) return;
+    if (key === 'a'){
+      selectAllEvents = true;
+      paintSelection();
+    } else editSelectedEvents(key === 'd');
+  } else if (plain && !e.shiftKey && e.code === 'Space'){
+    if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, [id$="samplePreview"], #tracks .track-actions button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    e.preventDefault();
+    if (!e.repeat) $('btnPlay').click();
+  }
 }
 
 /* ---------- イベント結線・初期化 ---------- */
@@ -3149,27 +3401,8 @@ function bind(){
     }
   };
 
-  document.addEventListener('keydown', function(e){
-    var active = document.activeElement;
-    if (e.defaultPrevented || e.isComposing || active.isContentEditable ||
-        active.matches('textarea, input:not([type=range]):not([type=checkbox]):not([type=file])')) return;
-
-    if (!e.altKey && e.ctrlKey !== e.metaKey && e.key.toLowerCase() === 'z'){
-      e.preventDefault();
-      if (!e.repeat){
-        if (e.shiftKey) restoreHistory(redoStack, undoStack, 'やり直しました。');
-        else restoreHistory(undoStack, redoStack, '元に戻しました。');
-      }
-      return;
-    }
-
-    if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
-        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, [id$="samplePreview"], #tracks .track-actions button, .chord-controls button, #tracks .ms, #presetLibrary button')){
-      e.preventDefault();
-      if (!e.repeat) $('btnPlay').click();
-    }
-  });
+  $('btnShortcutHelp').onclick = function(){ $('shortcutHelp').showModal(); };
+  document.addEventListener('keydown', handleShortcut);
 }
 
 state.tracks.forEach(mountTrack);
