@@ -123,6 +123,14 @@
       </div>
     </div>
     <div class="row sequence-controls">
+      <label><input id="metronomeEnabled" type="checkbox"> メトロノーム</label>
+      <label><input id="countInEnabled" type="checkbox"> カウントイン（1小節）</label>
+      <div class="ctl">
+        <label for="metronomeVolume">クリック音量 <output id="metronomeVolumeVal">50%</output></label>
+        <input id="metronomeVolume" type="range" min="0" max="100" step="1" value="50">
+      </div>
+    </div>
+    <div class="row sequence-controls">
       <label for="gridSnap">グリッドスナップ</label>
       <select id="gridSnap">
         <option value="3">1/16</option>
@@ -298,6 +306,7 @@ var MAX_STEPS = 32;
 // 1拍を12分割すると、16分音符と8分3連符を整数の位置で扱える。
 var TICKS_PER_STEP = 3;
 var TICKS_PER_BEAT = 4 * TICKS_PER_STEP;
+var BEATS_PER_BAR = DEFAULT_STEPS * TICKS_PER_STEP / TICKS_PER_BEAT;
 var MAX_TICKS = MAX_STEPS * TICKS_PER_STEP;
 var GRID_SNAP_OPTIONS = [3, 6, 4];
 var DRUMS = [
@@ -343,6 +352,7 @@ function createTrack(type){
   return track;
 }
 
+var DEFAULT_METRONOME = { enabled: false, countIn: false, volume: 0.5 };
 var DEFAULT_COMPRESSOR = { enabled: false, strength: 50 };
 var DEFAULT_CHORUS = { enabled: false, depth: 3, rate: 0.8 };
 
@@ -351,6 +361,7 @@ var state = {
   gridSnap: TICKS_PER_STEP,
   loop: null,
   bpm: 120, swing: 0.15, master: 0.8,
+  metronome: Object.assign({}, DEFAULT_METRONOME),
   delayMix: 0.2, delayTime: 0.28, delayFeedback: 0.35, reverbMix: 0.25,
   compressor: Object.assign({}, DEFAULT_COMPRESSOR),
   chorus: Object.assign({}, DEFAULT_CHORUS),
@@ -650,7 +661,31 @@ function scheduleTick(c, g, tick, time){
 
 /* ---------- スケジューラ ---------- */
 var playing = false, currentTick = 0, nextTime = 0, timer = null;
+var countingIn = false;
+var clickVolume = null, metronomeGate = null;
 var markedStep = -1, markedColumn = -1;
+
+function updateClickLevels(){
+  if (!clickVolume) return;
+  clickVolume.gain.value = state.metronome.volume;
+  metronomeGate.gain.value = state.metronome.enabled ? 1 : 0;
+}
+
+function scheduleClick(time, accented, destination){
+  var oscillator = ctx.createOscillator(), envelope = ctx.createGain();
+  oscillator.frequency.value = accented ? 1600 : 1100;
+  envelope.gain.setValueAtTime(0, time);
+  envelope.gain.linearRampToValueAtTime(accented ? 0.24 : 0.12, time + 0.002);
+  envelope.gain.exponentialRampToValueAtTime(0.001, time + 0.045);
+  oscillator.connect(envelope);
+  envelope.connect(destination);
+  oscillator.start(time);
+  oscillator.stop(time + 0.045);
+  oscillator.onended = function(){
+    oscillator.disconnect();
+    envelope.disconnect();
+  };
+}
 
 function loopStartTick(){
   return (state.loop ? state.loop.start : 0) * TICKS_PER_STEP;
@@ -662,9 +697,21 @@ function loopEndTick(){
 
 function schedulerTick(){
   if (!playing) return;
+  if (countingIn){
+    // カウント中の停止で楽曲の発音が残らないよう、開始時刻まで待つ。
+    if (ctx.currentTime < nextTime) return;
+    countingIn = false;
+    nextTime = ctx.currentTime;
+    $('btnPlay').textContent = '▶ 再生中…';
+    setStatus('再生中です。');
+  }
   var start = loopStartTick(), end = loopEndTick();
   if (currentTick < start || currentTick >= end) currentTick = start;
   while (nextTime < ctx.currentTime + 0.12){
+    if (currentTick % TICKS_PER_BEAT === 0){
+      var beat = currentTick / TICKS_PER_BEAT;
+      scheduleClick(nextTime, beat % BEATS_PER_BAR === 0, metronomeGate);
+    }
     scheduleTick(ctx, graph, currentTick, nextTime);
     markPosition(currentTick);
     nextTime += stepDur() / TICKS_PER_STEP;
@@ -678,14 +725,35 @@ function startPlay(){
   playing = true;
   currentTick = loopStartTick();
   nextTime = ctx.currentTime + 0.06;
+  // クリックはライブ再生専用。書き出しに使うグラフには接続しない。
+  clickVolume = ctx.createGain();
+  metronomeGate = ctx.createGain();
+  metronomeGate.connect(clickVolume);
+  clickVolume.connect(ctx.destination);
+  updateClickLevels();
+
+  countingIn = state.metronome.countIn;
+  if (countingIn){
+    var beatDuration = 60 / state.bpm;
+    for (var beat = 0; beat < BEATS_PER_BAR; beat++){
+      scheduleClick(nextTime + beat * beatDuration, beat === 0, clickVolume);
+    }
+    nextTime += BEATS_PER_BAR * beatDuration;
+  }
   timer = setInterval(schedulerTick, 25);
-  document.getElementById('btnPlay').textContent = '▶ 再生中…';
-  setStatus('再生中です。');
+  $('btnPlay').textContent = countingIn ? '▶ カウントイン中…' : '▶ 再生中…';
+  setStatus(countingIn ? 'カウントイン中です。' : '再生中です。');
 }
 function stopPlay(){
   playing = false;
   if (timer){ clearInterval(timer); timer = null; }
-  document.getElementById('btnPlay').textContent = '▶ 再生';
+  countingIn = false;
+  if (clickVolume){
+    metronomeGate.disconnect();
+    clickVolume.disconnect();
+    clickVolume = metronomeGate = null;
+  }
+  $('btnPlay').textContent = '▶ 再生';
   clearStepMarks();
   setStatus('停止しました。');
 }
@@ -1185,6 +1253,7 @@ function projectSnapshot(){
     gridSnap: state.gridSnap,
     loop: state.loop ? Object.assign({}, state.loop) : null,
     bpm: state.bpm, swing: state.swing, master: state.master,
+    metronome: Object.assign({}, state.metronome),
     delayMix: state.delayMix, delayTime: state.delayTime,
     delayFeedback: state.delayFeedback, reverbMix: state.reverbMix,
     compressor: Object.assign({}, state.compressor),
@@ -1223,6 +1292,7 @@ function applyProject(p){
   state.gridSnap = GRID_SNAP_OPTIONS.includes(p.gridSnap) ? p.gridSnap : TICKS_PER_STEP;
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
   state.bpm = p.bpm; state.swing = p.swing; state.master = p.master;
+  state.metronome = Object.assign({}, DEFAULT_METRONOME, p.metronome);
   state.delayMix = p.delayMix; state.delayTime = p.delayTime;
   state.delayFeedback = p.delayFeedback; state.reverbMix = p.reverbMix;
   state.compressor = Object.assign({}, DEFAULT_COMPRESSOR, p.compressor);
@@ -1415,6 +1485,11 @@ function parseProject(json){
   var storedPositions = legacy ? DEFAULT_STEPS : MAX_STEPS;
   var tickFormat = project.ticksPerStep === TICKS_PER_STEP;
   if (tickFormat) storedPositions *= TICKS_PER_STEP;
+  var metronome = project.metronome;
+  if (metronome !== undefined && (!metronome || typeof metronome.enabled !== 'boolean' ||
+      typeof metronome.countIn !== 'boolean' || !inRange(metronome.volume, 0, 1))){
+    throw new Error('メトロノームまたはカウントインの設定が不正です。');
+  }
   var compressor = project.compressor;
   var chorus = project.chorus;
   if ((compressor !== undefined &&
@@ -1674,7 +1749,16 @@ function syncMasterFxControls(){
     $(slider.id + 'Val').textContent = value.toFixed(slider.decimals) + slider.unit;
   });
 }
+function syncMetronomeControls(){
+  $('metronomeEnabled').checked = state.metronome.enabled;
+  $('countInEnabled').checked = state.metronome.countIn;
+  var volume = Math.round(state.metronome.volume * 100);
+  $('metronomeVolume').value = volume;
+  $('metronomeVolumeVal').textContent = volume + '%';
+  updateClickLevels();
+}
 function syncControls(){
+  syncMetronomeControls();
   $('bpm').value = state.bpm; $('bpmVal').textContent = state.bpm;
   $('swing').value = Math.round(state.swing * 100);
   $('swingVal').textContent = Math.round(state.swing * 100) + '%';
@@ -1835,6 +1919,17 @@ function bind(){
     if (file) importProject(file);
   };
 
+  $('metronomeEnabled').onchange = trackEdit(function(){
+    state.metronome.enabled = this.checked;
+    updateClickLevels();
+  });
+  $('countInEnabled').onchange = trackEdit(function(){
+    state.metronome.countIn = this.checked;
+  });
+  bindRange($('metronomeVolume'), function(){
+    state.metronome.volume = +this.value / 100;
+    syncMetronomeControls();
+  });
   bindRange($('bpm'), function(){ state.bpm = +$('bpm').value; $('bpmVal').textContent = state.bpm; });
   bindRange($('swing'), function(){ state.swing = +$('swing').value / 100; $('swingVal').textContent = $('swing').value + '%'; });
   bindRange($('master'), function(){ state.master = +$('master').value / 100; $('masterVal').textContent = $('master').value + '%'; if (graph) graph.applyFx(); });
