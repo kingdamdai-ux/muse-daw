@@ -141,6 +141,8 @@
   .mixer-master{width:180px}
   #loudnessControls{min-width:0;margin:12px 0 0;border:1px solid var(--line);border-radius:8px}
   .loudness-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin:5px 0}
+  #masteringControls fieldset{margin:8px 0;min-width:0}
+  #masteringControls input[type=number]{width:7em}
   .loudness-row output{font-variant-numeric:tabular-nums}
   .loudness-row input[type=file]{max-width:100%}
   #referenceStatus{overflow-wrap:anywhere}
@@ -338,6 +340,23 @@
         <input type="range" id="limiterStrength" min="0" max="100" value="50">
       </div>
     </div>
+    <fieldset id="masteringControls">
+      <legend>マスタリングチェーン</legend>
+      <fieldset>
+        <legend>マルチバンドコンプレッサー</legend>
+        <label><input type="checkbox" id="multibandEnabled"> オン</label>
+        <div class="loudness-row" id="masteringCrossovers"></div>
+        <div id="masteringBands"></div>
+      </fieldset>
+      <fieldset>
+        <legend>マキシマイザー</legend>
+        <label><input type="checkbox" id="maximizerEnabled"> オン</label>
+        <div class="loudness-row" id="maximizerParameters"></div>
+      </fieldset>
+      <p class="small">オンにすると、対応する従来のコンプレッサー／リミッターは自動でバイパスされます。</p>
+      <output id="masteringStatus" aria-live="polite"></output>
+      <output id="maximizerStatus" aria-live="polite"></output>
+    </fieldset>
     <fieldset id="loudnessControls">
       <legend>ラウドネスとリファレンス A/B</legend>
       <div class="loudness-row">
@@ -1051,6 +1070,33 @@ function createTrack(type){
 var DEFAULT_METRONOME = { enabled: false, countIn: false, volume: 0.5 };
 var DEFAULT_COMPRESSOR = { enabled: false, strength: 50 };
 var DEFAULT_LIMITER = { enabled: false, strength: 50 };
+var CROSSOVER_FIELDS = [
+  ['lowHz', '低域／中域 (Hz)', 20, 2000, 1, 200],
+  ['highHz', '中域／高域 (Hz)', 200, 16000, 1, 2500],
+];
+var BAND_FIELDS = [
+  ['threshold', 'スレッショルド (dB)', -60, 0, 0.1, -18],
+  ['ratio', 'レシオ', 1, 20, 0.1, 2],
+  ['attack', 'アタック (ms)', 0, 500, 0.1, 10],
+  ['release', 'リリース (ms)', 10, 1000, 1, 150],
+  ['makeup', 'メイクアップゲイン (dB)', -12, 24, 0.1, 0],
+];
+var MAXIMIZER_FIELDS = [
+  ['ceiling', 'シーリング (dBTP)', -20, 0, 0.1, -1],
+  ['threshold', 'スレッショルド (dB)', -30, 0, 0.1, -4],
+  ['release', 'リリース (ms)', 10, 1000, 1, 100],
+];
+var MASTER_BANDS = ['低域', '中域', '高域'];
+
+function masteringDefaults(fields){
+  return Object.fromEntries(fields.map(([key, , , , , value]) => [key, value]));
+}
+
+var DEFAULT_MASTERING = {
+  multiband: { enabled: false, ...masteringDefaults(CROSSOVER_FIELDS),
+               bands: MASTER_BANDS.map(() => masteringDefaults(BAND_FIELDS)) },
+  maximizer: { enabled: false, ...masteringDefaults(MAXIMIZER_FIELDS) },
+};
 var DEFAULT_CHORUS = { enabled: false, depth: 3, rate: 0.8 };
 
 var REVERB_PRESETS = {
@@ -1101,6 +1147,7 @@ var state = {
   delayFeedback: 0.35, delayCutoff: 3200,
   reverbPreset: 'hall', reverbMix: 0.25, reverbEnabled: false,
   compressor: Object.assign({}, DEFAULT_COMPRESSOR),
+  mastering: structuredClone(DEFAULT_MASTERING),
   limiter: Object.assign({}, DEFAULT_LIMITER),
   chorus: Object.assign({}, DEFAULT_CHORUS),
   quality: { ...QUALITY_DEFAULTS },
@@ -1504,6 +1551,128 @@ function createLimiter(c, destination){
   };
 }
 
+function createMultiband(c){
+  var input = c.createGain(), output = c.createGain();
+  var lowCrossover = [], highCrossover = [];
+  function filter(source, type, crossover){
+    var node = c.createBiquadFilter();
+    node.type = type;
+    // Low/high-pass Q is in dB. The all-pass uses linear Q.
+    node.Q.value = type === 'allpass' ? Math.SQRT1_2 : 20 * Math.log10(Math.SQRT1_2);
+    source.connect(node);
+    crossover.push(node);
+    return node;
+  }
+  function split(source, type, crossover){
+    return filter(filter(source, type, crossover), type, crossover);
+  }
+  // Fourth-order Linkwitz–Riley crossovers. Align the low band's phase with
+  // the reconstructed mid/high signal at the upper crossover.
+  var low = filter(split(input, 'lowpass', lowCrossover), 'allpass', highCrossover);
+  var upper = split(input, 'highpass', lowCrossover);
+  var mid = split(upper, 'lowpass', highCrossover);
+  var high = split(upper, 'highpass', highCrossover);
+  var bands = [low, mid, high].map(function(source){
+    var compressor = c.createDynamicsCompressor(), makeup = c.createGain();
+    compressor.knee.value = 0;
+    source.connect(compressor).connect(makeup).connect(output);
+    return { compressor, makeup };
+  });
+  return {
+    input, output,
+    apply(settings){
+      lowCrossover.forEach(node => { node.frequency.value = settings.lowHz; });
+      highCrossover.forEach(node => { node.frequency.value = settings.highHz; });
+      settings.bands.forEach(function(band, index){
+        var { compressor, makeup } = bands[index];
+        compressor.threshold.value = band.threshold;
+        compressor.ratio.value = band.ratio;
+        compressor.attack.value = band.attack / 1000;
+        compressor.release.value = band.release / 1000;
+        makeup.gain.value = 10 ** (band.makeup / 20);
+      });
+    },
+  };
+}
+
+function maximizerWorklet(){
+  class Maximizer extends AudioWorkletProcessor {
+    static get parameterDescriptors(){
+      return [
+        { name: 'ceiling', defaultValue: -1, automationRate: 'k-rate' },
+        { name: 'threshold', defaultValue: -4, automationRate: 'k-rate' },
+        { name: 'release', defaultValue: 100, automationRate: 'k-rate' },
+      ];
+    }
+
+    constructor(){
+      super();
+      this.phases = truePeakPhases(24);
+      this.taps = this.phases[0].length;
+      this.delay = [new Float64Array(2 * this.taps), new Float64Array(2 * this.taps)];
+      this.limits = new Float64Array(this.taps).fill(1);
+      this.cursor = 0;
+      this.gain = 1;
+    }
+
+    process([input], [output], { ceiling, threshold, release }){
+      var ceilingGain = 10 ** (ceiling[0] / 20);
+      // Reserve headroom for rounding when exporting 16-bit PCM.
+      var cap = ceilingGain - 0.0001;
+      var drive = ceilingGain * 10 ** (-threshold[0] / 20);
+      var recovery = -Math.expm1(-1000 / (release[0] * sampleRate));
+      var { taps, delay, limits, phases } = this;
+      for (var frame = 0; frame < output[0].length; frame++){
+        var cursor = this.cursor;
+        var oldest = (cursor + 1) % taps;
+        var peak = 0;
+        for (var ch = 0; ch < delay.length; ch++){
+          var history = delay[ch];
+          var sample = (input[ch]?.[frame] ?? 0) * drive;
+          history[cursor] = history[cursor + taps] = sample;
+          peak = Math.max(peak, Math.abs(sample));
+          for (var weights of phases){
+            // Bound both signs even when the gain changes across FIR taps.
+            var positive = 0, negative = 0;
+            for (var tap = 0; tap < taps; tap++){
+              var contribution = weights[tap] * history[cursor + 1 + tap];
+              positive += Math.max(0, contribution);
+              negative += Math.min(0, contribution);
+            }
+            peak = Math.max(peak, positive, -negative);
+          }
+        }
+        limits[cursor] = Math.min(1, cap / peak);
+        // Every interpolation window containing the oldest sample is now
+        // known. Keep one stereo gain under all of their limits.
+        var gain = this.gain + (1 - this.gain) * recovery;
+        for (var limit of limits) gain = Math.min(gain, limit);
+        this.gain = gain;
+        output[0][frame] = delay[0][oldest] * gain;
+        output[1][frame] = delay[1][oldest] * gain;
+        this.cursor = oldest;
+      }
+      return true;
+    }
+  }
+  registerProcessor('muse-maximizer', Maximizer);
+}
+
+async function createMaximizer(c){
+  var url = URL.createObjectURL(new Blob(
+    [truePeakPhases.toString(), '\n(', maximizerWorklet.toString(), ')();'],
+    { type: 'text/javascript' },
+  ));
+  try {
+    await c.audioWorklet.addModule(url);
+    return new AudioWorkletNode(c, 'muse-maximizer', {
+      channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2],
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 // The side correction adds high-frequency difference and subtracts low-frequency
 // difference. The mid signal remains unchanged, including on mono fold-down.
 function createImager(c){
@@ -1647,6 +1816,7 @@ function frozenFaderGain(track){
 }
 
 function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
+  var maximizer = null;
   var bypassMaster = routing !== 'mix';
   var mix = c.createGain();
   var masterMeter = null;
@@ -1658,13 +1828,11 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
   else {
     var master = c.createGain();
     var compressor = c.createDynamicsCompressor();
-    var compressorEnabled = false;
-    var limiterEnabled = false;
+    var multiband, firstStage, finalStage;
     var output = c.createGain();
     var limiter = createLimiter(c, output);
     if (withMeters) masterMeter = stereoMeter(c, output);
-    master.connect(output);
-    compressor.connect(output);
+
     if (withMeters){
       mixMonitor = c.createGain();
       referenceMonitor = c.createGain();
@@ -1947,14 +2115,27 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
     var strength = project.compressor.strength / 100;
     compressor.threshold.value = -40 * strength;
     compressor.ratio.value = 1 + 11 * strength;
-    if (compressorEnabled !== project.compressor.enabled || limiterEnabled !== project.limiter.enabled){
-      compressorEnabled = project.compressor.enabled;
-      limiterEnabled = project.limiter.enabled;
-      var limiterTarget = limiterEnabled ? limiter.input : output;
+    var settings = project.mastering ?? DEFAULT_MASTERING;
+    if (settings.multiband.enabled){
+      multiband ??= createMultiband(c);
+      multiband.apply(settings.multiband);
+    }
+    var useMaximizer = maximizer && settings.maximizer.enabled;
+    if (useMaximizer){
+      MAXIMIZER_FIELDS.forEach(([key]) => { maximizer.parameters.get(key).value = settings.maximizer[key]; });
+    }
+    var first = settings.multiband.enabled ? multiband.input : project.compressor.enabled ? compressor : null;
+    var last = useMaximizer ? maximizer : project.limiter.enabled ? limiter.input : output;
+    if (first !== firstStage || last !== finalStage){
       master.disconnect();
-      master.connect(compressorEnabled ? compressor : limiterTarget);
       compressor.disconnect();
-      compressor.connect(limiterTarget);
+      multiband?.output.disconnect();
+      maximizer?.disconnect();
+      master.connect(first ?? last);
+      if (first) (first === compressor ? compressor : multiband.output).connect(last);
+      if (useMaximizer) maximizer.connect(output);
+      firstStage = first;
+      finalStage = last;
     }
 
     limiter.setStrength(project.limiter.strength);
@@ -1967,6 +2148,11 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
   syncTracks();
   applyFx();
   return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx,
+           attachMaximizer(node){
+             maximizer?.disconnect();
+             maximizer = node;
+             applyFx();
+           },
            applyTrackFx: applyTrackFx, automationParam: automationParam, masterMeter: masterMeter,
            output: output, mixMonitor: mixMonitor, referenceMonitor: referenceMonitor, referenceLevel: referenceLevel,
            selectSpectrum: selectSpectrum, triggerDuck: triggerDuck, resetDuck: resetDuck,
@@ -1990,6 +2176,15 @@ function ensureCtx(){
     ctx = new AC({ sampleRate: RENDER_SAMPLE_RATE });
     graph = buildGraph(ctx, true);
     void setupLoudness(ctx, graph.output);
+    void createMaximizer(ctx).then(function(node){
+      node.onprocessorerror = function(){
+        graph.attachMaximizer(null);
+        $('maximizerStatus').value = 'マキシマイザーの再生処理が停止しました。';
+      };
+      graph.attachMaximizer(node);
+    }).catch(function(error){
+      $('maximizerStatus').value = 'マキシマイザーを初期化できませんでした。' + error.message;
+    });
     requestAnimationFrame(updateMixerMeters);
   }
   if (ctx.state === 'suspended') ctx.resume();
@@ -2796,6 +2991,19 @@ function bindMidiInput(){
 
 /* ---------- ラウドネス計測とリファレンス試聴 ---------- */
 
+// 4 倍補間の FIR でサンプル間ピークを推定する。整数位相は原信号を使う。
+function truePeakPhases(taps){
+  return [0.25, 0.5, 0.75].map(fraction => {
+    var weights = Array.from({ length: taps }, (_, index) => {
+      var x = index - (taps / 2 - 1) - fraction;
+      return Math.sin(Math.PI * x) / (Math.PI * x) *
+        (0.5 + 0.5 * Math.cos(2 * Math.PI * x / taps));
+    });
+    var sum = weights.reduce((total, weight) => total + weight, 0);
+    return weights.map(weight => weight / sum);
+  });
+}
+
 // BS.1770 の K-weighting。係数は計測対象のサンプルレートから求める。
 class LoudnessMeter {
   constructor(rate, channels){
@@ -2825,17 +3033,8 @@ class LoudnessMeter {
         };
       }));
 
-    // 4 倍補間の FIR でサンプル間ピークを推定する。整数位相は原信号を使う。
-    this.taps = 24;
-    this.phases = [0.25, 0.5, 0.75].map(fraction => {
-      var weights = Array.from({ length: this.taps }, (_, index) => {
-        var x = index - (this.taps / 2 - 1) - fraction;
-        return Math.sin(Math.PI * x) / (Math.PI * x) *
-          (0.5 + 0.5 * Math.cos(2 * Math.PI * x / this.taps));
-      });
-      var sum = weights.reduce((total, weight) => total + weight, 0);
-      return weights.map(weight => weight / sum);
-    });
+    this.phases = truePeakPhases(24);
+    this.taps = this.phases[0].length;
     this.delay = Array.from({ length: channels }, () => new Float32Array(2 * this.taps));
     this.cursor = 0;
     this.hop = Math.round(rate / 10);
@@ -2952,7 +3151,7 @@ var listeningToReference = false;
 
 async function setupLoudness(c, output){
   var url = URL.createObjectURL(new Blob(
-    [LoudnessMeter.toString(), '\n(', loudnessWorklet.toString(), ')();'],
+    [truePeakPhases.toString(), '\n', LoudnessMeter.toString(), '\n(', loudnessWorklet.toString(), ')();'],
     { type: 'text/javascript' },
   ));
   try {
@@ -4595,6 +4794,7 @@ function projectSnapshot(){
     delayFeedback: state.delayFeedback, delayCutoff: state.delayCutoff,
     reverbPreset: state.reverbPreset, reverbMix: state.reverbMix, reverbEnabled: state.reverbEnabled,
     compressor: Object.assign({}, state.compressor),
+    mastering: structuredClone(state.mastering),
     limiter: Object.assign({}, state.limiter),
     chorus: Object.assign({}, state.chorus),
     tracks: state.tracks.map(function(track){
@@ -4688,6 +4888,7 @@ function applyProject(p){
   state.reverbMix = p.reverbMix ?? 0.25;
   state.reverbEnabled = p.reverbEnabled ?? false;
   state.compressor = Object.assign({}, DEFAULT_COMPRESSOR, p.compressor);
+  state.mastering = structuredClone(p.mastering ?? DEFAULT_MASTERING);
   state.limiter = Object.assign({}, DEFAULT_LIMITER, p.limiter);
   state.chorus = Object.assign({}, DEFAULT_CHORUS, p.chorus);
   var savedTracks = p.tracks ?? [
@@ -4941,6 +5142,19 @@ async function renderProjectList(){
 function inRange(value, min, max){
   return Number.isFinite(value) && value >= min && value <= max;
 }
+function validMastering(settings){
+  function validFields(values, fields){
+    return values && fields.every(([key, , min, max]) => inRange(values[key], min, max));
+  }
+  var multiband = settings?.multiband;
+  var maximizer = settings?.maximizer;
+  return validFields(multiband, CROSSOVER_FIELDS) && typeof multiband.enabled === 'boolean' &&
+    multiband.lowHz < multiband.highHz && Array.isArray(multiband.bands) &&
+    multiband.bands.length === MASTER_BANDS.length &&
+    multiband.bands.every(band => validFields(band, BAND_FIELDS)) &&
+    validFields(maximizer, MAXIMIZER_FIELDS) && typeof maximizer.enabled === 'boolean';
+}
+
 function validMixer(track){
   return track && inRange(track.vol, 0, 1) && inRange(track.pan, -1, 1) &&
     typeof track.mute === 'boolean' && typeof track.solo === 'boolean';
@@ -5081,6 +5295,9 @@ function parseProject(json){
   if (metronome !== undefined && (!metronome || typeof metronome.enabled !== 'boolean' ||
       typeof metronome.countIn !== 'boolean' || !inRange(metronome.volume, 0, 1))){
     throw new Error('メトロノームまたはカウントインの設定が不正です。');
+  }
+  if (project.mastering !== undefined && !validMastering(project.mastering)){
+    throw new Error('マスタリングチェーンの設定が不正です。');
   }
   var limiter = project.limiter;
   if (limiter !== undefined &&
@@ -5878,10 +6095,13 @@ function wavDuration(project, tracks, loop = null){
   return duration;
 }
 
-function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, triggers = tracks){
+async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, triggers = tracks){
   var sr = routing !== 'freeze' && routing !== 'analysis' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
+  var settings = project.mastering ?? DEFAULT_MASTERING;
+  var useMaximizer = routing === 'mix' && settings.maximizer.enabled;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
-  var audioProject = routing === 'stem' ? { ...project, tracks: tracks } : project;
+  var audioProject = routing === 'stem' ? { ...project, tracks: tracks }
+    : useMaximizer ? { ...project, mastering: structuredClone(settings) } : project;
   var g = buildGraph(off, false, audioProject, routing);
   var tickDuration = stepDur(project) / TICKS_PER_STEP;
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
@@ -5902,7 +6122,13 @@ function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, trig
     scheduleMidiAutomation(g, tick, time, audioProject);
     scheduleTick(off, g, tick, time, project, tracks, firstTick, end);
   }
-  return off.startRendering();
+  if (!useMaximizer) return off.startRendering();
+  var maximizer = await createMaximizer(off);
+  g.attachMaximizer(maximizer);
+  var failed = new Promise(function(_, reject){
+    maximizer.onprocessorerror = () => reject(new Error('マキシマイザーの書き出し処理が停止しました。'));
+  });
+  return Promise.race([off.startRendering(), failed]);
 }
 
 function downloadWavExport(blob, name){
@@ -6195,7 +6421,67 @@ var masterFxSliders = [
   { effect: 'chorus', key: 'depth', id: 'chorusDepth', decimals: 1, unit: ' ms' },
   { effect: 'chorus', key: 'rate', id: 'chorusRate', decimals: 1, unit: ' Hz' },
 ];
+function mountMasteringControls(){
+  function bindFields(container, fields, prefix, selectValues){
+    fields.forEach(function([key, label, min, max, step]){
+      var field = document.createElement('label');
+      var input = document.createElement('input');
+      Object.assign(input, { type: 'number', id: prefix + '-' + key, min, max, step });
+      field.append(label + ' ', input);
+      container.append(field);
+      input.onchange = trackEdit(function(){
+        var values = selectValues();
+        var candidate = this.valueAsNumber;
+        var valid = inRange(candidate, min, max) &&
+          (key !== 'lowHz' || candidate < values.highHz) &&
+          (key !== 'highHz' || candidate > values.lowHz);
+        if (valid){
+          values[key] = candidate;
+          if (graph) graph.applyFx();
+        } else {
+          this.value = values[key];
+        }
+        $('masteringStatus').value = valid ? '' : '範囲内の値を入力し、低いクロスオーバー周波数を高い方より小さくしてください。';
+      });
+    });
+  }
+  bindFields($('masteringCrossovers'), CROSSOVER_FIELDS, 'crossover', () => state.mastering.multiband);
+  MASTER_BANDS.forEach(function(name, index){
+    var fieldset = document.createElement('fieldset');
+    var legend = document.createElement('legend');
+    legend.textContent = name;
+    var row = document.createElement('div');
+    row.className = 'loudness-row';
+    fieldset.append(legend, row);
+    $('masteringBands').append(fieldset);
+    bindFields(row, BAND_FIELDS, 'band' + index, () => state.mastering.multiband.bands[index]);
+  });
+  bindFields($('maximizerParameters'), MAXIMIZER_FIELDS, 'maximizer', () => state.mastering.maximizer);
+  ['multiband', 'maximizer'].forEach(function(effect){
+    $(effect + 'Enabled').onchange = trackEdit(function(){
+      state.mastering[effect].enabled = this.checked;
+      syncMasterFxControls();
+      if (graph) graph.applyFx();
+    });
+  });
+}
+
+function syncMasteringControls(){
+  function syncFields(fields, prefix, values){
+    fields.forEach(([key]) => { $(prefix + '-' + key).value = values[key]; });
+  }
+  var { multiband, maximizer } = state.mastering;
+  $('multibandEnabled').checked = multiband.enabled;
+  $('maximizerEnabled').checked = maximizer.enabled;
+  $('compressorEnabled').disabled = $('compressorStrength').disabled = multiband.enabled;
+  $('limiterEnabled').disabled = $('limiterStrength').disabled = maximizer.enabled;
+  $('masteringStatus').value = '';
+  syncFields(CROSSOVER_FIELDS, 'crossover', multiband);
+  multiband.bands.forEach((band, index) => syncFields(BAND_FIELDS, 'band' + index, band));
+  syncFields(MAXIMIZER_FIELDS, 'maximizer', maximizer);
+}
 function syncMasterFxControls(){
+  syncMasteringControls();
   $('limiterEnabled').checked = state.limiter.enabled;
   $('compressorEnabled').checked = state.compressor.enabled;
   $('chorusEnabled').checked = state.chorus.enabled;
@@ -8036,6 +8322,7 @@ syncTrackList();
 refreshSequence();
 renderProjectList();
 bind();
+mountMasteringControls();
 syncControls();
 loadDemo();
 setStatus('デモパターンを読み込みました。「▶ 再生」を押してください。');
