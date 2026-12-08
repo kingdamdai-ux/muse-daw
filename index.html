@@ -44,6 +44,11 @@
   .presets{margin-top:12px;gap:8px}
   .ctl output,.track-fx strong{color:var(--text);font-weight:bold}
   .track-fx{margin-bottom:10px}
+  .quality-controls{flex:1 0 100%;min-width:0;margin:0;padding:8px 12px;
+    border:1px solid var(--line);border-radius:6px}
+  .quality-controls .row{gap:8px 16px}
+  .quality-controls .unison-controls{margin-top:8px}
+  .quality-controls output{color:var(--text)}
   .track-eq{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
   .track-eq summary{cursor:pointer}
   .eq-chart{display:block;width:100%;height:160px;margin:8px 0}
@@ -149,6 +154,12 @@
         <input type="range" id="swing" min="0" max="50" step="1" value="15"></div>
       <button id="btnDemo">デモパターンを読み込む</button>
       <button id="btnClear">パターンをクリア</button>
+      <label title="標準形式はミックスが16 bit PCM、ステムが32 bit浮動小数点です">WAV／ステム形式
+        <select id="wavFormat">
+          <option value="legacy">標準（44.1 kHz）</option>
+          <option value="pcm24">24 bit PCM／48 kHz</option>
+        </select>
+      </label>
       <button id="btnExport">WAV書き出し</button>
       <button id="btnExportStems">ステム書き出し</button>
       <button id="btnExportMidi">MIDI書き出し</button>
@@ -384,7 +395,7 @@
   </template>
 
   <template id="trackEffects">
-    <div class="row track-fx" role="group" aria-label="トラック EQ・空間系センド">
+    <div class="row track-fx" role="group" aria-label="トラックエフェクト">
       <details class="track-eq" name="track-eq">
         <summary>パラメトリックEQ</summary>
         <canvas class="eq-chart" height="160" role="img" aria-label="EQカーブとリアルタイム周波数スペクトラム"></canvas>
@@ -458,6 +469,11 @@
     </div>
   </section>
 
+  <section aria-label="マスター音質">
+    <h2>マスター音質</h2>
+    <div id="masterQuality" class="row"></div>
+  </section>
+
   <!-- プロジェクト -->
   <section aria-label="プロジェクト">
     <h2>プロジェクト <small>— 名前を付けてブラウザに保存</small></h2>
@@ -495,6 +511,38 @@
     複製先に音がある場合やパターンの末尾を超える場合、その音の複製は省略します。</p>
   <form method="dialog"><button autofocus>閉じる</button></form>
 </dialog>
+
+<template id="qualityControls">
+  <fieldset class="quality-controls">
+    <legend>音質設定</legend>
+    <div class="row">
+      <label>アンチエイリアシング
+        <select name="oversample">
+          <option value="none">オフ</option>
+          <option value="2x">2×</option>
+          <option value="4x">4×</option>
+        </select>
+      </label>
+      <label><input type="checkbox" name="saturation"> サチュレーション</label>
+      <label>Warmth <output></output>
+        <input type="range" name="warmth" min="0" max="100">
+      </label>
+      <label><input type="checkbox" name="imager"> ステレオイメージャー</label>
+      <label>幅 <output></output>
+        <input type="range" name="width" min="0" max="100">
+      </label>
+    </div>
+    <div class="row unison-controls">
+      <label><input type="checkbox" name="unison"> ユニゾン</label>
+      <label>ボイス数 <output></output>
+        <input type="range" name="voices" min="2" max="8">
+      </label>
+      <label>デチューン <output></output>
+        <input type="range" name="detune" min="0" max="50">
+      </label>
+    </div>
+  </fieldset>
+</template>
 
 <template id="velocityExpression">
   <div class="row velocity-expression">
@@ -612,16 +660,30 @@ function validEq(eq){
     });
 }
 
+var QUALITY_DEFAULTS = { oversample: 'none', saturation: false, warmth: 40,
+                         imager: false, width: 50 };
+var UNISON_DEFAULTS = { unison: false, voices: 3, detune: 14 };
+
+function validQuality(value, pitched = false){
+  if (value === undefined) return true;
+  return value && ['none', '2x', '4x'].includes(value.oversample) &&
+    typeof value.saturation === 'boolean' && inRange(value.warmth, 0, 100) &&
+    typeof value.imager === 'boolean' && inRange(value.width, 0, 100) &&
+    (!pitched || (typeof value.unison === 'boolean' && Number.isInteger(value.voices) &&
+      inRange(value.voices, 2, 8) && inRange(value.detune, 0, 50)));
+}
+
 var SEND_KEYS = ['reverbSend', 'delaySend'];
 var AUTOMATION_KEYS = ['vol', 'pan', ...SEND_KEYS];
 
 function createTrack(type){
   var track = { type: type, name: TRACK_NAMES[type], mute: false, solo: false,
-                eq: normalizeEq(), reverbSend: 0, delaySend: 0,
+                quality: { ...QUALITY_DEFAULTS }, eq: normalizeEq(), reverbSend: 0, delaySend: 0,
                 vol: 1, pan: 0, automation: {} };
   if (type === 'drum') track.parts = emptyDrums();
   else if (type === 'sample') track.hits = {};
   else {
+    Object.assign(track.quality, UNISON_DEFAULTS);
     track.notes = {};
     track.velocityCutoff = 0;
     track.velocityAttack = 0;
@@ -670,6 +732,8 @@ var state = {
   compressor: Object.assign({}, DEFAULT_COMPRESSOR),
   limiter: Object.assign({}, DEFAULT_LIMITER),
   chorus: Object.assign({}, DEFAULT_CHORUS),
+  quality: { ...QUALITY_DEFAULTS },
+  wavFormat: 'legacy',
   automationEnabled: false,
   midiEnabled: false,
   tracks: ['drum', 'synth', 'bass'].map(createTrack),
@@ -837,11 +901,60 @@ function playDrum(c, dest, voice, t, velocity = DEFAULT_VELOCITY){
 }
 
 /* シンセ1音。オシレータ + ローパス + ADSR */
-function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack){
+// Cache pitch-specific, band-limited harmonic tables per audio context.
+var synthWaves = new WeakMap();
+
+function synthWave(c, waveform, frequency, oversample){
+  var waves = synthWaves.get(c);
+  if (!waves) synthWaves.set(c, waves = new Map());
+  var key = waveform + ':' + frequency + ':' + oversample;
+  if (waves.has(key)) return waves.get(key);
+  // Omit harmonics above Nyquist and taper the top of the passband.
+  var limit = Math.min(2048, c.sampleRate / (2 * frequency));
+  var real = new Float32Array(Math.floor(limit) + 1);
+  var imag = new Float32Array(real.length);
+  var transition = oversample === '4x' ? 0.7 : 0.85;
+  for (var n = 1; n < imag.length; n++){
+    var taper = Math.min(1, (1 - n / limit) / (1 - transition));
+    if (waveform === 'sawtooth') imag[n] = -2 * taper / (Math.PI * n);
+    else if (n % 2){
+      imag[n] = waveform === 'square' ? 4 * taper / (Math.PI * n)
+        : 8 * taper * (n % 4 === 1 ? 1 : -1) / (Math.PI * Math.PI * n * n);
+    }
+  }
+  var wave = c.createPeriodicWave(real, imag, { disableNormalization: true });
+  if (waves.size >= 256) waves.delete(waves.keys().next().value);
+  waves.set(key, wave);
+  return wave;
+}
+
+function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality){
   var level = velocity / DEFAULT_VELOCITY;
-  var o = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain();
-  o.type = waveform;
-  o.frequency.value = midiFreq(midi);
+  var f = c.createBiquadFilter(), g = c.createGain();
+  var count = quality.unison ? quality.voices : 1;
+  var voices = [];
+  var panners = [];
+  var voiceGain = count > 1 ? c.createGain() : null;
+  if (voiceGain) voiceGain.gain.value = 1 / count;
+  for (var i = 0; i < count; i++){
+    var o = c.createOscillator();
+    var spread = count === 1 ? 0 : 2 * i / (count - 1) - 1;
+    var frequency = midiFreq(midi) * 2 ** (spread * quality.detune / 1200);
+    o.frequency.value = frequency;
+    o.type = waveform;
+    if (quality.oversample !== 'none' && waveform !== 'sine'){
+      o.setPeriodicWave(synthWave(c, waveform, frequency, quality.oversample));
+    }
+    if (count > 1){
+      var pan = c.createStereoPanner();
+      pan.pan.value = spread * 0.8;
+      o.connect(pan);
+      pan.connect(voiceGain);
+      panners.push(pan);
+    } else o.connect(f);
+    voices.push(o);
+    o.start(t);
+  }
   f.type = 'lowpass'; f.frequency.value = cutoff; f.Q.value = resonance;
   var d = dur === null ? 0.12 : Math.min(0.12, dur * 0.5), peak = 0.5;
   if (dur !== null && attack > 0.008) d = Math.min(d, Math.max(0, dur - 0.03 - attack));
@@ -849,20 +962,23 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(peak * level, t + attack);
   g.gain.exponentialRampToValueAtTime(sustain, t + attack + d);
-  o.connect(f); f.connect(g); g.connect(dest);
-  o.start(t);
+  voiceGain?.connect(f); f.connect(g); g.connect(dest);
+  voices[0].onended = function(){
+    voices.forEach(function(voice){ voice.disconnect(); });
+    panners.forEach(function(pan){ pan.disconnect(); });
+    voiceGain?.disconnect(); f.disconnect(); g.disconnect();
+  };
   if (dur === null){
-    o.onended = function(){ o.disconnect(); f.disconnect(); g.disconnect(); };
     return function(){
       var now = c.currentTime;
       g.gain.cancelAndHoldAtTime(now);
       g.gain.linearRampToValueAtTime(0, now + 0.04);
-      o.stop(now + 0.045);
+      voices.forEach(function(voice){ voice.stop(now + 0.045); });
     };
   }
   g.gain.setValueAtTime(sustain, t + dur - 0.03);
   g.gain.exponentialRampToValueAtTime(0.001 * level, t + dur + 0.05);
-  o.stop(t + dur + 0.08);
+  voices.forEach(function(voice){ voice.stop(t + dur + 0.08); });
 }
 
 function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY){
@@ -874,7 +990,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   if (duration !== null) extraAttack = Math.min(extraAttack, Math.max(0, duration - 0.048));
   return playSynth(c, g.inputs.get(track).gain, midi, time, duration,
                    bass ? 'triangle' : track.waveform, cutoff, bass ? 0.7 : 4,
-                   velocity, 0.008 + extraAttack);
+                   velocity, 0.008 + extraAttack, track.quality);
 }
 
 function stereoMeter(c, source){
@@ -906,12 +1022,110 @@ function createLimiter(c, destination){
   output.connect(destination);
   return {
     input: drive,
+    setOversample: function(mode){ shaper.oversample = mode; },
     setStrength: function(strength){
       var ceiling = Math.pow(10, (-1 - 17 * strength / 100) / 20);
       drive.gain.value = 1 / (span * ceiling);
       output.gain.value = ceiling;
     },
   };
+}
+
+// The side correction adds high-frequency difference and subtracts low-frequency
+// difference. The mid signal remains unchanged, including on mono fold-down.
+function createImager(c){
+  var input = c.createGain();
+  input.channelCount = 2;
+  input.channelCountMode = 'explicit';
+  var split = c.createChannelSplitter(2);
+  var side = c.createGain(), invert = c.createGain();
+  invert.gain.value = -1;
+  input.connect(split);
+  split.connect(side, 0);
+  split.connect(invert, 1);
+  invert.connect(side);
+
+  // First-order low-pass at 180 Hz (bilinear transform).
+  var k = Math.tan(Math.PI * 180 / c.sampleRate);
+  var low = c.createIIRFilter([k / (1 + k), k / (1 + k)], [1, (k - 1) / (1 + k)]);
+  var lowCorrection = c.createGain(), correction = c.createGain();
+  lowCorrection.gain.value = -2;
+  side.connect(low);
+  low.connect(lowCorrection);
+  side.connect(correction);
+  lowCorrection.connect(correction);
+
+  var left = c.createGain(), right = c.createGain();
+  var output = c.createChannelMerger(2);
+  split.connect(output, 0, 0);
+  split.connect(output, 1, 1);
+  correction.connect(left);
+  correction.connect(right);
+  left.connect(output, 0, 0);
+  right.connect(output, 0, 1);
+  return { input: input, output: output, setWidth: function(width){
+    left.gain.value = width / 200;
+    right.gain.value = -width / 200;
+  } };
+}
+
+var SATURATION_SPAN = 12;
+// Soft clipping with a small asymmetry for even as well as odd harmonics.
+var saturationCurve = Float32Array.from({ length: 4097 }, function(_, i){
+  var x = (i / 2048 - 1) * SATURATION_SPAN;
+  return x / Math.sqrt(1 + x * x) + 0.10 * x * x / (1 + x * x);
+});
+
+function createSaturation(c){
+  var drive = c.createGain(), shaper = c.createWaveShaper();
+  var dcFilter = c.createBiquadFilter(), output = c.createGain();
+  dcFilter.type = 'highpass';
+  dcFilter.frequency.value = 10;
+  dcFilter.Q.value = -3.0103;
+  shaper.curve = saturationCurve;
+  drive.connect(shaper);
+  shaper.connect(dcFilter);
+  dcFilter.connect(output);
+  return { input: drive, output: output, apply: function(settings){
+    var amount = 0.25 + 2.75 * settings.warmth / 100;
+    shaper.oversample = settings.oversample;
+    drive.gain.value = amount / SATURATION_SPAN;
+    output.gain.value = 1 / amount;
+  } };
+}
+
+function createQualityChain(c){
+  var input = c.createGain(), output = c.createGain();
+  var saturation, imager;
+  var saturationActive, imagerActive;
+  return { input: input, output: output, apply: function(settings){
+    var useSaturation = settings.saturation && settings.warmth > 0;
+    var useImager = settings.imager && settings.width > 0;
+    if (useSaturation){
+      saturation ??= createSaturation(c);
+      saturation.apply(settings);
+    }
+    if (useImager){
+      imager ??= createImager(c);
+      imager.setWidth(settings.width);
+    }
+    if (useSaturation === saturationActive && useImager === imagerActive) return;
+    input.disconnect();
+    saturation?.output.disconnect();
+    imager?.output.disconnect();
+    var source = input;
+    if (useSaturation){
+      source.connect(saturation.input);
+      source = saturation.output;
+    }
+    if (useImager){
+      source.connect(imager.input);
+      source = imager.output;
+    }
+    source.connect(output);
+    saturationActive = useSaturation;
+    imagerActive = useImager;
+  } };
 }
 
 /* グラフ構築。ライブ用・オフライン用で共通。 */
@@ -951,10 +1165,14 @@ function createEqFilter(c, band){
     [plus - minus * cos + damping, 2 * (minus - plus * cos), plus - minus * cos - damping]);
 }
 
-function buildGraph(c, withMeters = false, project = state, bypassMaster = false){
+function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
+  var bypassMaster = routing !== 'mix';
   var mix = c.createGain();
   var masterMeter = null;
-  if (bypassMaster) mix.connect(c.destination);
+  var masterQuality = routing === 'freeze' ? null : createQualityChain(c);
+  if (masterQuality) mix.connect(masterQuality.input);
+  var masterSource = masterQuality?.output ?? mix;
+  if (bypassMaster) masterSource.connect(c.destination);
   else {
     var master = c.createGain();
     var compressor = c.createDynamicsCompressor();
@@ -976,8 +1194,8 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
     chorusDepth.connect(chorusDelay.delayTime);
     chorusLfo.start();
 
-    mix.connect(master);
-    mix.connect(chorusDelay);
+    masterSource.connect(master);
+    masterSource.connect(chorusDelay);
     chorusDelay.connect(chorusWet);
     chorusWet.connect(master);
   }
@@ -1041,15 +1259,16 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
     var sources = track.type === 'drum' ? track.parts : [track];
     var eqInput = c.createGain();
     var equalized = c.createGain();
-    var output = equalized;
+    var quality = createQualityChain(c);
+    var output = quality.output;
+    output.connect(mix);
     if (track.type === 'drum'){
       // パートごとのミックスを維持したまま、ドラム全体を操作する。
-      var drumBus = trackInput(track, mix);
+      var drumBus = trackInput(track, quality.input);
       equalized.connect(drumBus.gain);
       inputs.set(track, drumBus);
-      output = drumBus.output;
     } else {
-      output.connect(mix);
+      equalized.connect(quality.input);
     }
     var sends = {};
     SEND_KEYS.forEach(function(key){
@@ -1062,13 +1281,14 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
       inputs.set(source, trackInput(source, eqInput));
     });
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
-                          output: output, sends: sends, bands: [], filters: [] });
+                          output: output, quality: quality, sends: sends, bands: [], filters: [] });
     applyTrackFx(track);
   }
 
   function applyTrackFx(track){
     var channel = channels.get(track);
     if (!channel || channel.frozen) return;
+    channel.quality.apply(track.quality);
     var bands = track.eq.enabled ? track.eq.bands : [];
     var reconnect = bands.length !== channel.filters.length || !channel.connected;
     var filters = bands.map(function(band, index){
@@ -1135,6 +1355,7 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
       }
       channel.eqInput.disconnect();
       channel.equalized.disconnect();
+      channel.quality.output.disconnect();
       channel.filters.forEach(function(filter){ filter.disconnect(); });
       Object.values(channel.sends).forEach(function(send){ send.disconnect(); });
       channels.delete(track);
@@ -1157,6 +1378,7 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
     delay.delayTime.value = delaySeconds(project);
     fb.gain.value = project.delayEnabled ? project.delayFeedback : 0;
     damp.frequency.value = project.delayCutoff;
+    masterQuality?.apply(project.quality);
     if (bypassMaster) return;
 
     master.gain.value = project.master;
@@ -1175,6 +1397,7 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
     }
 
     limiter.setStrength(project.limiter.strength);
+    limiter.setOversample(project.quality.oversample);
 
     chorusDepth.gain.value = project.chorus.depth / 1000;
     chorusLfo.frequency.value = project.chorus.rate;
@@ -2585,6 +2808,8 @@ function projectSnapshot(){
     gridSnap: state.gridSnap,
     loop: state.loop ? Object.assign({}, state.loop) : null,
     bpm: state.bpm, swing: state.swing, master: state.master,
+    quality: { ...state.quality },
+    wavFormat: state.wavFormat,
     metronome: Object.assign({}, state.metronome),
     delayEnabled: state.delayEnabled, delayDivision: state.delayDivision,
     delayMix: state.delayMix, delayTime: state.delayTime,
@@ -2595,7 +2820,7 @@ function projectSnapshot(){
     chorus: Object.assign({}, state.chorus),
     tracks: state.tracks.map(function(track){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
-                   eq: structuredClone(track.eq), reverbSend: track.reverbSend, delaySend: track.delaySend,
+                   quality: { ...track.quality }, eq: structuredClone(track.eq), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
       if (track.frozen) data.frozen = track.frozen;
       if (track.type === 'drum'){
@@ -2642,6 +2867,8 @@ function applyProject(p){
   state.gridSnap = GRID_SNAP_OPTIONS.includes(p.gridSnap) ? p.gridSnap : TICKS_PER_STEP;
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
   state.bpm = p.bpm; state.swing = p.swing; state.master = p.master;
+  state.quality = { ...QUALITY_DEFAULTS, ...p.quality };
+  state.wavFormat = p.wavFormat ?? 'legacy';
   state.metronome = Object.assign({}, DEFAULT_METRONOME, p.metronome);
   // 旧プロジェクトの固定時間と全トラックへの送りを引き継ぐ。
   state.delayEnabled = p.delayEnabled ?? (p.delayMix > 0);
@@ -2667,6 +2894,7 @@ function applyProject(p){
     track.mute = !!saved.mute;
     track.solo = !!saved.solo;
     track.eq = normalizeEq(saved.eq);
+    Object.assign(track.quality, saved.quality);
     track.reverbSend = saved.reverbSend ?? 0;
     track.delaySend = saved.delaySend ?? (p.delayDivision === undefined && p.delayTime !== undefined ? 1 : 0);
     track.vol = saved.vol ?? track.vol;
@@ -2914,6 +3142,10 @@ function parseProject(json){
   if (project.midiEnabled !== undefined && typeof project.midiEnabled !== 'boolean'){
     throw new Error('MIDI入力の設定が不正です。');
   }
+  if (!validQuality(project.quality) ||
+      (project.wavFormat !== undefined && !['legacy', 'pcm24'].includes(project.wavFormat))){
+    throw new Error('マスター音質または書き出し形式の設定が不正です。');
+  }
   var harmony = project.harmony;
   if (harmony !== undefined && (!harmony || !Number.isInteger(harmony.root) ||
       !inRange(harmony.root, 0, NOTE_NAMES.length - 1) ||
@@ -2966,6 +3198,9 @@ function parseProject(json){
           typeof track.name !== 'string' || !track.name.trim() || track.name.length > MAX_TRACK_NAME ||
           typeof track.mute !== 'boolean' || typeof track.solo !== 'boolean'){
         throw new Error('トラックの形式が不正です。');
+      }
+      if (!validQuality(track.quality, track.type === 'synth' || track.type === 'bass')){
+        throw new Error('トラックの音質設定が不正です。');
       }
       if (track.eq !== undefined && !validEq(track.eq)){
         throw new Error('トラックの EQ 設定が不正です。');
@@ -3093,7 +3328,7 @@ function copyRenderTrack({ sample, frozen, ...track }){
 }
 
 async function freezeWav(buffer){
-  var bytes = new Uint8Array(await encodeWav(buffer, true).arrayBuffer());
+  var bytes = new Uint8Array(await encodeWav(buffer, 'float32').arrayBuffer());
   // 3 の倍数で分割して、途中に Base64 のパディングが入らないようにする。
   var chunks = [];
   var chunkSize = 3 * 8192;
@@ -3231,6 +3466,7 @@ function syncFreezeControls(track){
     editor.inert = frozen;
   });
   section.querySelector('.eq-settings').disabled = frozen;
+  section.querySelector('.quality-controls').disabled = frozen;
   section.querySelectorAll('input[type=range], select:not(.eq-type), [id$=samplePreview]').forEach(function(control){
     if (!control.closest('.scroll, .velocity-editor')) control.disabled = frozen;
   });
@@ -3262,10 +3498,10 @@ async function toggleTrackFreeze(track){
     var project = Object.assign({}, state, { tracks: [renderedTrack] });
     var signature = JSON.stringify({ ...track, sample: undefined });
     var settings = freezeSettings(project);
-    var fullRender = renderWav(project, project.tracks, wavDuration(project, project.tracks), true);
+    var fullRender = renderWav(project, project.tracks, wavDuration(project, project.tracks), 'freeze');
     var loop = project.loop;
     var loopRender = loop ? renderWav(project, project.tracks,
-      wavDuration(project, project.tracks, loop), true, loop) : null;
+      wavDuration(project, project.tracks, loop), 'freeze', loop) : null;
     var [full, region] = await Promise.all([fullRender, loopRender]);
     var frozen = { bpm: project.bpm, stepCount: project.stepCount, wav: await freezeWav(full) };
     if (loop) frozen.loop = { ...loop, wav: await freezeWav(region) };
@@ -3291,9 +3527,10 @@ async function toggleTrackFreeze(track){
 }
 
 /* ---------- WAV書き出し ---------- */
-function encodeWav(buffer, float = false){
+function encodeWav(buffer, format = 'pcm16'){
   var numCh = buffer.numberOfChannels, sr = buffer.sampleRate;
-  var sampleBytes = float ? 4 : 2;
+  var float = format === 'float32';
+  var sampleBytes = float ? 4 : format === 'pcm24' ? 3 : 2;
   var headerSize = float ? 56 : 44;
   var len = buffer.length * numCh * sampleBytes + headerSize;
   var out = new DataView(new ArrayBuffer(len));
@@ -3319,7 +3556,12 @@ function encodeWav(buffer, float = false){
       if (float) out.setFloat32(off, sample, true);
       else {
         var v = Math.max(-1, Math.min(1, sample));
-        out.setInt16(off, v < 0 ? v * 0x8000 : v * 0x7FFF, true);
+        if (format === 'pcm24'){
+          var pcm = Math.round(v * (v < 0 ? 0x800000 : 0x7FFFFF));
+          out.setUint8(off, pcm & 0xff);
+          out.setUint8(off + 1, (pcm >> 8) & 0xff);
+          out.setUint8(off + 2, (pcm >> 16) & 0xff);
+        } else out.setInt16(off, v < 0 ? v * 0x8000 : v * 0x7FFF, true);
       }
       off += sampleBytes;
     }
@@ -3365,10 +3607,10 @@ function wavDuration(project, tracks, loop = null){
   return duration;
 }
 
-function renderWav(project, tracks, totalSec, bypassMaster = false, loop = null){
-  var sr = RENDER_SAMPLE_RATE;
+function renderWav(project, tracks, totalSec, routing = 'mix', loop = null){
+  var sr = routing !== 'freeze' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
-  var g = buildGraph(off, false, project, bypassMaster);
+  var g = buildGraph(off, false, project, routing);
   tracks.forEach(function(track){
     if (track.frozen) startFrozenSource(off, g, track, project, 0, 0, project.stepCount * TICKS_PER_STEP);
   });
@@ -3405,9 +3647,10 @@ async function exportWav(){
   try {
     var tracks = audibleTracks(state.tracks);
     var totalSec = wavDuration(state, tracks);
+    var format = state.wavFormat === 'pcm24' ? 'pcm24' : 'pcm16';
     var buffer = await renderWav(state, tracks, totalSec);
     var name = safeExportName(wavExportName()) + '.wav';
-    downloadWavExport(encodeWav(buffer), name);
+    downloadWavExport(encodeWav(buffer, format), name);
     setStatus('WAVを書き出しました（' + name + '、約' + totalSec.toFixed(1) + '秒）。');
   } catch (err){
     setStatus('WAV書き出しに失敗しました: ' + err.message);
@@ -3477,7 +3720,7 @@ async function exportStems(){
   }
   button.disabled = true;
   try {
-    var project = Object.assign({}, state);
+    var project = Object.assign({}, state, { quality: { ...state.quality } });
     // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
     tracks = tracks.map(copyRenderTrack);
     var projectName = safeExportName(wavExportName());
@@ -3493,9 +3736,10 @@ async function exportStems(){
       }
       usedNames.add(name.toLowerCase());
       var stem = Object.assign({}, project, { tracks: [track] });
-      var buffer = await renderWav(stem, stem.tracks, totalSec, true);
-      // マスターを通さない信号のピークを保持するため、浮動小数点WAVにする。
-      var entry = await zipEntry(name, encodeWav(buffer, true), offset);
+      var buffer = await renderWav(stem, stem.tracks, totalSec, 'stem');
+      // 標準ステムは引き続き浮動小数点でピークを保持する。
+      var format = project.wavFormat === 'pcm24' ? 'pcm24' : 'float32';
+      var entry = await zipEntry(name, encodeWav(buffer, format), offset);
       files.push(entry.file);
       directory.push(entry.directory);
       offset += entry.file.size;
@@ -3659,7 +3903,11 @@ function syncMetronomeControls(){
   $('metronomeVolumeVal').textContent = volume + '%';
   updateClickLevels();
 }
+var syncMasterQualityControls;
+
 function syncControls(){
+  syncMasterQualityControls();
+  $('wavFormat').value = state.wavFormat;
   syncMidiEnabled();
   syncHarmonyControls();
   syncMetronomeControls();
@@ -4007,6 +4255,35 @@ function mountTrackEq(track, effects){
   renderBands();
 }
 
+function mountQualityControls(container, owner, update, pitched = false){
+  var controls = $('qualityControls').content.firstElementChild.cloneNode(true);
+  if (!pitched) controls.querySelector('.unison-controls').remove();
+  function sync(){
+    controls.querySelectorAll('[name]').forEach(function(control){
+      var value = owner.quality[control.name];
+      if (control.type === 'checkbox') control.checked = value;
+      else control.value = value;
+      var output = control.parentElement.querySelector('output');
+      if (output){
+        output.value = value + ({ voices: '', detune: ' cent' }[control.name] ?? '%');
+      }
+    });
+  }
+  controls.querySelectorAll('[name]').forEach(function(control){
+    function edit(){
+      owner.quality[this.name] = this.type === 'checkbox' ? this.checked
+        : this.type === 'range' ? this.valueAsNumber : this.value;
+      sync();
+      update();
+    }
+    if (control.type === 'range') bindRange(control, edit);
+    else control.onchange = trackEdit(edit);
+  });
+  container.appendChild(controls);
+  sync();
+  return sync;
+}
+
 function mountTrackEffects(track, section){
   var effects = $('trackEffects').content.firstElementChild.cloneNode(true);
   mountTrackEq(track, effects);
@@ -4019,6 +4296,8 @@ function mountTrackEffects(track, section){
       syncSendControl(track, key);
     });
   });
+  mountQualityControls(effects, track, function(){ graph?.applyTrackFx(track); },
+    track.type === 'synth' || track.type === 'bass');
   section.querySelector('.track-actions').after(effects);
 }
 
@@ -4337,6 +4616,8 @@ function bind(){
   $('btnDemo').onclick = trackEdit(loadDemo);
   bindPresetLibrary();
   $('btnClear').onclick = function(){ if (confirm('現在のパターンをすべて消しますか？')) editProject(clearPattern); };
+  syncMasterQualityControls = mountQualityControls($('masterQuality'), state, function(){ graph?.applyFx(); });
+  $('wavFormat').onchange = trackEdit(function(){ state.wavFormat = this.value; });
   $('btnExport').onclick = exportWav;
   $('btnExportStems').onclick = exportStems;
   $('btnExportMidi').onclick = exportMidi;
