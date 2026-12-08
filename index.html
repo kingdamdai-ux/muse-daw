@@ -198,6 +198,18 @@
     <div class="status" id="status"></div>
   </section>
 
+  <section aria-labelledby="midiHeading">
+    <h2 id="midiHeading">MIDIキーボード</h2>
+    <div class="row">
+      <label><input id="midiEnabled" type="checkbox"> MIDI入力</label>
+      <label for="midiInput">入力デバイス</label>
+      <select id="midiInput" disabled></select>
+      <button id="btnMidiRecord" aria-pressed="false" disabled>MIDI録音</button>
+      <span id="midiTarget"></span>
+    </div>
+    <div id="midiStatus" class="status" role="status"></div>
+  </section>
+
   <section aria-labelledby="mixerTitle">
     <h2 id="mixerTitle">ミキサー</h2>
     <div class="row" role="group" aria-label="オートメーション">
@@ -554,6 +566,7 @@ var state = {
   limiter: Object.assign({}, DEFAULT_LIMITER),
   chorus: Object.assign({}, DEFAULT_CHORUS),
   automationEnabled: false,
+  midiEnabled: false,
   tracks: ['drum', 'synth', 'bass'].map(createTrack),
 };
 // ピアノロールの notes は { "midi:tick": velocity }。
@@ -694,22 +707,33 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity)
   o.type = waveform;
   o.frequency.value = midiFreq(midi);
   f.type = 'lowpass'; f.frequency.value = cutoff; f.Q.value = resonance;
-  var a = 0.008, d = Math.min(0.12, dur * 0.5), peak = 0.5;
+  var a = 0.008, d = dur === null ? 0.12 : Math.min(0.12, dur * 0.5), peak = 0.5;
+  var sustain = peak * 0.45 * level;
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(peak * level, t + a);
-  g.gain.exponentialRampToValueAtTime(Math.max(0.12, peak * 0.45) * level, t + a + d);
-  g.gain.setValueAtTime(Math.max(0.12, peak * 0.45) * level, t + dur - 0.03);
-  g.gain.exponentialRampToValueAtTime(0.001 * level, t + dur + 0.05);
+  g.gain.exponentialRampToValueAtTime(sustain, t + a + d);
   o.connect(f); f.connect(g); g.connect(dest);
-  o.start(t); o.stop(t + dur + 0.08);
+  o.start(t);
+  if (dur === null){
+    o.onended = function(){ o.disconnect(); f.disconnect(); g.disconnect(); };
+    return function(){
+      var now = c.currentTime;
+      g.gain.cancelAndHoldAtTime(now);
+      g.gain.linearRampToValueAtTime(0, now + 0.04);
+      o.stop(now + 0.045);
+    };
+  }
+  g.gain.setValueAtTime(sustain, t + dur - 0.03);
+  g.gain.exponentialRampToValueAtTime(0.001 * level, t + dur + 0.05);
+  o.stop(t + dur + 0.08);
 }
 
 function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY){
   var dest = g.inputs.get(track).gain;
   if (track.type === 'bass')
-    playSynth(c, dest, midi, time, duration, 'triangle', 320, 0.7, velocity);
+    return playSynth(c, dest, midi, time, duration, 'triangle', 320, 0.7, velocity);
   else
-    playSynth(c, dest, midi, time, duration, track.waveform, 3200, 4, velocity);
+    return playSynth(c, dest, midi, time, duration, track.waveform, 3200, 4, velocity);
 }
 
 function stereoMeter(c, source){
@@ -1230,6 +1254,145 @@ function syncAutomationControls(){
     : (state.automationEnabled ? 'リード' : 'オフ');
 }
 
+/* ---------- MIDIキーボード ---------- */
+var midiSupported = typeof navigator.requestMIDIAccess === 'function';
+var midiAccess = null, midiRequest = null, midiError = '';
+var midiInput = null, midiRecording = false;
+var midiVoices = new Map();
+
+function midiTrack(){
+  return shortcutTrack?.type === 'synth' || shortcutTrack?.type === 'bass' ? shortcutTrack : null;
+}
+
+function releaseMidiNotes(){
+  midiVoices.forEach(function(release){ release(); });
+  midiVoices.clear();
+}
+
+function syncMidiStatus(){
+  var track = midiTrack();
+  $('midiTarget').textContent = track ? '入力先: ' + track.name : 'シンセまたはベーストラックを選択';
+  $('btnMidiRecord').disabled = !midiInput;
+  $('btnMidiRecord').setAttribute('aria-pressed', String(midiRecording));
+  $('midiStatus').textContent = !midiSupported ? 'このブラウザでは Web MIDI API を使用できません。'
+    : !state.midiEnabled ? 'MIDI入力はオフです。'
+    : midiError || (!midiAccess ? 'MIDIアクセスを確認しています…'
+    : !midiInput ? ($('midiInput').disabled ? 'MIDI入力デバイスが接続されていません。' : '入力デバイスを選択してください。')
+    : midiRecording ? (playing && !countingIn && track ? 'MIDI録音中' : 'MIDI録音待機中')
+    : 'MIDI入力を受け付けています。');
+}
+
+function setMidiInput(input){
+  if (midiInput === input) return;
+  releaseMidiNotes();
+  var previous = midiInput;
+  midiInput = input;
+  if (previous){
+    previous.onmidimessage = null;
+    previous.close().catch(function(){});
+  }
+  if (input) input.onmidimessage = handleMidiMessage;
+  else midiRecording = false;
+}
+
+function refreshMidiInputs(){
+  var select = $('midiInput');
+  var inputs = state.midiEnabled && midiAccess
+    ? Array.from(midiAccess.inputs.values()).filter(function(input){ return input.state === 'connected'; })
+    : [];
+  var selected = inputs.includes(midiInput) ? midiInput : null;
+  select.replaceChildren(new Option('入力デバイスを選択', ''));
+  inputs.forEach(function(input){
+    select.add(new Option(input.name || input.manufacturer || 'MIDI入力', input.id));
+  });
+  select.disabled = !inputs.length;
+  select.value = selected?.id ?? '';
+  setMidiInput(selected);
+  syncMidiStatus();
+}
+
+function syncMidiEnabled(){
+  $('midiEnabled').checked = state.midiEnabled;
+  $('midiEnabled').disabled = !midiSupported;
+  if (midiSupported && state.midiEnabled && !midiAccess && !midiRequest && !midiError){
+    midiRequest = Promise.resolve().then(function(){ return navigator.requestMIDIAccess(); })
+      .then(function(access){
+        midiAccess = access;
+        access.onstatechange = refreshMidiInputs;
+      }).catch(function(){
+        midiError = 'MIDI入力を開始できませんでした。ブラウザの権限を確認して、MIDI入力をオンにし直してください。';
+      }).finally(function(){
+        midiRequest = null;
+        refreshMidiInputs();
+      });
+  }
+  refreshMidiInputs();
+}
+
+function recordMidiNote(track, midi, velocity, now){
+  if (!midiRecording || !playing || countingIn) return;
+  var position = audiblePosition(now);
+  var start = loopStartTick(), end = loopEndTick();
+  if (!position || position.tick < start || position.tick >= end) return;
+  var snap = state.gridSnap;
+  var first = Math.ceil(start / snap) * snap;
+  // グリッド線を含まない短いループでは、ループ開始位置に記録する。
+  var tick = first < end ? Math.max(first, Math.floor(position.tick / snap) * snap) : start;
+  var key = midi + ':' + tick;
+  if (track.notes[key] === velocity) return;
+  editProject(function(){
+    track.notes[key] = velocity;
+    var view = trackViews.get(track);
+    var update = view.updatePianoHit.get(midi + ':' + Math.floor(tick / snap) * snap);
+    if (update) update(tick);
+    else {
+      var shift = Math.max(0, midi - view.pianoRange.top);
+      if (selectionCursor){
+        selectionCursor = { ...selectionCursor, row: selectionCursor.row + shift };
+        selectionAnchor = { ...selectionAnchor, row: selectionAnchor.row + shift };
+      }
+      refreshTrackGrid(track);
+      markedColumn = -1;
+    }
+  });
+}
+
+function handleMidiMessage(event){
+  if (!state.midiEnabled || event.currentTarget !== midiInput || event.data.length < 3) return;
+  var [status, midi, velocity] = event.data;
+  var command = status & 0xf0;
+  if (command !== 0x90 && command !== 0x80) return;
+  var key = (status & 0x0f) * 128 + midi;
+  midiVoices.get(key)?.();
+  midiVoices.delete(key);
+  var track = midiTrack();
+  if (command === 0x80 || !velocity || !track) return;
+  ensureCtx();
+  var now = ctx.currentTime;
+  if (trackAudible(track, anySolo())){
+    midiVoices.set(key, playPitchedNote(ctx, graph, track, midi, now, null, velocity));
+  }
+  recordMidiNote(track, midi, velocity, now);
+}
+
+function bindMidiInput(){
+  $('midiEnabled').onchange = trackEdit(function(){
+    state.midiEnabled = this.checked;
+    midiError = '';
+    if (this.checked) ensureCtx();
+    syncMidiEnabled();
+  });
+  $('midiInput').onchange = function(){
+    if (this.value) ensureCtx();
+    setMidiInput(midiAccess?.inputs.get(this.value) ?? null);
+    syncMidiStatus();
+  };
+  $('btnMidiRecord').onclick = function(){
+    midiRecording = !midiRecording;
+    syncMidiStatus();
+  };
+}
+
 /* ---------- スケジューラ ---------- */
 var playing = false, currentTick = 0, nextTime = 0, timer = null;
 var countingIn = false;
@@ -1276,6 +1439,7 @@ function schedulerTick(){
     $('btnPlay').textContent = '▶ 再生中…';
     setStatus('再生中です。');
     syncAutomationControls();
+    syncMidiStatus();
   }
   var start = loopStartTick(), end = loopEndTick();
   if (currentTick < start || currentTick >= end) currentTick = start;
@@ -1317,12 +1481,14 @@ function startPlay(){
     nextTime += BEATS_PER_BAR * beatDuration;
   }
   timer = setInterval(schedulerTick, 25);
+  syncMidiStatus();
   syncAutomationControls();
   $('btnPlay').textContent = countingIn ? '▶ カウントイン中…' : '▶ 再生中…';
   setStatus(countingIn ? 'カウントイン中です。' : '再生中です。');
 }
 function stopPlay(){
   playing = false;
+  releaseMidiNotes();
   stopSamples();
   if (timer){ clearInterval(timer); timer = null; }
   countingIn = false;
@@ -1338,6 +1504,7 @@ function stopPlay(){
   scheduledPositions.length = 0;
   refreshAutomation();
   syncAutomationControls();
+  syncMidiStatus();
   setStatus('停止しました。');
 }
 
@@ -1656,10 +1823,22 @@ function bindHarmony(){
   });
 }
 
+function pianoRange(track){
+  var bottom = baseMidi(track), top = bottom + ROWS - 1;
+  forEachNote(track, function(midi){
+    bottom = Math.min(bottom, midi);
+    top = Math.max(top, midi);
+  });
+  return { bottom: bottom, top: top };
+}
+
 function buildPianoRoll(track, controls){
   var selectVelocity = resetVelocityEditor(controls[track.type + 'Velocity']);
   var roll = controls[track.type === 'synth' ? 'pianoRoll' : 'bassRoll'];
-  var lowestMidi = baseMidi(track);
+  var range = pianoRange(track);
+  var view = trackViews.get(track);
+  view.pianoRange = range;
+  view.updatePianoHit = new Map();
   var scaleEnabled = state.harmony.scale !== 'off';
   var scale = harmonyIntervals();
   var status = controls.harmonyStatus;
@@ -1670,8 +1849,7 @@ function buildPianoRoll(track, controls){
     if (!positionsByMidi.has(midi)) positionsByMidi.set(midi, []);
     positionsByMidi.get(midi).push(tick);
   });
-  var top = lowestMidi + ROWS - 1;
-  for (var m = top; m >= lowestMidi; m--){
+  for (var m = range.top; m >= range.bottom; m--){
     (function(midi){
       var hits = new Set(positionsByMidi.get(midi));
       function getVelocity(position){ return track.notes[midi + ':' + position]; }
@@ -1701,6 +1879,10 @@ function buildPianoRoll(track, controls){
             positions = renderCellHits(c, hits, tick, 'synth-on', getVelocity);
           }
           repaint();
+          view.updatePianoHit.set(k, function(position){
+            hits.add(position);
+            repaint();
+          });
           c.onclick = function(){
             if (selectVelocity(c, positions, getVelocity, setVelocity, repaint)) return;
             if (!track.notes[k] && scaleEnabled && !inScale){
@@ -2135,6 +2317,7 @@ function projectSnapshot(){
     ticksPerStep: TICKS_PER_STEP,
     harmony: Object.assign({}, state.harmony),
     automationEnabled: state.automationEnabled,
+    midiEnabled: state.midiEnabled,
     gridSnap: state.gridSnap,
     loop: state.loop ? Object.assign({}, state.loop) : null,
     bpm: state.bpm, swing: state.swing, master: state.master,
@@ -2178,6 +2361,8 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p){
+  releaseMidiNotes();
+  state.midiEnabled = p.midiEnabled === true;
   stopSamples();
   if (sampleCapture) finishSampleCapture(sampleCapture, 'サンプル取り込みをキャンセルしました。');
   automationWriting = false;
@@ -2438,6 +2623,9 @@ function parseProject(json){
       (project.reverbEnabled !== undefined && typeof project.reverbEnabled !== 'boolean')){
     throw new Error('テンポ、スウィング、またはエフェクト設定が不正です。');
   }
+  if (project.midiEnabled !== undefined && typeof project.midiEnabled !== 'boolean'){
+    throw new Error('MIDI入力の設定が不正です。');
+  }
   var harmony = project.harmony;
   if (harmony !== undefined && (!harmony || !Number.isInteger(harmony.root) ||
       !inRange(harmony.root, 0, NOTE_NAMES.length - 1) ||
@@ -2555,8 +2743,8 @@ function validateDrumParts(parts, storedPositions, tickFormat, allowLegacyDrumLe
 
 function validatePitchedTrack(track, type, storedPositions, tickFormat){
   var synth = type === 'synth';
-  var min = synth ? 24 : BASS_BASE_MIDI;
-  var max = synth ? 108 : BASS_BASE_MIDI + ROWS - 1;
+  var min = tickFormat ? 0 : synth ? 24 : BASS_BASE_MIDI;
+  var max = tickFormat ? 127 : synth ? 108 : BASS_BASE_MIDI + ROWS - 1;
   if (!validMixer(track) || !validNotes(track.notes, min, max, storedPositions, tickFormat) ||
       !validVelocities(track.velocities, track.notes) ||
       (synth && (!['sawtooth', 'square', 'triangle', 'sine'].includes(track.waveform) ||
@@ -2817,6 +3005,7 @@ function syncMetronomeControls(){
   updateClickLevels();
 }
 function syncControls(){
+  syncMidiEnabled();
   syncHarmonyControls();
   syncMetronomeControls();
   $('bpm').value = state.bpm; $('bpmVal').textContent = state.bpm;
@@ -2925,6 +3114,7 @@ var nextControlPrefix = 0;
 function syncTrackName(track, view){
   view.section.setAttribute('aria-label', track.name);
   view.section.querySelector('.track-name').textContent = track.name;
+  if (track === shortcutTrack) syncMidiStatus();
 }
 
 function bindTrackToggle(button, track, key, className){
@@ -2936,6 +3126,7 @@ function bindTrackToggle(button, track, key, className){
     track[key] = !track[key];
     var soloActive = anySolo();
     stopSamples(function(sampleTrack){ return !trackAudible(sampleTrack, soloActive); });
+    if (midiTrack() && !trackAudible(midiTrack(), soloActive)) releaseMidiNotes();
     sync();
   });
   sync();
@@ -2957,7 +3148,7 @@ function bindPitchedControls(track, controls){
       track.octave = next;
       var moved = {};
       forEachNote(track, function(midi, tick, velocity){
-        var key = Math.max(24, Math.min(108, midi + delta * 12)) + ':' + tick;
+        var key = Math.max(0, Math.min(127, midi + delta * 12)) + ':' + tick;
         moved[key] = Math.max(moved[key] || 0, velocity);
       });
       track.notes = moved;
@@ -3084,6 +3275,7 @@ var arrowOffsets = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], A
 
 function setShortcutTrack(track){
   if (track === shortcutTrack) return;
+  releaseMidiNotes();
   selectionAnchor = selectionCursor = null;
   selectAllEvents = false;
   if (shortcutTrack){
@@ -3092,6 +3284,7 @@ function setShortcutTrack(track){
   }
   shortcutTrack = track;
   if (track) trackViews.get(track).section.classList.add('current-track');
+  syncMidiStatus();
 }
 
 function clampCell(row, column){
@@ -3164,7 +3357,7 @@ function trackEvents(track){
       events.push({ row: 0, tick: Number(tick), velocity: velocity });
     });
   } else {
-    var top = baseMidi(track) + ROWS - 1;
+    var top = pianoRange(track).top;
     forEachNote(track, function(midi, tick, velocity){
       events.push({ row: top - midi, tick: tick, velocity: velocity, midi: midi });
     });
@@ -3258,7 +3451,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, [id$="samplePreview"], #tracks .track-actions button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
@@ -3268,6 +3461,7 @@ function handleShortcut(e){
 function bind(){
   bindHarmony();
   bindSampleCapture();
+  bindMidiInput();
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
   $('btnStop').onclick = stopPlay;
   $('automationEnabled').onchange = trackEdit(function(){
