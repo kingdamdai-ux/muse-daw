@@ -89,6 +89,19 @@
   @media (max-width:640px){ .rowhead .name{width:60px} .mini{width:48px} }
   .track-actions { margin-bottom: 8px; }
   .track-name { overflow-wrap: anywhere; }
+  .mixer-layout{display:flex;gap:8px;flex-wrap:wrap}
+  .mixer-channels{display:flex;gap:8px;flex:1 1 260px;min-width:0;overflow-x:auto;padding-bottom:6px}
+  .mixer-strip{flex:none;display:grid;align-content:start;gap:8px;width:112px;
+    padding:10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
+  .mixer-master{width:180px}
+  .mixer-strip h3{margin:0;font-size:13px;line-height:1.4;height:2.8em;overflow-wrap:anywhere;
+    display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+  .mixer-fader{display:flex;align-items:center;justify-content:center;gap:12px;height:116px}
+  .mixer-volume{writing-mode:vertical-lr;direction:rtl;height:100%;accent-color:var(--accent)}
+  .mixer-strip meter{writing-mode:vertical-lr;direction:rtl;width:12px;height:100%}
+  .mixer-strip label{display:block}
+  .mixer-strip input[type=range]:not(.mixer-volume){width:100%;margin:0;accent-color:var(--accent2)}
+  .mixer-strip output{color:var(--text)}
 </style>
 </head>
 <body>
@@ -157,6 +170,41 @@
     <div class="steps" id="stepDots" aria-label="ステップ表示"></div>
     <div class="status" id="status"></div>
   </section>
+
+  <section aria-labelledby="mixerTitle">
+    <h2 id="mixerTitle">ミキサー</h2>
+    <div class="mixer-layout">
+      <div id="mixerChannels" class="mixer-channels" tabindex="0" role="group" aria-label="トラック"></div>
+      <div class="mixer-strip mixer-master" role="group" aria-label="マスター">
+        <h3>マスター</h3>
+        <div class="mixer-fader">
+          <input class="mixer-volume" type="range" id="mixerMaster" min="0" max="100"
+                 value="80" aria-label="マスター音量">
+          <meter id="masterMeter" min="-60" max="0" low="-18" high="-3" optimum="-24"
+                 value="-60" aria-label="マスターレベル（dBFS）"></meter>
+        </div>
+        <label for="mixerMaster">音量 <output id="mixerMasterVal">80%</output></label>
+        <label><input type="checkbox" id="limiterEnabled"> リミッター</label>
+        <label for="limiterStrength">強さ <output id="limiterStrengthVal">50%</output></label>
+        <input type="range" id="limiterStrength" min="0" max="100" value="50">
+      </div>
+    </div>
+  </section>
+
+  <template id="mixerStrip">
+    <div class="mixer-strip" role="group">
+      <h3></h3>
+      <div class="mixer-fader">
+        <input class="mixer-volume" type="range" min="0" max="100" aria-label="音量">
+        <meter min="-60" max="0" low="-18" high="-3" optimum="-24" value="-60"
+               aria-label="レベル（dBFS）"></meter>
+      </div>
+      <label>音量 <output class="mixer-volume-value"></output></label>
+      <label>パン <output class="mixer-pan-value"></output>
+        <input class="mixer-pan" type="range" min="-100" max="100" aria-label="パン">
+      </label>
+    </div>
+  </template>
 
   <section class="row" aria-label="トラックの追加">
     <label for="trackType">トラックの種類</label>
@@ -354,6 +402,7 @@ function createTrack(type){
 
 var DEFAULT_METRONOME = { enabled: false, countIn: false, volume: 0.5 };
 var DEFAULT_COMPRESSOR = { enabled: false, strength: 50 };
+var DEFAULT_LIMITER = { enabled: false, strength: 50 };
 var DEFAULT_CHORUS = { enabled: false, depth: 3, rate: 0.8 };
 
 var state = {
@@ -364,6 +413,7 @@ var state = {
   metronome: Object.assign({}, DEFAULT_METRONOME),
   delayMix: 0.2, delayTime: 0.28, delayFeedback: 0.35, reverbMix: 0.25,
   compressor: Object.assign({}, DEFAULT_COMPRESSOR),
+  limiter: Object.assign({}, DEFAULT_LIMITER),
   chorus: Object.assign({}, DEFAULT_CHORUS),
   tracks: Object.keys(TRACK_NAMES).map(createTrack),
 };
@@ -523,13 +573,55 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
     playSynth(c, dest, midi, time, duration, track.waveform, 3200, 4, velocity);
 }
 
+function stereoMeter(c, source){
+  var splitter = c.createChannelSplitter(2);
+  source.connect(splitter);
+  var channels = [0, 1].map(function(channel){
+    var analyser = c.createAnalyser();
+    analyser.fftSize = 2048;
+    splitter.connect(analyser, channel);
+    return analyser;
+  });
+  return channels;
+}
+
+function createLimiter(c, destination){
+  var drive = c.createGain();
+  var shaper = c.createWaveShaper();
+  var output = c.createGain();
+  // 入力の正規化範囲を広く取り、ニー以下では元のゲインを保つ。
+  var span = 16, knee = 0.8;
+  shaper.curve = Float32Array.from({ length: 8193 }, function(_, i){
+    var sample = (i / 4096 - 1) * span;
+    var magnitude = Math.abs(sample);
+    if (magnitude <= knee) return sample;
+    return Math.sign(sample) * (knee + (1 - knee) * Math.tanh((magnitude - knee) / (1 - knee)));
+  });
+  drive.connect(shaper);
+  shaper.connect(output);
+  output.connect(destination);
+  return {
+    input: drive,
+    setStrength: function(strength){
+      var ceiling = Math.pow(10, (-1 - 17 * strength / 100) / 20);
+      drive.gain.value = 1 / (span * ceiling);
+      output.gain.value = ceiling;
+    },
+  };
+}
+
 /* グラフ構築。ライブ用・オフライン用で共通。 */
-function buildGraph(c){
+function buildGraph(c, withMeters = false){
   var master = c.createGain();
   var compressor = c.createDynamicsCompressor();
   var compressorEnabled = false;
-  master.connect(c.destination);
-  compressor.connect(c.destination);
+  var limiterEnabled = false;
+  var output = c.createGain();
+  var limiter = createLimiter(c, output);
+  var masterMeter = withMeters ? stereoMeter(c, output) : null;
+  master.connect(output);
+  compressor.connect(output);
+  output.connect(c.destination);
 
   var chorusDelay = c.createDelay(0.05);
   chorusDelay.delayTime.value = 0.02;
@@ -567,7 +659,7 @@ function buildGraph(c){
     var p = c.createStereoPanner ? c.createStereoPanner() : null;
     if (p){ p.pan.value = pan; g.connect(p); p.connect(mix); p.connect(delaySend); p.connect(reverbSend); }
     else { g.connect(mix); g.connect(delaySend); g.connect(reverbSend); }
-    return { gain: g, pan: p };
+    return { gain: g, pan: p, meter: withMeters ? stereoMeter(c, p || g) : null };
   }
 
   var inputs = new Map();
@@ -597,11 +689,17 @@ function buildGraph(c){
     var strength = state.compressor.strength / 100;
     compressor.threshold.value = -40 * strength;
     compressor.ratio.value = 1 + 11 * strength;
-    if (compressorEnabled !== state.compressor.enabled){
-      master.disconnect();
+    if (compressorEnabled !== state.compressor.enabled || limiterEnabled !== state.limiter.enabled){
       compressorEnabled = state.compressor.enabled;
-      master.connect(compressorEnabled ? compressor : c.destination);
+      limiterEnabled = state.limiter.enabled;
+      var limiterTarget = limiterEnabled ? limiter.input : output;
+      master.disconnect();
+      master.connect(compressorEnabled ? compressor : limiterTarget);
+      compressor.disconnect();
+      compressor.connect(limiterTarget);
     }
+
+    limiter.setStrength(state.limiter.strength);
 
     chorusDepth.gain.value = state.chorus.depth / 1000;
     chorusLfo.frequency.value = state.chorus.rate;
@@ -609,7 +707,7 @@ function buildGraph(c){
   }
   syncTracks();
   applyFx();
-  return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx };
+  return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx, masterMeter: masterMeter };
 }
 
 function syncTrackInput(source){
@@ -623,7 +721,8 @@ function ensureCtx(){
   if (!ctx){
     var AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC();
-    graph = buildGraph(ctx);
+    graph = buildGraph(ctx, true);
+    requestAnimationFrame(updateMixerMeters);
   }
   if (ctx.state === 'suspended') ctx.resume();
   return ctx;
@@ -938,11 +1037,10 @@ function buildDrumGrid(track, controls){
     var vol = document.createElement('input');
     vol.type = 'range'; vol.min = 0; vol.max = 100; vol.value = Math.round(d.vol * 100);
     vol.className = 'mini'; vol.title = '音量';
-    bindRange(vol, function(){ d.vol = vol.value / 100; syncTrackInput(d); });
     var pan = document.createElement('input');
     pan.type = 'range'; pan.min = -100; pan.max = 100; pan.value = Math.round(d.pan * 100);
     pan.className = 'mini'; pan.title = 'パン（左←→右）';
-    bindRange(pan, function(){ d.pan = pan.value / 100; syncTrackInput(d); });
+    bindSourceControls(d, { vol: vol, pan: pan }, editorMixerControls);
     rh.appendChild(nameBtn); rh.appendChild(muteBtn); rh.appendChild(soloBtn);
     rh.appendChild(vol); rh.appendChild(pan);
     grid.appendChild(rh);
@@ -1257,6 +1355,7 @@ function projectSnapshot(){
     delayMix: state.delayMix, delayTime: state.delayTime,
     delayFeedback: state.delayFeedback, reverbMix: state.reverbMix,
     compressor: Object.assign({}, state.compressor),
+    limiter: Object.assign({}, state.limiter),
     chorus: Object.assign({}, state.chorus),
     tracks: state.tracks.map(function(track){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo };
@@ -1296,6 +1395,7 @@ function applyProject(p){
   state.delayMix = p.delayMix; state.delayTime = p.delayTime;
   state.delayFeedback = p.delayFeedback; state.reverbMix = p.reverbMix;
   state.compressor = Object.assign({}, DEFAULT_COMPRESSOR, p.compressor);
+  state.limiter = Object.assign({}, DEFAULT_LIMITER, p.limiter);
   state.chorus = Object.assign({}, DEFAULT_CHORUS, p.chorus);
   var savedTracks = p.tracks ?? [
     { type: 'drum', parts: p.drums },
@@ -1490,6 +1590,11 @@ function parseProject(json){
       typeof metronome.countIn !== 'boolean' || !inRange(metronome.volume, 0, 1))){
     throw new Error('メトロノームまたはカウントインの設定が不正です。');
   }
+  var limiter = project.limiter;
+  if (limiter !== undefined &&
+      (!limiter || typeof limiter.enabled !== 'boolean' || !inRange(limiter.strength, 0, 100))){
+    throw new Error('リミッターの設定が不正です。');
+  }
   var compressor = project.compressor;
   var chorus = project.chorus;
   if ((compressor !== undefined &&
@@ -1654,10 +1759,13 @@ function encodeMidi(){
   var tempo = Math.round(60000000 / state.bpm);
   var gmDrums = { kick: 36, snare: 38, hihat: 42, clap: 39, tom: 45 };
 
-  function noteTrack(name, port, channel, positions){
+  function noteTrack(name, port, channel, controls, positions){
     var encodedName = new TextEncoder().encode(name);
     var bytes = [0, 0xff, 0x03, ...midiDelta(encodedName.length), ...encodedName];
     if (port) bytes.push(0, 0xff, 0x21, 1, port);
+    controls.forEach(function(control){
+      bytes.push(0, 0xb0 | channel, control[0], control[1]);
+    });
     var lastTick = 0;
 
     var events = [];
@@ -1685,7 +1793,16 @@ function encodeMidi(){
   }
 
   var tempoTrack = [0, 0xff, 0x51, 3, tempo >> 16, (tempo >> 8) & 0xff, tempo & 0xff];
+  var masterVolume = Math.round(state.master * 0x3fff);
+  // Universal Real-Time SysEx の Master Volume。
+  tempoTrack.push(0, 0xf0, 7, 0x7f, 0x7f, 0x04, 0x01, masterVolume & 0x7f, masterVolume >> 7, 0xf7);
+  // MIDI に音声リミッターはないため、再現用に設定をテキストで保存する。
+  var limiterInfo = new TextEncoder().encode(
+    'muse-daw limiter: ' + (state.limiter.enabled ? 'on' : 'off') + ', strength=' + state.limiter.strength
+  );
+  tempoTrack.push(0, 0xff, 0x01, ...midiDelta(limiterInfo.length), ...limiterInfo);
   tempoTrack.push(...midiDelta(endTick), 0xff, 0x2f, 0);
+  function midiPan(pan){ return 64 + Math.round(pan * (pan < 0 ? 64 : 63)); }
   var drumPort = 0, pitchedCount = 0;
   var soloActive = anySolo();
   var tracks = state.tracks.map(function(track){
@@ -1702,7 +1819,15 @@ function encodeMidi(){
         });
       }
       // キットごとにポートを分け、同じドラム音のノートオフが干渉しないようにする。
-      return noteTrack(track.name, drumPort++, 9, positions);
+      var controls = [];
+      track.parts.forEach(function(part){
+        var note = gmDrums[part.id];
+        // GS のドラム音単位のレベル (1Ah) とパン (1Ch)。
+        controls.push([99, 0x1a], [98, note], [6, Math.round(part.vol * 127)],
+                      [99, 0x1c], [98, note], [6, Math.max(1, midiPan(part.pan))]);
+      });
+      controls.push([99, 127], [98, 127]);
+      return noteTrack(track.name, drumPort++, 9, controls, positions);
     }
     if (audible){
       forEachNote(track, function(note, position, velocity){
@@ -1712,7 +1837,7 @@ function encodeMidi(){
     var port = Math.floor(pitchedCount / 15);
     var channel = pitchedCount++ % 15;
     if (channel >= 9) channel++;
-    return noteTrack(track.name, port, channel, positions);
+    return noteTrack(track.name, port, channel, [[7, Math.round(track.vol * 127)], [10, midiPan(track.pan)]], positions);
   });
   var count = tracks.length + 1;
   return new Blob([
@@ -1736,11 +1861,13 @@ function exportMidi(){
 /* ---------- コントロール同期 ---------- */
 function panLabel(v){ return v === 0 ? '中央' : (v < 0 ? '左' + (-v) : '右' + v); }
 var masterFxSliders = [
+  { effect: 'limiter', key: 'strength', id: 'limiterStrength', decimals: 0, unit: '%' },
   { effect: 'compressor', key: 'strength', id: 'compressorStrength', decimals: 0, unit: '%' },
   { effect: 'chorus', key: 'depth', id: 'chorusDepth', decimals: 1, unit: ' ms' },
   { effect: 'chorus', key: 'rate', id: 'chorusRate', decimals: 1, unit: ' Hz' },
 ];
 function syncMasterFxControls(){
+  $('limiterEnabled').checked = state.limiter.enabled;
   $('compressorEnabled').checked = state.compressor.enabled;
   $('chorusEnabled').checked = state.chorus.enabled;
   masterFxSliders.forEach(function(slider){
@@ -1762,8 +1889,7 @@ function syncControls(){
   $('bpm').value = state.bpm; $('bpmVal').textContent = state.bpm;
   $('swing').value = Math.round(state.swing * 100);
   $('swingVal').textContent = Math.round(state.swing * 100) + '%';
-  $('master').value = Math.round(state.master * 100);
-  $('masterVal').textContent = Math.round(state.master * 100) + '%';
+  syncMasterFaders();
   $('delayMix').value = Math.round(state.delayMix * 100);
   $('delayMixVal').textContent = Math.round(state.delayMix * 100) + '%';
   $('delayTime').value = Math.round(state.delayTime * 100);
@@ -1774,6 +1900,84 @@ function syncControls(){
   $('reverbVal').textContent = Math.round(state.reverbMix * 100) + '%';
   syncMasterFxControls();
   if (graph) graph.applyFx();
+}
+
+/* ---------- ミキサー ---------- */
+var editorMixerControls = new WeakMap();
+var stripMixerControls = new Map();
+var meterSamples = new Float32Array(2048);
+var lastMeterFrame = 0;
+
+function syncSourceControls(source){
+  [editorMixerControls.get(source), stripMixerControls.get(source)].forEach(function(controls){
+    if (!controls) return;
+    controls.vol.value = Math.round(source.vol * 100);
+    controls.pan.value = Math.round(source.pan * 100);
+    if (controls.volValue) controls.volValue.textContent = controls.vol.value + '%';
+    if (controls.panValue) controls.panValue.textContent = panLabel(Number(controls.pan.value));
+  });
+}
+
+function bindSourceControls(source, controls, views){
+  views.set(source, controls);
+  ['vol', 'pan'].forEach(function(key){
+    bindRange(controls[key], function(){
+      source[key] = Number(this.value) / 100;
+      syncSourceControls(source);
+      syncTrackInput(source);
+    });
+  });
+  syncSourceControls(source);
+}
+
+function syncMasterFaders(){
+  var volume = Math.round(state.master * 100);
+  ['master', 'mixerMaster'].forEach(function(id){
+    $(id).value = volume;
+    $(id + 'Val').textContent = volume + '%';
+  });
+}
+
+function syncMixerChannels(){
+  var strips = document.createDocumentFragment();
+  stripMixerControls.clear();
+  state.tracks.forEach(function(track){
+    var sources = track.type === 'drum' ? track.parts : [track];
+    sources.forEach(function(source, index){
+      var name = track.name + (track.type === 'drum' ? ' / ' + DRUMS[index].label : '');
+      var strip = $('mixerStrip').content.firstElementChild.cloneNode(true);
+      strip.setAttribute('aria-label', name);
+      var heading = strip.querySelector('h3');
+      heading.textContent = heading.title = name;
+      bindSourceControls(source, {
+        vol: strip.querySelector('.mixer-volume'), pan: strip.querySelector('.mixer-pan'),
+        volValue: strip.querySelector('.mixer-volume-value'), panValue: strip.querySelector('.mixer-pan-value'),
+        meter: strip.querySelector('meter'),
+      }, stripMixerControls);
+      strips.appendChild(strip);
+    });
+  });
+  $('mixerChannels').replaceChildren(strips);
+}
+
+function readMeter(view, channels){
+  var peak = 0;
+  channels?.forEach(function(analyser){
+    analyser.getFloatTimeDomainData(meterSamples);
+    for (var i = 0; i < meterSamples.length; i++) peak = Math.max(peak, Math.abs(meterSamples[i]));
+  });
+  var db = Math.round(Math.max(-60, Math.min(0, 20 * Math.log10(peak))));
+  view.value = Math.max(db, view.value - 3);
+}
+
+function updateMixerMeters(time){
+  requestAnimationFrame(updateMixerMeters);
+  if (time - lastMeterFrame < 33) return;
+  lastMeterFrame = time;
+  readMeter($('masterMeter'), graph.masterMeter);
+  stripMixerControls.forEach(function(controls, source){
+    readMeter(controls.meter, graph.inputs.get(source)?.meter);
+  });
 }
 
 /* ---------- トラックの表示と操作 ---------- */
@@ -1799,17 +2003,10 @@ function bindTrackToggle(button, track, key, className){
 
 function bindPitchedControls(track, controls){
   var type = track.type;
-  var volume = controls[type + 'Vol'], pan = controls[type + 'Pan'];
-  function syncMixer(){
-    volume.value = Math.round(track.vol * 100);
-    pan.value = Math.round(track.pan * 100);
-    controls[type + 'VolVal'].textContent = volume.value + '%';
-    controls[type + 'PanVal'].textContent = panLabel(Number(pan.value));
-    syncTrackInput(track);
-  }
-  syncMixer();
-  bindRange(volume, function(){ track.vol = Number(this.value) / 100; syncMixer(); });
-  bindRange(pan, function(){ track.pan = Number(this.value) / 100; syncMixer(); });
+  bindSourceControls(track, {
+    vol: controls[type + 'Vol'], pan: controls[type + 'Pan'],
+    volValue: controls[type + 'VolVal'], panValue: controls[type + 'PanVal'],
+  }, editorMixerControls);
 
   if (type === 'synth'){
     controls.waveform.value = track.waveform;
@@ -1854,6 +2051,7 @@ function mountTrack(track){
     editProject(function(){
       track.name = name;
       syncTrackName(track, view);
+      syncMixerChannels();
     });
   };
   remove.onclick = trackEdit(function(){
@@ -1871,6 +2069,7 @@ function mountTrack(track){
 
 function syncTrackList(){
   if (graph) graph.syncTracks();
+  syncMixerChannels();
   $('btnAddTrack').disabled = state.tracks.length >= MAX_TRACKS;
 }
 
@@ -1932,13 +2131,19 @@ function bind(){
   });
   bindRange($('bpm'), function(){ state.bpm = +$('bpm').value; $('bpmVal').textContent = state.bpm; });
   bindRange($('swing'), function(){ state.swing = +$('swing').value / 100; $('swingVal').textContent = $('swing').value + '%'; });
-  bindRange($('master'), function(){ state.master = +$('master').value / 100; $('masterVal').textContent = $('master').value + '%'; if (graph) graph.applyFx(); });
+  ['master', 'mixerMaster'].forEach(function(id){
+    bindRange($(id), function(){
+      state.master = +this.value / 100;
+      syncMasterFaders();
+      if (graph) graph.applyFx();
+    });
+  });
   bindRange($('delayMix'), function(){ state.delayMix = +$('delayMix').value / 100; $('delayMixVal').textContent = $('delayMix').value + '%'; if (graph) graph.applyFx(); });
   bindRange($('delayTime'), function(){ state.delayTime = +$('delayTime').value / 100; $('delayTimeVal').textContent = state.delayTime.toFixed(2) + '秒'; if (graph) graph.applyFx(); });
   bindRange($('delayFb'), function(){ state.delayFeedback = +$('delayFb').value / 100; $('delayFbVal').textContent = $('delayFb').value + '%'; if (graph) graph.applyFx(); });
   bindRange($('reverbMix'), function(){ state.reverbMix = +$('reverbMix').value / 100; $('reverbVal').textContent = $('reverbMix').value + '%'; if (graph) graph.applyFx(); });
 
-  ['compressor', 'chorus'].forEach(function(effect){
+  ['compressor', 'chorus', 'limiter'].forEach(function(effect){
     $(effect + 'Enabled').onchange = trackEdit(function(){
       state[effect].enabled = this.checked;
       if (graph) graph.applyFx();
@@ -1997,6 +2202,7 @@ function bind(){
 }
 
 state.tracks.forEach(mountTrack);
+syncTrackList();
 refreshSequence();
 renderProjectList();
 syncControls();
