@@ -65,7 +65,7 @@
     background:var(--cell);border-radius:4px;padding:0;cursor:pointer;position:relative}
   .off-grid-hit{position:absolute;top:20%;bottom:20%;width:3px;border-radius:2px;
     background:#fff;transform:translateX(-50%);pointer-events:none}
-  .velocity-editor{margin-bottom:10px;gap:8px 16px}
+  .velocity-editor,.velocity-expression{margin-bottom:10px;gap:8px 16px}
   #tracks .current-track{border-color:var(--accent2)}
   .cell.shortcut-selected::after{content:"";position:absolute;inset:2px;border:2px solid var(--accent2);
     border-radius:2px;pointer-events:none}
@@ -496,6 +496,17 @@
   <form method="dialog"><button autofocus>閉じる</button></form>
 </dialog>
 
+<template id="velocityExpression">
+  <div class="row velocity-expression">
+    <label class="ctl">ベロシティ → カットオフ <output>0%</output>
+      <input type="range" data-expression="velocityCutoff" min="0" max="100" value="0">
+    </label>
+    <label class="ctl">ベロシティ → アタック <output>0%</output>
+      <input type="range" data-expression="velocityAttack" min="0" max="100" value="0">
+    </label>
+  </div>
+</template>
+
 <template id="velocityEditor">
   <label><input type="checkbox"> ベロシティ編集</label>
   <label>発音位置 <select disabled></select></label>
@@ -612,6 +623,8 @@ function createTrack(type){
   else if (type === 'sample') track.hits = {};
   else {
     track.notes = {};
+    track.velocityCutoff = 0;
+    track.velocityAttack = 0;
     track.vol = type === 'synth' ? 0.7 : 0.6;
     track.pan = 0;
     if (type === 'synth'){
@@ -824,17 +837,18 @@ function playDrum(c, dest, voice, t, velocity = DEFAULT_VELOCITY){
 }
 
 /* シンセ1音。オシレータ + ローパス + ADSR */
-function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity){
+function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack){
   var level = velocity / DEFAULT_VELOCITY;
   var o = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain();
   o.type = waveform;
   o.frequency.value = midiFreq(midi);
   f.type = 'lowpass'; f.frequency.value = cutoff; f.Q.value = resonance;
-  var a = 0.008, d = dur === null ? 0.12 : Math.min(0.12, dur * 0.5), peak = 0.5;
+  var d = dur === null ? 0.12 : Math.min(0.12, dur * 0.5), peak = 0.5;
+  if (dur !== null && attack > 0.008) d = Math.min(d, Math.max(0, dur - 0.03 - attack));
   var sustain = peak * 0.45 * level;
   g.gain.setValueAtTime(0, t);
-  g.gain.linearRampToValueAtTime(peak * level, t + a);
-  g.gain.exponentialRampToValueAtTime(sustain, t + a + d);
+  g.gain.linearRampToValueAtTime(peak * level, t + attack);
+  g.gain.exponentialRampToValueAtTime(sustain, t + attack + d);
   o.connect(f); f.connect(g); g.connect(dest);
   o.start(t);
   if (dur === null){
@@ -852,11 +866,15 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity)
 }
 
 function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY){
-  var dest = g.inputs.get(track).gain;
-  if (track.type === 'bass')
-    return playSynth(c, dest, midi, time, duration, 'triangle', 320, 0.7, velocity);
-  else
-    return playSynth(c, dest, midi, time, duration, track.waveform, 3200, 4, velocity);
+  var bass = track.type === 'bass';
+  var softness = (MAX_VELOCITY - velocity) / (MAX_VELOCITY - 1);
+  var cutoff = (bass ? 320 : 3200) * 2 ** (-2 * softness * track.velocityCutoff);
+  var extraAttack = 0.04 * softness * track.velocityAttack;
+  // 短いノートでは、伸ばしたアタックがリリースに重ならないようにする。
+  if (duration !== null) extraAttack = Math.min(extraAttack, Math.max(0, duration - 0.048));
+  return playSynth(c, g.inputs.get(track).gain, midi, time, duration,
+                   bass ? 'triangle' : track.waveform, cutoff, bass ? 0.7 : 4,
+                   velocity, 0.008 + extraAttack);
 }
 
 function stereoMeter(c, source){
@@ -2554,7 +2572,8 @@ function pitchedSnapshot(track){
     if (track.notes[key] !== DEFAULT_VELOCITY) velocities[key] = track.notes[key];
   });
   return { notes: notes, velocities: velocities, vol: track.vol, pan: track.pan,
-           mute: track.mute, solo: track.solo };
+           mute: track.mute, solo: track.solo,
+           velocityCutoff: track.velocityCutoff, velocityAttack: track.velocityAttack };
 }
 function projectSnapshot(){
   return {
@@ -2672,6 +2691,8 @@ function applyProject(p){
       track.hits = Object.assign({}, saved.hits);
     } else {
       track.notes = restoreNotes(saved, tickScale);
+      track.velocityCutoff = saved.velocityCutoff ?? 0;
+      track.velocityAttack = saved.velocityAttack ?? 0;
       if (track.type === 'synth'){
         track.waveform = saved.waveform ?? track.waveform;
         track.octave = saved.octave ?? track.octave;
@@ -3011,6 +3032,8 @@ function validatePitchedTrack(track, type, storedPositions, tickFormat){
   var max = tickFormat ? 127 : synth ? 108 : BASS_BASE_MIDI + ROWS - 1;
   if (!validMixer(track) || !validNotes(track.notes, min, max, storedPositions, tickFormat) ||
       !validVelocities(track.velocities, track.notes) ||
+      (track.velocityCutoff !== undefined && !inRange(track.velocityCutoff, 0, 1)) ||
+      (track.velocityAttack !== undefined && !inRange(track.velocityAttack, 0, 1)) ||
       (synth && (!['sawtooth', 'square', 'triangle', 'sine'].includes(track.waveform) ||
                  ![-1, 0, 1].includes(track.octave)))){
     throw new Error(TRACK_NAMES[type] + 'トラックの形式が不正です。');
@@ -4055,7 +4078,18 @@ function mountTrack(track){
     var place = chordControls.querySelector('button');
     controls.harmonyStatus = chordControls.querySelector('[role=status]');
     place.onclick = trackEdit(function(){ placeChordProgression(track, controls.harmonyStatus); });
-    controls[track.type + 'Velocity'].before(chordControls);
+    var expression = $('velocityExpression').content.firstElementChild.cloneNode(true);
+    expression.querySelectorAll('[data-expression]').forEach(function(input){
+      var key = input.dataset.expression;
+      var output = input.parentElement.querySelector('output');
+      input.value = Math.round(track[key] * 100);
+      output.value = input.value + '%';
+      bindRange(input, function(){
+        track[key] = Number(this.value) / 100;
+        output.value = this.value + '%';
+      });
+    });
+    controls[track.type + 'Velocity'].before(chordControls, expression);
   }
   syncTrackName(track, view);
   $('tracks').appendChild(section);
