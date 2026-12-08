@@ -80,6 +80,11 @@
   .key.black{color:#6b7280}
   .key:hover{color:var(--text)}
   .key.white{background:#22272f;border-radius:3px}
+  .pianorow.in-scale .key{color:#b3f4de;background:#1d403c}
+  .pianorow.in-scale .cell:not(.synth-on){background:#253735}
+  .pianorow.in-scale .cell.beatcol:not(.synth-on){background:#2c4542}
+  .chord-controls{margin-bottom:8px}
+  .chord-controls [role=status]{color:var(--muted);font-size:13px}
   .scroll{overflow-x:auto}
   .status{margin-top:8px;color:var(--muted);font-size:13px;min-height:1.2em}
   #projectList{list-style:none;padding:0;margin:10px 0 0}
@@ -233,6 +238,27 @@
     </div>
     <div class="status" id="sampleStatus" role="status"></div>
   </section>
+  <section aria-label="コード進行・スケール支援">
+    <h2>コード進行・スケール支援</h2>
+    <div class="row">
+      <label for="harmonyRoot">主音</label>
+      <select id="harmonyRoot"></select>
+      <label for="harmonyScale">スケール支援</label>
+      <select id="harmonyScale">
+        <option value="off">オフ（進行はメジャー）</option>
+        <option value="major">メジャー</option>
+        <option value="minor">ナチュラルマイナー</option>
+      </select>
+      <label for="harmonyProgression">コード進行</label>
+      <select id="harmonyProgression"></select>
+    </div>
+  </section>
+  <template id="chordControls">
+    <div class="row chord-controls">
+      <button type="button">コード進行を配置</button>
+      <span role="status"></span>
+    </div>
+  </template>
   <div id="tracks"></div>
 
   <template id="sampleTrackTemplate">
@@ -412,6 +438,17 @@ var DRUMS = [
   { id: 'tom',   label: 'タム' },
 ];
 var NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+var SCALES = {
+  major: [0, 2, 4, 5, 7, 9, 11],
+  minor: [0, 2, 3, 5, 7, 8, 10],
+};
+var PROGRESSIONS = [
+  { id: 'pop', degrees: [0, 4, 5, 3] },
+  { id: 'cadence', degrees: [1, 4, 0] },
+  { id: 'turnaround', degrees: [0, 5, 1, 4] },
+  { id: 'tonic-subdominant', degrees: [0, 3, 0, 4] },
+];
+var DEFAULT_HARMONY = { root: 0, scale: 'off', progression: 'pop' };
 var BASE_MIDI = 60; // C4。オクターブ設定で ±12 ずつ移動
 var BASS_BASE_MIDI = 36; // C2
 var ROWS = 24;      // ピアノロールは2オクターブ
@@ -468,6 +505,7 @@ var state = {
   stepCount: DEFAULT_STEPS,
   gridSnap: TICKS_PER_STEP,
   loop: null,
+  harmony: Object.assign({}, DEFAULT_HARMONY),
   bpm: 120, swing: 0.15, master: 0.8,
   metronome: Object.assign({}, DEFAULT_METRONOME),
   delayMix: 0.2, delayTime: 0.28, delayFeedback: 0.35, reverbMix: 0.25, reverbEnabled: false,
@@ -1514,10 +1552,77 @@ function buildSampleGrid(track, controls){
   }
 }
 
+function harmonyIntervals(){
+  return state.harmony.scale === 'minor' ? SCALES.minor : SCALES.major;
+}
+
+function chordIntervals(scale, degree){
+  return [degree, degree + 2, degree + 4].map(function(index){
+    return scale[index % scale.length] + 12 * Math.floor(index / scale.length);
+  });
+}
+
+function syncHarmonyControls(){
+  var scale = harmonyIntervals();
+  var numerals = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
+  var select = $('harmonyProgression');
+  select.replaceChildren();
+  PROGRESSIONS.forEach(function(preset){
+    var label = preset.degrees.map(function(degree){
+      var [root, third, fifth] = chordIntervals(scale, degree);
+      var numeral = third - root === 3 ? numerals[degree].toLowerCase() : numerals[degree];
+      return fifth - root === 6 ? numeral + '°' : numeral;
+    }).join('–');
+    select.add(new Option(label, preset.id));
+  });
+  $('harmonyRoot').value = state.harmony.root;
+  $('harmonyScale').value = state.harmony.scale;
+  select.value = state.harmony.progression;
+}
+
+function placeChordProgression(track, status){
+  var preset = PROGRESSIONS.find(function(preset){ return preset.id === state.harmony.progression; });
+  var scale = harmonyIntervals();
+  var beats = state.stepCount * TICKS_PER_STEP / TICKS_PER_BEAT;
+  var added = 0;
+  preset.degrees.forEach(function(degree, index){
+    var tick = Math.floor(index * beats / preset.degrees.length) * TICKS_PER_BEAT;
+    var chord = chordIntervals(scale, degree);
+    var root = baseMidi(track) + (state.harmony.root + chord[0]) % 12;
+    chord.forEach(function(interval){
+      var key = (root + interval - chord[0]) + ':' + tick;
+      if (Object.hasOwn(track.notes, key)) return;
+      track.notes[key] = DEFAULT_VELOCITY;
+      added++;
+    });
+  });
+  if (added) refreshTrackGrid(track);
+  status.textContent = added ? added + '音を配置しました。' : 'このコード進行はすでに配置されています。';
+}
+
+function bindHarmony(){
+  NOTE_NAMES.forEach(function(name, pitchClass){ $('harmonyRoot').add(new Option(name, pitchClass)); });
+  var controls = { root: 'harmonyRoot', scale: 'harmonyScale', progression: 'harmonyProgression' };
+  Object.entries(controls).forEach(function([key, id]){
+    $(id).onchange = trackEdit(function(){
+      state.harmony[key] = key === 'root' ? Number(this.value) : this.value;
+      if (key === 'progression') return;
+      if (key === 'scale') syncHarmonyControls();
+      state.tracks.forEach(function(track){
+        if (track.type === 'synth' || track.type === 'bass') refreshTrackGrid(track);
+      });
+    });
+  });
+}
+
 function buildPianoRoll(track, controls){
   var selectVelocity = resetVelocityEditor(controls[track.type + 'Velocity']);
   var roll = controls[track.type === 'synth' ? 'pianoRoll' : 'bassRoll'];
   var lowestMidi = baseMidi(track);
+  var scaleEnabled = state.harmony.scale !== 'off';
+  var scale = harmonyIntervals();
+  var status = controls.harmonyStatus;
+  status.textContent = '';
   roll.innerHTML = '';
   var positionsByMidi = new Map();
   forEachNote(track, function(midi, tick){
@@ -1531,11 +1636,12 @@ function buildPianoRoll(track, controls){
       function getVelocity(position){ return track.notes[midi + ':' + position]; }
       function setVelocity(position, velocity){ track.notes[midi + ':' + position] = velocity; }
       var row = document.createElement('div');
-      row.className = 'pianorow';
+      var inScale = scale.includes((midi - state.harmony.root + 12) % 12);
+      row.className = 'pianorow' + (scaleEnabled && inScale ? ' in-scale' : '');
       var key = document.createElement('button');
       key.className = 'key' + (isBlack(midi) ? ' black' : ' white');
       key.textContent = midiName(midi);
-      key.title = 'クリックで試聴';
+      key.title = 'クリックで試聴' + (scaleEnabled ? (inScale ? '（スケール内）' : '（スケール外）') : '');
       key.onclick = function(){
         ensureCtx();
         playPitchedNote(ctx, graph, track, midi, ctx.currentTime + 0.02, 0.3);
@@ -1556,6 +1662,11 @@ function buildPianoRoll(track, controls){
           repaint();
           c.onclick = function(){
             if (selectVelocity(c, positions, getVelocity, setVelocity, repaint)) return;
+            if (!track.notes[k] && scaleEnabled && !inScale){
+              status.textContent = midiName(midi) + ' はスケール外のため入力できません。';
+              return;
+            }
+            status.textContent = '';
             editProject(function(){
               if (track.notes[k]){
                 delete track.notes[k];
@@ -1848,6 +1959,7 @@ function projectSnapshot(){
   return {
     stepCount: state.stepCount,
     ticksPerStep: TICKS_PER_STEP,
+    harmony: Object.assign({}, state.harmony),
     automationEnabled: state.automationEnabled,
     gridSnap: state.gridSnap,
     loop: state.loop ? Object.assign({}, state.loop) : null,
@@ -1896,6 +2008,7 @@ function applyProject(p){
   if (sampleCapture) finishSampleCapture(sampleCapture, 'サンプル取り込みをキャンセルしました。');
   automationWriting = false;
   automationWriteValues = new WeakMap();
+  state.harmony = { ...(p.harmony ?? DEFAULT_HARMONY) };
   state.automationEnabled = p.automationEnabled ?? false;
   var tickScale = p.ticksPerStep === TICKS_PER_STEP ? 1 : TICKS_PER_STEP;
   state.stepCount = p.stepCount === MAX_STEPS ? MAX_STEPS : DEFAULT_STEPS;
@@ -2133,6 +2246,13 @@ function parseProject(json){
       (project.reverbMix !== undefined && !inRange(project.reverbMix, 0, 1)) ||
       (project.reverbEnabled !== undefined && typeof project.reverbEnabled !== 'boolean')){
     throw new Error('テンポ、スウィング、またはエフェクト設定が不正です。');
+  }
+  var harmony = project.harmony;
+  if (harmony !== undefined && (!harmony || !Number.isInteger(harmony.root) ||
+      !inRange(harmony.root, 0, NOTE_NAMES.length - 1) ||
+      !['off', 'major', 'minor'].includes(harmony.scale) ||
+      !PROGRESSIONS.some(function(preset){ return preset.id === harmony.progression; }))){
+    throw new Error('コード進行またはスケールの設定が不正です。');
   }
   var legacy = project.stepCount === undefined;
   if (!legacy && project.stepCount !== DEFAULT_STEPS && project.stepCount !== MAX_STEPS){
@@ -2504,6 +2624,7 @@ function syncMetronomeControls(){
   updateClickLevels();
 }
 function syncControls(){
+  syncHarmonyControls();
   syncMetronomeControls();
   $('bpm').value = state.bpm; $('bpmVal').textContent = state.bpm;
   $('swing').value = Math.round(state.swing * 100);
@@ -2724,7 +2845,14 @@ function mountTrack(track){
       ensureCtx();
       playSample(ctx, graph, track, ctx.currentTime + 0.02, DEFAULT_VELOCITY);
     };
-  } else if (track.type !== 'drum') bindPitchedControls(track, controls);
+  } else if (track.type !== 'drum'){
+    bindPitchedControls(track, controls);
+    var chordControls = $('chordControls').content.firstElementChild.cloneNode(true);
+    var place = chordControls.querySelector('button');
+    controls.harmonyStatus = chordControls.querySelector('[role=status]');
+    place.onclick = trackEdit(function(){ placeChordProgression(track, controls.harmonyStatus); });
+    controls[track.type + 'Velocity'].before(chordControls);
+  }
   syncTrackName(track, view);
   $('tracks').appendChild(section);
 }
@@ -2739,6 +2867,7 @@ function syncTrackList(){
 
 /* ---------- イベント結線・初期化 ---------- */
 function bind(){
+  bindHarmony();
   bindSampleCapture();
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
   $('btnStop').onclick = stopPlay;
@@ -2886,7 +3015,7 @@ function bind(){
 
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
     if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
-        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #btnQuantize, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, [id$="samplePreview"], #tracks .track-actions button, #tracks .ms, #presetLibrary button')){
+        !active.matches('input, select, #btnUndo, #btnRedo, #btnProjectExport, #btnProjectImport, #btnQuantize, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, [id$="samplePreview"], #tracks .track-actions button, .chord-controls button, #tracks .ms, #presetLibrary button')){
       e.preventDefault();
       if (!e.repeat) $('btnPlay').click();
     }
@@ -2897,8 +3026,8 @@ state.tracks.forEach(mountTrack);
 syncTrackList();
 refreshSequence();
 renderProjectList();
-syncControls();
 bind();
+syncControls();
 loadDemo();
 setStatus('デモパターンを読み込みました。「▶ 再生」を押してください。');
 </script>
