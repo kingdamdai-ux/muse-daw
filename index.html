@@ -83,6 +83,10 @@
     background:#fff;transform:translateX(-50%);pointer-events:none}
   .drum-grid .cell{border-radius:5px;font-size:10px;font-variant-numeric:tabular-nums}
   .drum-grid .step-expression{position:absolute;inset:auto 0 2px;pointer-events:none}
+  .sample-editor{min-width:0;margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .sample-editor .row{gap:8px 12px;margin-top:8px}
+  .sample-editor input{width:9ch;color:var(--text);background:var(--bg);border:1px solid var(--line);padding:4px}
+  .sample-editor canvas{display:block;width:100%;height:80px;border-radius:4px;background:var(--bg)}
   .velocity-editor,.velocity-expression{margin-bottom:10px;gap:8px 16px}
   #tracks .current-track{border-color:var(--accent2)}
   .cell.shortcut-selected::after{content:"";position:absolute;inset:2px;border:2px solid var(--accent2);
@@ -432,6 +436,22 @@
         <button id="sampleMute" class="ms">ミュート</button>
         <button id="sampleSolo" class="ms">ソロ</button>
       </div>
+      <fieldset class="sample-editor">
+        <legend>オーディオクリップ編集</legend>
+        <canvas width="960" height="80" role="img" aria-label="元の音声波形とトリミング範囲"></canvas>
+        <div class="row">
+          <label>開始（秒） <input name="start" type="number" min="0" step="any"></label>
+          <label>終了（秒） <input name="end" type="number" min="0" step="any"></label>
+          <label>線形フェードイン（秒） <input name="fadeIn" type="number" min="0" step="any"></label>
+          <label>線形フェードアウト（秒） <input name="fadeOut" type="number" min="0" step="any"></label>
+        </div>
+        <div class="row">
+          <label>目標ピーク（dBFS） <input name="peakDb" type="number" min="-60" max="0" step="any" value="-1" required></label>
+          <button type="button" class="sample-normalize">ノーマライズ</button>
+          <button type="button" class="sample-normalize-reset">ノーマライズ解除</button>
+          <output aria-live="polite"></output>
+        </div>
+      </fieldset>
       <div id="sampleVelocity" class="row velocity-editor"></div>
       <div class="scroll"><div id="sampleGrid" class="grid"></div></div>
     </section>
@@ -2163,8 +2183,151 @@ var MAX_SAMPLE_SECONDS = 60;
 var MAX_SAMPLER_ZONES = 128;
 var MAX_RECORD_SECONDS = 30;
 var sampleBuffers = new WeakMap();
+var editedSampleBuffers = new WeakMap();
+var sampleWaveforms = new WeakMap();
 var liveSampleSources = new Map();
 var sampleCapture = null;
+
+function sampleFrameRange(buffer, edit){
+  var first = Math.min(buffer.length - 1, Math.round(edit.start * buffer.sampleRate));
+  var end = Math.min(buffer.length, Math.round(edit.end * buffer.sampleRate));
+  return { first: first, length: Math.max(1, end - first) };
+}
+
+function sampleClipBuffer(sample, edit){
+  var original = sampleBuffers.get(sample);
+  if (!edit) return original;
+  var key = JSON.stringify(edit);
+  var cached = editedSampleBuffers.get(original);
+  if (cached?.key === key) return cached.buffer;
+
+  var { first, length } = sampleFrameRange(original, edit);
+  var rate = original.sampleRate;
+  var fadeIn = Math.min(length - 1, Math.round(edit.fadeIn * rate));
+  var fadeOut = Math.min(length - 1, Math.round(edit.fadeOut * rate));
+  if (first === 0 && length === original.length && !fadeIn && !fadeOut && edit.peakDb === null){
+    return original;
+  }
+
+  var buffer = new AudioBuffer({ length: length, sampleRate: rate, numberOfChannels: original.numberOfChannels });
+  var peak = 0;
+  for (var ch = 0; ch < buffer.numberOfChannels; ch++){
+    var input = original.getChannelData(ch);
+    var output = buffer.getChannelData(ch);
+    for (var i = 0; i < length; i++){
+      var level = input[first + i];
+      if (i < fadeIn) level *= i / fadeIn;
+      if (length - 1 - i < fadeOut) level *= (length - 1 - i) / fadeOut;
+      output[i] = level;
+      if (edit.peakDb !== null) peak = Math.max(peak, Math.abs(output[i]));
+    }
+  }
+  if (peak > 0){
+    var scale = 10 ** (edit.peakDb / 20) / peak;
+    for (var ch = 0; ch < buffer.numberOfChannels; ch++){
+      var output = buffer.getChannelData(ch);
+      for (var i = 0; i < length; i++) output[i] *= scale;
+    }
+  }
+  editedSampleBuffers.set(original, { key: key, buffer: buffer });
+  return buffer;
+}
+
+function sampleWaveform(buffer, width){
+  var cached = sampleWaveforms.get(buffer);
+  if (cached?.width === width) return cached;
+  var low = new Float32Array(width), high = new Float32Array(width);
+  for (var ch = 0; ch < buffer.numberOfChannels; ch++){
+    var data = buffer.getChannelData(ch);
+    for (var x = 0; x < width; x++){
+      var first = Math.floor(x * data.length / width);
+      var end = Math.max(first + 1, Math.floor((x + 1) * data.length / width));
+      for (var i = first; i < end; i++){
+        low[x] = Math.min(low[x], data[i]);
+        high[x] = Math.max(high[x], data[i]);
+      }
+    }
+  }
+  var waveform = { width: width, low: low, high: high };
+  sampleWaveforms.set(buffer, waveform);
+  return waveform;
+}
+
+function mountSampleEditor(track, editor){
+  var buffer = sampleBuffers.get(track.sample);
+  var defaults = { start: 0, end: buffer.duration, fadeIn: 0, fadeOut: 0, peakDb: null };
+  var canvas = editor.querySelector('canvas');
+  var plot = canvas.getContext('2d');
+  var { width, height } = canvas;
+  var waveform = sampleWaveform(buffer, width);
+  var inputs = editor.querySelectorAll('input');
+  var target = editor.querySelector('[name=peakDb]');
+  var reset = editor.querySelector('.sample-normalize-reset');
+  var status = editor.querySelector('output');
+
+  function sync(){
+    var edit = track.sampleEdit ?? defaults;
+    var { first, length } = sampleFrameRange(buffer, edit);
+    var startX = first / buffer.length * width;
+    var endX = (first + length) / buffer.length * width;
+    inputs.forEach(function(input){
+      if (input === target) return;
+      var value = input.name === 'start' ? first / buffer.sampleRate :
+        input.name === 'end' ? (first + length) / buffer.sampleRate : edit[input.name];
+      input.value = Number(value.toFixed(8));
+      input.max = buffer.duration;
+    });
+    if (edit.peakDb !== null) target.value = edit.peakDb;
+    reset.disabled = edit.peakDb === null;
+    status.value = (length / buffer.sampleRate).toFixed(3) + ' 秒' +
+      (edit.peakDb === null ? '' : ' ／ ノーマライズ目標 ' + edit.peakDb + ' dBFS');
+    plot.clearRect(0, 0, width, height);
+    for (var x = 0; x < width; x++){
+      plot.fillStyle = x >= startX && x < endX ? '#4cc2ff' : '#697386';
+      var y = (1 - waveform.high[x]) * height / 2;
+      plot.fillRect(x, y, 1, Math.max(1, (waveform.high[x] - waveform.low[x]) * height / 2));
+    }
+    plot.fillStyle = '#f0b429';
+    plot.fillRect(Math.min(startX, width - 1), 0, 1, height);
+    plot.fillRect(Math.min(endX, width - 1), 0, 1, height);
+  }
+
+  function update(key, value){
+    if (editor.disabled) return;
+    var before = track.sampleEdit ?? defaults;
+    if (before[key] === value) return;
+    editProject(function(){
+      var { first, length } = sampleFrameRange(buffer, before);
+      track.sampleEdit = { ...before, start: first / buffer.sampleRate,
+        end: (first + length) / buffer.sampleRate, [key]: value };
+      stopSamples(function(sourceTrack){ return sourceTrack === track; });
+    });
+    sync();
+  }
+
+  inputs.forEach(function(input){
+    if (input === target) return;
+    input.onchange = function(){
+      var edit = track.sampleEdit ?? defaults;
+      var value = input.valueAsNumber;
+      var { first, length } = sampleFrameRange(buffer, edit);
+      var rate = buffer.sampleRate;
+      if (Number.isFinite(value)){
+        if (input.name === 'start') value = Math.max(0, Math.min(first + length - 1, Math.round(value * rate))) / rate;
+        else if (input.name === 'end') value = Math.min(buffer.length, Math.max(first + 1, Math.round(value * rate))) / rate;
+        else value = Math.max(0, Math.min(buffer.duration, value));
+        update(input.name, value);
+      }
+      sync();
+    };
+  });
+  editor.querySelector('.sample-normalize').onclick = function(){
+    if (!target.reportValidity()) return;
+    update('peakDb', target.valueAsNumber);
+  };
+  reset.onclick = function(){ update('peakDb', null); };
+  sync();
+}
 
 function samplerZone(keymap, midi){
   return keymap.find(function(zone){ return midi >= zone.low && midi <= zone.high; });
@@ -2172,7 +2335,7 @@ function samplerZone(keymap, midi){
 
 function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain){
   var source = c.createBufferSource();
-  source.buffer = sampleBuffers.get(sample);
+  source.buffer = sampleClipBuffer(sample, track.sampleEdit);
   var gain = c.createGain();
   gain.gain.value = velocity / DEFAULT_VELOCITY;
   source.connect(gain).connect(dest);
@@ -4458,6 +4621,7 @@ function projectSnapshot(){
         });
       } else if (track.type === 'sample'){
         data.sample = track.sample;
+        if (track.sampleEdit) data.sampleEdit = { ...track.sampleEdit };
         data.hits = Object.assign({}, track.hits);
       } else {
         Object.assign(data, pitchedSnapshot(track));
@@ -4570,6 +4734,7 @@ function applyProject(p){
       });
     } else if (track.type === 'sample'){
       track.sample = saved.sample;
+      if (saved.sampleEdit) track.sampleEdit = { ...saved.sampleEdit };
       track.hits = Object.assign({}, saved.hits);
     } else {
       track.notes = restoreNotes(saved, tickScale);
@@ -4983,6 +5148,7 @@ function parseProject(json){
         validateDrumParts(track.parts, storedPositions, tickFormat, allowLegacyDrumLength);
       } else if (track.type === 'sample'){
         if (!validMixer(track) || !validSampleData(track.sample) ||
+            (track.sampleEdit !== undefined && !validSampleEdit(track.sampleEdit)) ||
             !track.hits || typeof track.hits !== 'object' || Array.isArray(track.hits) ||
             !Object.entries(track.hits).every(function([key, velocity]){
               var tick = Number(key);
@@ -5040,6 +5206,13 @@ function validateDrumParts(parts, storedPositions, tickFormat, allowLegacyDrumLe
       }
     }
   });
+}
+
+function validSampleEdit(edit){
+  return edit && inRange(edit.start, 0, MAX_SAMPLE_SECONDS) &&
+    inRange(edit.end, 0, MAX_SAMPLE_SECONDS) && edit.start < edit.end &&
+    inRange(edit.fadeIn, 0, MAX_SAMPLE_SECONDS) && inRange(edit.fadeOut, 0, MAX_SAMPLE_SECONDS) &&
+    (edit.peakDb === null || inRange(edit.peakDb, -60, 0));
 }
 
 function validSampleData(sample){
@@ -5539,6 +5712,8 @@ function syncFreezeControls(track){
   section.querySelectorAll('.scroll, .velocity-editor, .chord-controls, .sampler-map').forEach(function(editor){
     editor.inert = frozen;
   });
+  var sampleEditor = section.querySelector('.sample-editor');
+  if (sampleEditor) sampleEditor.disabled = frozen || pending;
   section.querySelector('.eq-settings').disabled = frozen;
   section.querySelector('.quality-controls').disabled = frozen;
   trackViews.get(track).midiLane?.sync();
@@ -5666,7 +5841,8 @@ function wavDuration(project, tracks, loop = null){
     function includeSample(key, tick, sample){
       if (!sample || tick < firstTick || tick >= tickCount) return;
       var position = groovePosition(project, track, key, tick, firstTick, tickCount);
-      var duration = sampleBuffers.get(sample).duration;
+      var buffer = sampleBuffers.get(sample);
+      var duration = track.sampleEdit ? sampleFrameRange(buffer, track.sampleEdit).length / buffer.sampleRate : buffer.duration;
       lastSound = Math.max(lastSound, (position - firstTick) * tickDuration + duration);
     }
     if (track.type === 'sample'){
@@ -7103,6 +7279,7 @@ function mountTrack(track){
   bindTrackToggle(controls[track.type + 'Mute'], track, 'mute', 'on-m');
   bindTrackToggle(controls[track.type + 'Solo'], track, 'solo', 'on-s');
   if (track.type === 'sample'){
+    mountSampleEditor(track, section.querySelector('.sample-editor'));
     controls.samplePreview.onclick = function(){
       ensureCtx();
       playSample(ctx, graph, track, ctx.currentTime + 0.02, DEFAULT_VELOCITY);
@@ -7372,7 +7549,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
