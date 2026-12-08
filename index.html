@@ -128,6 +128,11 @@
   .mixer-strip{flex:none;display:grid;align-content:start;gap:8px;width:112px;
     padding:10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
   .mixer-master{width:180px}
+  #loudnessControls{min-width:0;margin:12px 0 0;border:1px solid var(--line);border-radius:8px}
+  .loudness-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin:5px 0}
+  .loudness-row output{font-variant-numeric:tabular-nums}
+  .loudness-row input[type=file]{max-width:100%}
+  #referenceStatus{overflow-wrap:anywhere}
   .mixer-strip h3{margin:0;font-size:13px;line-height:1.4;height:2.8em;overflow-wrap:anywhere;
     display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
   .mixer-fader{display:flex;align-items:center;justify-content:center;gap:12px;height:116px}
@@ -282,6 +287,24 @@
         <input type="range" id="limiterStrength" min="0" max="100" value="50">
       </div>
     </div>
+    <fieldset id="loudnessControls">
+      <legend>ラウドネスとリファレンス A/B</legend>
+      <div class="loudness-row">
+        <label for="loudnessIntegrated">統合 <output id="loudnessIntegrated">—</output></label>
+        <label for="loudnessShortTerm">短期（3秒） <output id="loudnessShortTerm">—</output></label>
+        <label for="loudnessTruePeak">トゥルーピーク <output id="loudnessTruePeak">—</output></label>
+        <span>配信の目安 −14 LUFS</span>
+      </div>
+      <div id="loudnessStatus" role="status"></div>
+      <div class="loudness-row">
+        <label>リファレンス曲（WAV／MP3） <input type="file" id="referenceFile" accept=".wav,.mp3"></label>
+        <button id="btnReferenceAB" type="button" aria-pressed="false" disabled>A：自分の曲</button>
+        <button id="btnReferenceClear" type="button" disabled>取り外す</button>
+        <label><input type="checkbox" id="referenceMatch" disabled> レベルマッチ</label>
+        <output id="referenceMatchStatus" aria-live="off"></output>
+      </div>
+      <div id="referenceStatus" role="status"></div>
+    </fieldset>
   </section>
 
   <template id="mixerStrip">
@@ -1269,6 +1292,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
   var bypassMaster = routing !== 'mix';
   var mix = c.createGain();
   var masterMeter = null;
+  var mixMonitor, referenceMonitor, referenceLevel;
   var masterQuality = (routing === 'freeze' || routing === 'analysis') ? null : createQualityChain(c);
   if (masterQuality) mix.connect(masterQuality.input);
   var masterSource = masterQuality?.output ?? mix;
@@ -1283,7 +1307,16 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
     if (withMeters) masterMeter = stereoMeter(c, output);
     master.connect(output);
     compressor.connect(output);
-    output.connect(c.destination);
+    if (withMeters){
+      mixMonitor = c.createGain();
+      referenceMonitor = c.createGain();
+      referenceLevel = c.createGain();
+      referenceMonitor.gain.value = 0;
+      output.connect(mixMonitor).connect(c.destination);
+      referenceLevel.connect(referenceMonitor).connect(c.destination);
+    } else {
+      output.connect(c.destination);
+    }
 
     var chorusDelay = c.createDelay(0.05);
     chorusDelay.delayTime.value = 0.02;
@@ -1552,6 +1585,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
   applyFx();
   return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx,
            applyTrackFx: applyTrackFx, automationParam: automationParam, masterMeter: masterMeter,
+           output: output, mixMonitor: mixMonitor, referenceMonitor: referenceMonitor, referenceLevel: referenceLevel,
            selectSpectrum: selectSpectrum, triggerDuck: triggerDuck, resetDuck: resetDuck,
            updateFrozenFader: function(track){
              channels.get(track)?.trim?.gain.setTargetAtTime(frozenFaderGain(track), c.currentTime, 0.005);
@@ -1571,6 +1605,7 @@ function ensureCtx(){
     var AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC({ sampleRate: RENDER_SAMPLE_RATE });
     graph = buildGraph(ctx, true);
+    void setupLoudness(ctx, graph.output);
     requestAnimationFrame(updateMixerMeters);
   }
   if (ctx.state === 'suspended') ctx.resume();
@@ -2128,6 +2163,323 @@ function bindMidiInput(){
   };
 }
 
+/* ---------- ラウドネス計測とリファレンス試聴 ---------- */
+
+// BS.1770 の K-weighting。係数は計測対象のサンプルレートから求める。
+class LoudnessMeter {
+  constructor(rate, channels){
+    var k = Math.tan(Math.PI * 1681.974450955533 / rate);
+    var q = 0.7071752369554196;
+    var high = 10 ** (3.999843853973347 / 20);
+    var mid = high ** 0.4996667741545416;
+    var norm = 1 + k / q + k * k;
+    var shelf = [
+      (high + mid * k / q + k * k) / norm,
+      2 * (k * k - high) / norm,
+      (high - mid * k / q + k * k) / norm,
+      2 * (k * k - 1) / norm,
+      (1 - k / q + k * k) / norm,
+    ];
+    k = Math.tan(Math.PI * 38.13547087602444 / rate);
+    norm = 1 + k / 0.5003270373238773 + k * k;
+    var highPass = [1, -2, 1, 2 * (k * k - 1) / norm, (2 + 2 * k * k - norm) / norm];
+    this.filters = Array.from({ length: channels }, () =>
+      [shelf, highPass].map(([b0, b1, b2, a1, a2]) => {
+        var z1 = 0, z2 = 0;
+        return function(sample){
+          var out = b0 * sample + z1;
+          z1 = b1 * sample - a1 * out + z2;
+          z2 = b2 * sample - a2 * out;
+          return out;
+        };
+      }));
+
+    // 4 倍補間の FIR でサンプル間ピークを推定する。整数位相は原信号を使う。
+    this.taps = 24;
+    this.phases = [0.25, 0.5, 0.75].map(fraction => {
+      var weights = Array.from({ length: this.taps }, (_, index) => {
+        var x = index - (this.taps / 2 - 1) - fraction;
+        return Math.sin(Math.PI * x) / (Math.PI * x) *
+          (0.5 + 0.5 * Math.cos(2 * Math.PI * x / this.taps));
+      });
+      var sum = weights.reduce((total, weight) => total + weight, 0);
+      return weights.map(weight => weight / sum);
+    });
+    this.delay = Array.from({ length: channels }, () => new Float32Array(2 * this.taps));
+    this.cursor = 0;
+    this.hop = Math.round(rate / 10);
+    this.frames = 0;
+    this.energy = 0;
+    this.peak = 0;
+    this.windows = [];
+    // 0.01 LU ごとのヒストグラムで、長時間再生でもゲート処理用の記憶量を抑える。
+    this.blocks = new Map();
+    this.absoluteSum = 0;
+    this.absoluteCount = 0;
+  }
+
+  push(channels, first, end, measureEnergy = true){
+    for (var i = first; i < end; i++){
+      var cursor = this.cursor;
+      var peak = this.peak;
+      for (var ch = 0; ch < channels.length; ch++){
+        var sample = channels[ch][i] || 0;
+        if (measureEnergy){
+          var [shelf, highPass] = this.filters[ch];
+          var weighted = highPass(shelf(sample));
+          this.energy += weighted * weighted;
+        }
+        var delay = this.delay[ch];
+        delay[cursor] = delay[cursor + this.taps] = sample;
+        peak = Math.max(peak, Math.abs(sample));
+        for (var weights of this.phases){
+          var value = 0;
+          for (var tap = 0; tap < weights.length; tap++) value += weights[tap] * delay[cursor + 1 + tap];
+          peak = Math.max(peak, Math.abs(value));
+        }
+      }
+      this.peak = peak;
+      this.cursor = (cursor + 1) % this.taps;
+      if (measureEnergy && ++this.frames === this.hop) this.finishHop();
+    }
+  }
+
+  finishHop(){
+    this.windows.push(this.energy / this.hop);
+    this.energy = this.frames = 0;
+    if (this.windows.length > 30) this.windows.shift();
+    if (this.windows.length < 4) return;
+    // 400 ms のブロックを 100 ms 間隔で測り、まず絶対ゲートを適用する。
+    var block = this.windows.slice(-4).reduce((sum, energy) => sum + energy, 0) / 4;
+    var loudness = this.lufs(block);
+    if (loudness < -70) return;
+    var bin = Math.round(loudness * 100);
+    var entry = this.blocks.get(bin);
+    if (!entry) this.blocks.set(bin, entry = { sum: 0, count: 0 });
+    entry.sum += block;
+    entry.count++;
+    this.absoluteSum += block;
+    this.absoluteCount++;
+  }
+
+  lufs(energy){
+    return -0.691 + 10 * Math.log10(energy);
+  }
+
+  read(){
+    var gate = Math.max(-70, this.lufs(this.absoluteSum / this.absoluteCount) - 10);
+    var sum = 0, count = 0;
+    for (var [bin, entry] of this.blocks){
+      if (bin / 100 < gate) continue;
+      sum += entry.sum;
+      count += entry.count;
+    }
+    return {
+      integrated: this.lufs(count ? sum / count : 0),
+      shortTerm: this.windows.length === 30
+        ? this.lufs(this.windows.reduce((total, energy) => total + energy, 0) / 30)
+        : -Infinity,
+      truePeak: 20 * Math.log10(this.peak),
+    };
+  }
+}
+
+function loudnessWorklet(){
+  class LiveLoudnessProcessor extends AudioWorkletProcessor {
+    constructor(){
+      super();
+      this.port.onmessage = ({ data }) => {
+        this.session = data;
+        this.meter = data.start === null ? null : new LoudnessMeter(sampleRate, 2);
+        this.lastReport = currentFrame;
+      };
+    }
+
+    process([channels]){
+      if (!this.meter || !channels.length) return true;
+      var first = Math.max(0, this.session.start - currentFrame);
+      var end = channels[0].length;
+      if (first < end) this.meter.push(channels, first, end);
+      if (currentFrame - this.lastReport >= sampleRate / 5){
+        this.port.postMessage({ id: this.session.id, values: this.meter.read() });
+        this.lastReport = currentFrame;
+      }
+      return true;
+    }
+  }
+  registerProcessor('muse-loudness', LiveLoudnessProcessor);
+}
+
+var loudnessNode = null;
+var loudnessSession = { id: 0, start: null };
+var mixLoudness = -Infinity;
+var reference = null;
+var referenceSource = null;
+var referenceStartTime = null;
+var referenceRequest = 0;
+var listeningToReference = false;
+
+async function setupLoudness(c, output){
+  var url = URL.createObjectURL(new Blob(
+    [LoudnessMeter.toString(), '\n(', loudnessWorklet.toString(), ')();'],
+    { type: 'text/javascript' },
+  ));
+  try {
+    await c.audioWorklet.addModule(url);
+    loudnessNode = new AudioWorkletNode(c, 'muse-loudness', {
+      channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1],
+    });
+    loudnessNode.port.onmessage = function({ data }){
+      if (data.id !== loudnessSession.id) return;
+      var values = data.values;
+      mixLoudness = values.integrated;
+      $('loudnessIntegrated').value = formatLoudness(values.integrated, 'LUFS');
+      $('loudnessShortTerm').value = formatLoudness(values.shortTerm, 'LUFS');
+      $('loudnessTruePeak').value = formatLoudness(values.truePeak, 'dBTP');
+      if ($('referenceMatch').checked) updateReferenceLevel();
+    };
+    // Worklet の出力は無音。マスターの音声経路とは並列に接続する。
+    output.connect(loudnessNode).connect(c.destination);
+    loudnessNode.port.postMessage(loudnessSession);
+    $('loudnessStatus').textContent = '';
+  } catch (err){
+    $('loudnessStatus').textContent = 'このブラウザではラウドネスメーターを起動できません。';
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function formatLoudness(value, unit){
+  return Number.isFinite(value) ? value.toFixed(1) + ' ' + unit : '—';
+}
+
+function setLoudnessSession(time = null, reset = time !== null){
+  loudnessSession = { id: loudnessSession.id + 1, start: time === null ? null : Math.ceil(time * ctx.sampleRate) };
+  loudnessNode?.port.postMessage(loudnessSession);
+  if (!reset) return;
+  mixLoudness = -Infinity;
+  ['loudnessIntegrated', 'loudnessShortTerm', 'loudnessTruePeak'].forEach(function(id){ $(id).value = '—'; });
+  updateReferenceLevel();
+}
+
+function updateReferenceLevel(){
+  var status = $('referenceMatchStatus');
+  if (!reference) {
+    status.value = '';
+    return;
+  }
+  var match = $('referenceMatch').checked;
+  var available = Number.isFinite(mixLoudness) && Number.isFinite(reference.level.integrated);
+  var gainDb = match && available ? mixLoudness - reference.level.integrated : 0;
+  // 補正によってトゥルーピークが 0 dBTP を超えないようにする。
+  var appliedDb = match && available ? Math.min(gainDb, -reference.level.truePeak) : gainDb;
+  var gain = graph.referenceLevel.gain;
+  gain.setTargetAtTime(10 ** (appliedDb / 20), ctx.currentTime, 0.025);
+  status.value = !match ? '' : available
+    ? formatLoudness(appliedDb, 'dB') + (appliedDb < gainDb ? '（ピーク上限）' : '')
+    : 'レベルマッチには自曲と参照曲の測定値が必要です。';
+}
+
+function syncReferenceMonitor(){
+  var selected = listeningToReference && !!reference;
+  var useReference = playing && selected;
+  var now = ctx.currentTime;
+  [[graph.mixMonitor, useReference ? 0 : 1], [graph.referenceMonitor, useReference ? 1 : 0]]
+    .forEach(function([node, level]){
+      node.gain.cancelAndHoldAtTime(now);
+      node.gain.linearRampToValueAtTime(level, now + 0.008);
+    });
+  $('btnReferenceAB').textContent = selected ? 'B：リファレンス曲' : 'A：自分の曲';
+  $('btnReferenceAB').setAttribute('aria-pressed', String(selected));
+}
+
+function startReference(time){
+  if (!reference || referenceSource) return;
+  var source = ctx.createBufferSource();
+  source.buffer = reference.buffer;
+  source.loop = true;
+  source.connect(graph.referenceLevel);
+  source.start(Math.max(time, ctx.currentTime));
+  referenceSource = source;
+}
+
+function stopReference(){
+  if (!referenceSource) return;
+  referenceSource.stop();
+  referenceSource.disconnect();
+  referenceSource = null;
+}
+
+function clearReference(){
+  referenceRequest++;
+  stopReference();
+  reference = null;
+  listeningToReference = false;
+  if (graph) syncReferenceMonitor();
+  $('btnReferenceAB').disabled = $('btnReferenceClear').disabled = $('referenceMatch').disabled = true;
+  $('referenceStatus').textContent = '';
+  $('referenceMatchStatus').value = '';
+  $('referenceMatch').checked = false;
+}
+
+async function loadReference(file){
+  var request = ++referenceRequest;
+  var status = $('referenceStatus');
+  status.textContent = 'リファレンス曲を測定中…';
+  try {
+    if (!/\.(wav|mp3)$/i.test(file.name)) throw new Error('WAV または MP3 を選択してください。');
+    var c = ensureCtx();
+    var buffer;
+    try {
+      buffer = await c.decodeAudioData(await file.arrayBuffer());
+    } catch (err){
+      throw new Error('音声ファイルを読み込めませんでした。');
+    }
+    if (request !== referenceRequest) return;
+    if (buffer.numberOfChannels > 2) throw new Error('モノラルまたはステレオの音声を選択してください。');
+    var left = buffer.getChannelData(0);
+    var channels = [left, buffer.numberOfChannels === 2 ? buffer.getChannelData(1) : left];
+    var meter = new LoudnessMeter(buffer.sampleRate, 2);
+    var chunk = buffer.sampleRate;
+    for (var first = 0; first < buffer.length; first += chunk){
+      meter.push(channels, first, Math.min(first + chunk, buffer.length));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (request !== referenceRequest) return;
+    }
+    var padding = new Float32Array(meter.taps);
+    meter.push([padding, padding], 0, padding.length, false);
+    stopReference();
+    reference = { buffer, level: meter.read() };
+    listeningToReference = false;
+    syncReferenceMonitor();
+    if (playing && referenceStartTime !== null) startReference(referenceStartTime);
+    status.textContent = file.name;
+    $('btnReferenceAB').disabled = $('btnReferenceClear').disabled = $('referenceMatch').disabled = false;
+    updateReferenceLevel();
+  } catch (err){
+    if (request === referenceRequest) status.textContent = err.message;
+  }
+}
+
+function resetReferenceForProject(){
+  clearReference();
+  setLoudnessSession(playing ? Math.max(referenceStartTime, ctx.currentTime) : null, true);
+}
+
+function bindReferenceControls(){
+  $('referenceFile').onchange = function(){
+    var file = this.files[0];
+    this.value = '';
+    if (file) void loadReference(file);
+  };
+  $('btnReferenceAB').onclick = function(){
+    listeningToReference = !listeningToReference;
+    syncReferenceMonitor();
+  };
+  $('btnReferenceClear').onclick = clearReference;
+  $('referenceMatch').onchange = updateReferenceLevel;
+}
+
 /* ---------- スケジューラ ---------- */
 var playing = false, currentTick = 0, nextTime = 0, timer = null;
 var countingIn = false;
@@ -2225,6 +2577,10 @@ function startPlay(){
     }
     nextTime += BEATS_PER_BAR * beatDuration;
   }
+  referenceStartTime = nextTime;
+  setLoudnessSession(nextTime);
+  startReference(nextTime);
+  if (reference) syncReferenceMonitor();
   timer = setInterval(schedulerTick, 25);
   syncMidiStatus();
   syncAutomationControls();
@@ -2233,6 +2589,10 @@ function startPlay(){
 }
 function stopPlay(){
   playing = false;
+  referenceStartTime = null;
+  stopReference();
+  if (reference) syncReferenceMonitor();
+  setLoudnessSession();
   graph?.resetDuck();
   stopFrozenPlayback();
   releaseMidiNotes();
@@ -3424,6 +3784,7 @@ async function renderProjectList(){
         await prepareProjectAudio(record.project);
         if (request !== projectLoadRequest) return;
         editProject(function(){ applyProject(record.project); });
+        resetReferenceForProject();
         $('projectName').value = name;
         setStatus('「' + name + '」を読み込みました。');
       } catch (err){
@@ -3715,6 +4076,7 @@ async function importProject(file){
     return;
   }
   editProject(function(){ applyProject(project); });
+  resetReferenceForProject();
   status.textContent = 'JSONをインポートしました。';
 }
 
@@ -5471,7 +5833,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
@@ -5502,6 +5864,7 @@ function bind(){
   $('btnAiCopyText').onclick = function(){ copyAiContext('text'); };
   $('btnAiCopyJson').onclick = function(){ copyAiContext('json'); };
   bindSampleCapture();
+  bindReferenceControls();
   bindMidiInput();
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
   $('btnStop').onclick = stopPlay;
