@@ -255,6 +255,15 @@
       <output id="automationStatus" aria-live="polite"></output>
     </div>
     <p class="small">再生中にトラックの音量・パン・リバーブ／ディレイセンドを操作して記録します。リード中のスライダーは手動設定値を表示します。</p>
+    <div class="row" role="group" aria-label="初期ミックス">
+      <button id="btnAutoGain" type="button">オートゲイン</button>
+      <label>対象 <select id="duckTarget"></select></label>
+      <button id="btnDuck" type="button" aria-pressed="false">サイドチェイン</button>
+      <label>トリガー <select id="duckTrigger"></select></label>
+      <label>深さ <input id="duckDepth" type="number" min="0" max="100" value="55" step="1"> %</label>
+      <label>リリース <input id="duckRelease" type="number" min="20" max="1000" value="180" step="1"> ms</label>
+      <output id="autoGainStatus" aria-live="polite"></output>
+    </div>
     <div class="mixer-layout">
       <div id="mixerChannels" class="mixer-channels" tabindex="0" role="group" aria-label="トラック"></div>
       <div class="mixer-strip mixer-master" role="group" aria-label="マスター">
@@ -1240,11 +1249,19 @@ function createEqFilter(c, band){
     [plus - minus * cos + damping, 2 * (minus - plus * cos), plus - minus * cos - damping]);
 }
 
+var DEFAULT_DUCK = { enabled: false, depth: 55, release: 180 };
+var DUCK_ATTACK = 0.003;
+
+function frozenFaderGain(track){
+  // フリーズ音声に焼き込まれたフェーダー値を基準に補正する。
+  return track.freezeFader > 0 ? track.vol / track.freezeFader : 1;
+}
+
 function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
   var bypassMaster = routing !== 'mix';
   var mix = c.createGain();
   var masterMeter = null;
-  var masterQuality = routing === 'freeze' ? null : createQualityChain(c);
+  var masterQuality = (routing === 'freeze' || routing === 'analysis') ? null : createQualityChain(c);
   if (masterQuality) mix.connect(masterQuality.input);
   var masterSource = masterQuality?.output ?? mix;
   if (bypassMaster) masterSource.connect(c.destination);
@@ -1297,6 +1314,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
 
   var inputs = new Map();
   var channels = new Map();
+  var duckSources = new Set();
   var spectrum = withMeters ? c.createAnalyser() : null;
   var spectrumSource = null;
   if (spectrum) spectrum.fftSize = EQ_FFT_SIZE;
@@ -1323,20 +1341,61 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
     return { gain: gain, pan: pan, output: output, meter: withMeters ? stereoMeter(c, output) : null };
   }
 
+  function duckControl(input, output){
+    var gain = c.createGain();
+    var clamp = c.createWaveShaper();
+    // ヒットが重なっても減衰量を深さの設定以内に収める。
+    clamp.curve = new Float32Array([0, 0, -1]);
+    var depth = c.createGain();
+    depth.gain.value = 0;
+    clamp.connect(depth).connect(gain.gain);
+    input.connect(gain);
+    gain.connect(output);
+    return { gain: gain, clamp: clamp, depth: depth };
+  }
+
+  function triggerDuck(track, time){
+    var control = channels.get(track).duck;
+    var settings = track.sidechain;
+    var pulse = c.createConstantSource();
+    pulse.offset.setValueAtTime(0, time);
+    pulse.offset.linearRampToValueAtTime(1, time + DUCK_ATTACK);
+    var end = time + DUCK_ATTACK + settings.release / 1000;
+    pulse.offset.linearRampToValueAtTime(0, end);
+    control.depth.gain.setValueAtTime(settings.depth / 100, time);
+    pulse.connect(control.clamp);
+    pulse.start(time);
+    pulse.stop(end);
+    duckSources.add(pulse);
+    pulse.onended = function(){
+      duckSources.delete(pulse);
+      pulse.disconnect();
+    };
+  }
+
+  function resetDuck(){
+    duckSources.forEach(function(pulse){ pulse.disconnect(); });
+    duckSources.clear();
+  }
+
   function addChannel(track){
     if (track.frozen){
       var playback = c.createGain();
-      playback.connect(mix);
-      inputs.set(track, { meter: withMeters ? stereoMeter(c, playback) : null });
-      channels.set(track, { frozen: track.frozen, playback: playback, output: playback });
+      var trim = c.createGain();
+      trim.gain.value = routing === 'analysis' ? 1 : frozenFaderGain(track);
+      playback.connect(trim);
+      var frozenDuck = duckControl(trim, mix);
+      inputs.set(track, { meter: withMeters ? stereoMeter(c, frozenDuck.gain) : null });
+      channels.set(track, { frozen: track.frozen, playback: playback, trim: trim,
+                            duck: frozenDuck, output: frozenDuck.gain });
       return;
     }
     var sources = track.type === 'drum' ? track.parts : [track];
     var eqInput = c.createGain();
     var equalized = c.createGain();
     var quality = createQualityChain(c);
-    var output = quality.output;
-    output.connect(mix);
+    var duck = duckControl(quality.output, mix);
+    var output = duck.gain;
     if (track.type === 'drum'){
       // パートごとのミックスを維持したまま、ドラム全体を操作する。
       var drumBus = trackInput(track, quality.input);
@@ -1350,13 +1409,13 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
       var send = sends[key] = c.createGain();
       send.gain.value = track[key];
       output.connect(send);
-      send.connect(key === 'reverbSend' ? verb : delayInput);
+      if (routing !== 'analysis') send.connect(key === 'reverbSend' ? verb : delayInput);
     });
     sources.forEach(function(source){
       inputs.set(source, trackInput(source, eqInput));
     });
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
-                          output: output, quality: quality, sends: sends, bands: [], filters: [] });
+                          output: output, duck: duck, quality: quality, sends: sends, bands: [], filters: [] });
     applyTrackFx(track);
   }
 
@@ -1409,8 +1468,11 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
     channels.forEach(function(channel, track){
       if (active.has(track) && channel.frozen === track.frozen) return;
       if (channel.output === spectrumSource) selectSpectrum(null);
+      channel.duck.gain.disconnect();
+      channel.duck.depth.disconnect();
       if (channel.frozen){
         stopFrozenPlayback(track);
+        channel.trim.disconnect();
         channel.playback.disconnect();
         inputs.delete(track);
         channels.delete(track);
@@ -1482,7 +1544,10 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
   applyFx();
   return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx,
            applyTrackFx: applyTrackFx, automationParam: automationParam, masterMeter: masterMeter,
-           selectSpectrum: selectSpectrum,
+           selectSpectrum: selectSpectrum, triggerDuck: triggerDuck, resetDuck: resetDuck,
+           updateFrozenFader: function(track){
+             channels.get(track)?.trim?.gain.setTargetAtTime(frozenFaderGain(track), c.currentTime, 0.005);
+           },
            frozenInput: function(track){ return channels.get(track).playback; } };
 }
 
@@ -1548,6 +1613,47 @@ function audibleTracks(tracks){
   var soloActive = anySolo(tracks);
   return tracks.filter(function(track){ return trackAudible(track, soloActive); });
 }
+// Trigger times share the same fractional positions and groove as sequenced audio.
+function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick, endTick){
+  var tickDuration = stepDur(project) / TICKS_PER_STEP;
+  var hits = new Map();
+  targets.forEach(function(target){
+    var settings = target.sidechain;
+    if (!settings?.enabled || !settings.depth) return;
+    var trigger = project.tracks[settings.trigger];
+    if (!sources.has(trigger) || (trigger.frozen && tick >= trigger.frozen.stepCount * TICKS_PER_STEP)) return;
+    if (!hits.has(trigger)){
+      var volumePoints = !trigger.frozen && project.automationEnabled && trigger.automation.vol;
+      var volume = volumePoints ? automationValue(volumePoints, tick) : trigger.vol;
+      if (volume === 0 && (!trigger.frozen || trigger.freezeFader > 0)){
+        hits.set(trigger, []);
+        return;
+      }
+      var positions = [];
+      var key = trigger.type === 'drum' ? 'kick' : 'sample';
+      if (key === 'kick'){
+        var kick = trigger.parts.find(function(part){ return part.id === 'kick'; });
+        if (partAudible(kick, hasPartSolo(trigger)) && kick.vol > 0){
+          if (kick.steps[tick]) positions.push(tick);
+          kick.fractionalHits.forEach(function(position){
+            if (position >= tick && position < tick + 1) positions.push(position);
+          });
+        }
+      } else {
+        Object.keys(trigger.hits).forEach(function(hit){
+          var position = Number(hit);
+          if (position >= tick && position < tick + 1) positions.push(position);
+        });
+      }
+      hits.set(trigger, positions.map(function(position){
+        var shifted = groovePosition(project, trigger, key, position, firstTick, endTick);
+        return Math.max(c.currentTime, time + (shifted - tick) * tickDuration);
+      }));
+    }
+    hits.get(trigger).forEach(function(hitTime){ g.triggerDuck(target, hitTime); });
+  });
+}
+
 function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project.tracks),
                       firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null){
   var duration = stepDur(project);
@@ -2050,7 +2156,9 @@ function schedulerTick(){
     }
     scheduleAutomation(graph, currentTick, nextTime);
     scheduleFrozenTick(currentTick, nextTime, start, end);
-    scheduleTick(ctx, graph, currentTick, nextTime, state, audibleTracks(state.tracks), start, end,
+    var tracks = audibleTracks(state.tracks);
+    scheduleDucking(ctx, graph, currentTick, nextTime, state, tracks, new Set(tracks), start, end);
+    scheduleTick(ctx, graph, currentTick, nextTime, state, tracks, start, end,
       aiComparison?.playB ? aiComparison : null);
     scheduledPositions.push({ tick: currentTick, time: nextTime });
     audiblePosition(ctx.currentTime);
@@ -2090,6 +2198,7 @@ function startPlay(){
 }
 function stopPlay(){
   playing = false;
+  graph?.resetDuck();
   stopFrozenPlayback();
   releaseMidiNotes();
   stopSamples();
@@ -2945,7 +3054,11 @@ function projectSnapshot(){
                    vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
       if (track.swing !== undefined) data.swing = track.swing;
       if (track.humanize) data.humanize = track.humanize;
-      if (track.frozen) data.frozen = track.frozen;
+      if (track.sidechain) data.sidechain = { ...track.sidechain };
+      if (track.frozen){
+        data.frozen = track.frozen;
+        data.freezeFader = track.freezeFader;
+      }
       if (track.type === 'drum'){
         data.parts = track.parts.map(function(part){
           var saved = Object.assign({}, part, { steps: part.steps.slice(), velocities: Object.assign({}, part.velocities) });
@@ -2976,6 +3089,7 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p){
+  graph?.resetDuck();
   if (aiControls.dialog.open) aiControls.dialog.close();
   aiComparison = null;
   syncAiComparison();
@@ -3030,7 +3144,11 @@ function applyProject(p){
     track.automation = structuredClone(saved.automation ?? {});
     if (saved.swing !== undefined) track.swing = saved.swing;
     if (saved.humanize) track.humanize = saved.humanize;
-    if (saved.frozen) track.frozen = saved.frozen;
+    if (saved.sidechain) track.sidechain = { ...saved.sidechain };
+    if (saved.frozen){
+      track.frozen = saved.frozen;
+      track.freezeFader = saved.freezeFader ?? track.vol;
+    }
     if (track.type === 'drum'){
       track.parts.forEach(function(part){
         var source = saved.parts.find(function(item){ return item.id === part.id; });
@@ -3356,11 +3474,22 @@ function parseProject(json){
     if (!tickFormat || !Array.isArray(project.tracks) || project.tracks.length > MAX_TRACKS){
       throw new Error('トラック一覧の形式が不正です。');
     }
-    project.tracks.forEach(function(track){
+    project.tracks.forEach(function(track, index){
       if (!track || typeof track.type !== 'string' || !Object.hasOwn(TRACK_NAMES, track.type) ||
           typeof track.name !== 'string' || !track.name.trim() || track.name.length > MAX_TRACK_NAME ||
           typeof track.mute !== 'boolean' || typeof track.solo !== 'boolean'){
         throw new Error('トラックの形式が不正です。');
+      }
+      var duck = track.sidechain;
+      if (duck !== undefined && (!duck || typeof duck.enabled !== 'boolean' ||
+          !Number.isInteger(duck.trigger) || duck.trigger === index ||
+          !isDuckTrigger(project.tracks[duck.trigger]) ||
+          !Number.isInteger(duck.depth) || !inRange(duck.depth, 0, 100) ||
+          !Number.isInteger(duck.release) || !inRange(duck.release, 20, 1000))){
+        throw new Error('サイドチェイン設定が不正です。');
+      }
+      if (track.freezeFader !== undefined && (!track.frozen || !inRange(track.freezeFader, 0, 1))){
+        throw new Error('フリーズ時のフェーダー値が不正です。');
       }
       if (!validGroove(track)) throw new Error('トラックのスウィングまたはヒューマナイズの設定が不正です。');
       if (!validQuality(track.quality, track.type === 'synth' || track.type === 'bass')){
@@ -3926,7 +4055,10 @@ function freezeSettings(project, track){
 async function toggleTrackFreeze(track){
   if (freezePending.has(track)) return;
   if (track.frozen){
-    editProject(function(){ delete track.frozen; });
+    editProject(function(){
+      delete track.frozen;
+      delete track.freezeFader;
+    });
     syncFreezeControls(track);
     syncTrackList();
     syncMidiStatus();
@@ -3958,7 +4090,10 @@ async function toggleTrackFreeze(track){
     frozenBuffers.set(frozen, { full: full, loop: region });
     releaseMidiNotes();
     stopSamples(function(sampleTrack){ return sampleTrack === track; });
-    editProject(function(){ track.frozen = frozen; });
+    editProject(function(){
+      track.freezeFader = track.vol;
+      track.frozen = frozen;
+    });
     syncTrackList();
     syncMidiStatus();
     setStatus('「' + track.name + '」をフリーズしました。');
@@ -4053,19 +4188,24 @@ function wavDuration(project, tracks, loop = null){
   return duration;
 }
 
-function renderWav(project, tracks, totalSec, routing = 'mix', loop = null){
-  var sr = routing !== 'freeze' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
+function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, triggers = tracks){
+  var sr = routing !== 'freeze' && routing !== 'analysis' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
-  var g = buildGraph(off, false, project, routing);
+  var audioProject = routing === 'stem' ? { ...project, tracks: tracks } : project;
+  var g = buildGraph(off, false, audioProject, routing);
   tracks.forEach(function(track){
     if (track.frozen) startFrozenSource(off, g, track, project, 0, 0, project.stepCount * TICKS_PER_STEP);
   });
   var tickDuration = stepDur(project) / TICKS_PER_STEP;
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
   var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
+  var sources = new Set(triggers);
   for (var tick = firstTick; tick < end; tick++){
     var time = (tick - firstTick) * tickDuration;
-    scheduleAutomation(g, tick, time, project);
+    if (routing === 'mix' || routing === 'stem'){
+      scheduleDucking(off, g, tick, time, project, tracks, sources, firstTick, end);
+    }
+    scheduleAutomation(g, tick, time, audioProject);
     scheduleTick(off, g, tick, time, project, tracks, firstTick, end);
   }
   return off.startRendering();
@@ -4168,7 +4308,9 @@ async function exportStems(){
   try {
     var project = Object.assign({}, state, { quality: { ...state.quality } });
     // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
-    tracks = tracks.map(copyRenderTrack);
+    project.tracks = state.tracks.map(copyRenderTrack);
+    tracks = project.tracks.filter(function(track){ return !track.mute; });
+    var triggers = tracks;
     var projectName = safeExportName(wavExportName());
     var totalSec = wavDuration(project, tracks);
     var files = [], directory = [], usedNames = new Set(), offset = 0;
@@ -4181,8 +4323,7 @@ async function exportStems(){
         name = base + '_' + suffix + '.wav';
       }
       usedNames.add(name.toLowerCase());
-      var stem = Object.assign({}, project, { tracks: [track] });
-      var buffer = await renderWav(stem, stem.tracks, totalSec, 'stem');
+      var buffer = await renderWav(project, [track], totalSec, 'stem', null, triggers);
       // 標準ステムは引き続き浮動小数点でピークを保持する。
       var format = project.wavFormat === 'pcm24' ? 'pcm24' : 'float32';
       var entry = await zipEntry(name, encodeWav(buffer, format), offset);
@@ -4487,6 +4628,125 @@ function syncMasterFaders(){
   });
 }
 
+function isDuckTrigger(track){
+  return track?.type === 'drum' || track?.type === 'sample';
+}
+
+function selectedDuckTrack(){
+  return state.tracks[Number($('duckTarget').value)];
+}
+
+function syncDuckControls(){
+  var target = $('duckTarget');
+  var oldIndex = target.value;
+  target.replaceChildren(...state.tracks.map(function(track, index){
+    return new Option((index + 1) + '. ' + track.name, index);
+  }));
+  var defaultIndex = state.tracks.findIndex(function(track){ return track.type === 'bass'; });
+  target.value = oldIndex !== '' && state.tracks[Number(oldIndex)] ? oldIndex : Math.max(0, defaultIndex);
+  var track = selectedDuckTrack();
+  var trigger = $('duckTrigger');
+  trigger.replaceChildren();
+  state.tracks.forEach(function(source, index){
+    if (source === track || !isDuckTrigger(source)) return;
+    var label = (index + 1) + '. ' + source.name + (source.type === 'drum' ? ' / キック' : '');
+    trigger.add(new Option(label, index));
+  });
+  var settings = track?.sidechain ?? DEFAULT_DUCK;
+  if (track?.sidechain) trigger.value = settings.trigger;
+  target.disabled = !state.tracks.length;
+  ['btnDuck', 'duckTrigger', 'duckDepth', 'duckRelease'].forEach(function(id){
+    $(id).disabled = !track || !trigger.options.length;
+  });
+  $('btnDuck').setAttribute('aria-pressed', String(settings.enabled));
+  $('btnDuck').textContent = 'サイドチェイン ' + (settings.enabled ? 'オン' : 'オフ');
+  $('duckDepth').value = settings.depth;
+  $('duckRelease').value = settings.release;
+}
+
+function measureTrack(buffer){
+  var peak = 0, sum = 0, count = 0;
+  var windowFrames = Math.round(buffer.sampleRate * 0.05);
+  var windows = [];
+  for (var ch = 0; ch < buffer.numberOfChannels; ch++){
+    var samples = buffer.getChannelData(ch);
+    for (var first = 0; first < samples.length; first += windowFrames){
+      var energy = 0;
+      var end = Math.min(first + windowFrames, samples.length);
+      for (var i = first; i < end; i++){
+        peak = Math.max(peak, Math.abs(samples[i]));
+        energy += samples[i] * samples[i];
+      }
+      windows.push({ energy: energy, frames: end - first });
+    }
+  }
+  // 空白や長い末尾で RMS が薄まらないよう、ピークから 40 dB 以内の区間を測る。
+  windows.forEach(function(window){
+    if (window.energy / window.frames <= peak * peak * 0.0001) return;
+    sum += window.energy;
+    count += window.frames;
+  });
+  return { peak: peak, rms: count ? Math.sqrt(sum / count) : 0 };
+}
+
+async function applyAutoGain(){
+  var button = $('btnAutoGain');
+  var status = $('autoGainStatus');
+  finishRangeEdit();
+  var baseline = projectSnapshot();
+  var originals = state.tracks.slice();
+  var signature = historyJson(baseline);
+  var analysisTracks = originals.map(copyRenderTrack);
+  var project = { ...state, automationEnabled: false };
+  var results = [];
+  button.disabled = true;
+  status.textContent = 'ピークとRMSを測定中…';
+  try {
+    for (var [index, track] of analysisTracks.entries()){
+      if (track.frozen && !track.freezeFader) continue;
+      track.vol = 1;
+      project.tracks = [track];
+      var audio = await renderWav(project, [track], wavDuration(project, [track]), 'analysis');
+      var level = measureTrack(audio);
+      if (level.peak < 0.0001 || !level.rms) continue;
+      var reference = track.frozen ? track.freezeFader : 1;
+      var volume = Math.min(1, reference * 0.1 / level.rms, reference * 0.5 / level.peak);
+      results.push({ track: originals[index], volume: volume, peak: level.peak * volume / reference });
+    }
+    var current = projectSnapshot();
+    if (historyJson(current) !== signature || originals.some(function(track, index){
+      return state.tracks[index] !== track || current.tracks[index].sample !== baseline.tracks[index].sample ||
+        current.tracks[index].frozen !== baseline.tracks[index].frozen;
+    })){
+      status.textContent = '測定中にプロジェクトが変わりました。もう一度実行してください。';
+      return;
+    }
+    if (!results.length){
+      status.textContent = '調整できる音声がありません。';
+      return;
+    }
+    // 測定したピークの合計を使い、ドライミックスに約 3 dB の余裕を見込む。
+    var peakSum = results.reduce(function(sum, result){ return sum + result.peak; }, 0);
+    var scale = Math.min(1, 0.707 / peakSum);
+    editProject(function(){
+      results.forEach(function(result){
+        var track = result.track;
+        track.vol = result.volume * scale;
+        graph?.updateFrozenFader(track);
+        refreshAutomationParam(track, 'vol');
+        syncSourceControls(track);
+      });
+    });
+    status.textContent = results.length + 'トラックの初期音量を調整しました。' +
+      (state.automationEnabled && originals.some(function(track){ return !track.frozen && track.automation.vol; })
+        ? ' 音量オートメーションがある区間ではカーブが優先されます。' : '');
+  } catch (err){
+    status.textContent = 'オートゲインに失敗しました。' + err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function syncMixerChannels(){
   var strips = document.createDocumentFragment();
   stripMixerControls.clear();
@@ -4507,6 +4767,7 @@ function syncMixerChannels(){
     });
   });
   $('mixerChannels').replaceChildren(strips);
+  syncDuckControls();
 }
 
 function readMeter(view, channels){
@@ -4846,6 +5107,11 @@ function mountTrack(track){
     var removed = state.tracks.indexOf(track);
     var selected = $('repeatTrack').value;
     state.tracks.splice(removed, 1);
+    graph?.resetDuck();
+    state.tracks.forEach(function(target){
+      if (target.sidechain?.trigger === removed) delete target.sidechain;
+      else if (target.sidechain?.trigger > removed) target.sidechain.trigger--;
+    });
     if (Number(selected) === removed) $('repeatTrack').value = 'all';
     else if (Number(selected) > removed) $('repeatTrack').value = Number(selected) - 1;
     if (track === shortcutTrack) setShortcutTrack(state.tracks[removed] || state.tracks[removed - 1] || null);
@@ -5149,6 +5415,32 @@ function bind(){
   $('btnClear').onclick = function(){ if (confirm('現在のパターンをすべて消しますか？')) editProject(clearPattern); };
   syncMasterQualityControls = mountQualityControls($('masterQuality'), state, function(){ graph?.applyFx(); });
   $('wavFormat').onchange = trackEdit(function(){ state.wavFormat = this.value; });
+  $('btnAutoGain').onclick = applyAutoGain;
+  $('duckTarget').onchange = syncDuckControls;
+  $('btnDuck').onclick = trackEdit(function(){
+    var target = selectedDuckTrack();
+    var settings = target.sidechain ?? { ...DEFAULT_DUCK, trigger: Number($('duckTrigger').value) };
+    target.sidechain = { ...settings, enabled: !settings.enabled };
+    graph?.resetDuck();
+    syncDuckControls();
+  });
+  $('duckTrigger').onchange = trackEdit(function(){
+    var track = selectedDuckTrack();
+    track.sidechain = { ...DEFAULT_DUCK, ...track.sidechain, trigger: Number(this.value) };
+    graph?.resetDuck();
+    syncDuckControls();
+  });
+  [['duckDepth', 'depth'], ['duckRelease', 'release']].forEach(function([id, key]){
+    $(id).onchange = trackEdit(function(){
+      if (this.value && this.validity.valid){
+        var track = selectedDuckTrack();
+        track.sidechain = { ...DEFAULT_DUCK, trigger: Number($('duckTrigger').value),
+          ...track.sidechain, [key]: Number(this.value) };
+        graph?.resetDuck();
+      }
+      syncDuckControls();
+    });
+  });
   $('btnExport').onclick = exportWav;
   $('btnExportStems').onclick = exportStems;
   $('btnExportMidi').onclick = exportMidi;
