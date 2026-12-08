@@ -368,6 +368,7 @@
 
   <template id="trackActions">
     <div class="row track-actions">
+      <button type="button" class="freeze-track">フリーズ</button>
       <button class="rename-track">名前を変更</button>
       <button class="delete-track">削除</button>
     </div>
@@ -611,13 +612,22 @@ var graph = null;    // ライブ用グラフ
 var noiseCache = new WeakMap();
 var irCache = new WeakMap();
 
+// 同じ音源をライブ再生、フリーズ、書き出しで共有する。
+function seededNoise(seed){
+  return function(){
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x80000000 - 1;
+  };
+}
+
 function noiseBuffer(c){
   var b = noiseCache.get(c);
   if (b) return b;
   var len = Math.floor(c.sampleRate * 1.2);
   b = c.createBuffer(1, len, c.sampleRate);
   var data = b.getChannelData(0);
-  for (var i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  var random = seededNoise(1);
+  for (var i = 0; i < len; i++) data[i] = random();
   noiseCache.set(c, b);
   return b;
 }
@@ -630,12 +640,13 @@ function noiseSource(c){
 function impulseResponse(c){
   var b = irCache.get(c);
   if (b) return b;
+  var random = seededNoise(2);
   var dur = 1.9, len = Math.floor(c.sampleRate * dur);
   b = c.createBuffer(2, len, c.sampleRate);
   for (var ch = 0; ch < 2; ch++){
     var data = b.getChannelData(ch);
     for (var i = 0; i < len; i++)
-      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
+      data[i] = random() * Math.pow(1 - i / len, 2.6);
   }
   irCache.set(c, b);
   return b;
@@ -841,6 +852,13 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
   }
 
   function addChannel(track){
+    if (track.frozen){
+      var playback = c.createGain();
+      playback.connect(mix);
+      inputs.set(track, { meter: withMeters ? stereoMeter(c, playback) : null });
+      channels.set(track, { frozen: track.frozen, playback: playback });
+      return;
+    }
     var sources = track.type === 'drum' ? track.parts : [track];
     var filters = EQ_BANDS.map(function(band){
       var filter = c.createBiquadFilter();
@@ -873,12 +891,14 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
 
   function applyTrackFx(track){
     var channel = channels.get(track);
+    if (channel.frozen) return;
     EQ_BANDS.forEach(function(band, index){
       channel.filters[index].gain.value = track.eq[band.key];
     });
   }
 
   function automationParam(track, key){
+    if (track.frozen) return;
     var input = inputs.get(track);
     if (key === 'vol') return input.gain.gain;
     if (key === 'pan') return input.pan?.pan;
@@ -888,7 +908,14 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
   function syncTracks(){
     var active = new Set(project.tracks);
     channels.forEach(function(channel, track){
-      if (active.has(track)) return;
+      if (active.has(track) && channel.frozen === track.frozen) return;
+      if (channel.frozen){
+        stopFrozenPlayback(track);
+        channel.playback.disconnect();
+        inputs.delete(track);
+        channels.delete(track);
+        return;
+      }
       channel.sources.forEach(function(source){
         var input = inputs.get(source);
         input.gain.disconnect();
@@ -941,7 +968,8 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
   syncTracks();
   applyFx();
   return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx,
-           applyTrackFx: applyTrackFx, automationParam: automationParam, masterMeter: masterMeter };
+           applyTrackFx: applyTrackFx, automationParam: automationParam, masterMeter: masterMeter,
+           frozenInput: function(track){ return channels.get(track).playback; } };
 }
 
 function syncTrackInput(source){
@@ -954,7 +982,7 @@ function syncTrackInput(source){
 function ensureCtx(){
   if (!ctx){
     var AC = window.AudioContext || window.webkitAudioContext;
-    ctx = new AC();
+    ctx = new AC({ sampleRate: RENDER_SAMPLE_RATE });
     graph = buildGraph(ctx, true);
     requestAnimationFrame(updateMixerMeters);
   }
@@ -975,6 +1003,7 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
   var tt = time + swingDelay(tick, project);
   var tickDuration = duration / TICKS_PER_STEP;
   tracks.forEach(function(track){
+    if (track.frozen) return;
     if (track.type === 'drum'){
       var partSolo = hasPartSolo(track);
       track.parts.forEach(function(part){
@@ -1255,7 +1284,7 @@ function stopAutomationWrite(){
 }
 
 function syncAutomationControls(){
-  var hasCurves = state.tracks.some(function(track){ return Object.keys(track.automation).length > 0; });
+  var hasCurves = state.tracks.some(function(track){ return !track.frozen && Object.keys(track.automation).length > 0; });
   $('automationEnabled').checked = state.automationEnabled;
   $('btnAutomationWrite').disabled = !state.automationEnabled;
   $('btnAutomationWrite').textContent = automationWriting ? '記録停止' : '記録開始';
@@ -1273,7 +1302,7 @@ var midiInput = null, midiRecording = false;
 var midiVoices = new Map();
 
 function midiTrack(){
-  return shortcutTrack?.type === 'synth' || shortcutTrack?.type === 'bass' ? shortcutTrack : null;
+  return !shortcutTrack?.frozen && ['synth', 'bass'].includes(shortcutTrack?.type) ? shortcutTrack : null;
 }
 
 function releaseMidiNotes(){
@@ -1461,6 +1490,7 @@ function schedulerTick(){
       scheduleClick(nextTime, beat % BEATS_PER_BAR === 0, metronomeGate);
     }
     scheduleAutomation(graph, currentTick, nextTime);
+    scheduleFrozenTick(currentTick, nextTime, start, end);
     scheduleTick(ctx, graph, currentTick, nextTime);
     scheduledPositions.push({ tick: currentTick, time: nextTime });
     audiblePosition(ctx.currentTime);
@@ -1500,6 +1530,7 @@ function startPlay(){
 }
 function stopPlay(){
   playing = false;
+  stopFrozenPlayback();
   releaseMidiNotes();
   stopSamples();
   if (timer){ clearInterval(timer); timer = null; }
@@ -1991,7 +2022,7 @@ function bindPresetLibrary(){
 }
 
 function firstTrack(type){
-  return state.tracks.find(function(track){ return track.type === type; });
+  return state.tracks.find(function(track){ return track.type === type && !track.frozen; });
 }
 
 function fillPitchedPattern(track, pattern, offset, end = state.stepCount){
@@ -2025,6 +2056,7 @@ function loadDemo(){
 
 function clearTrackPatterns(){
   state.tracks.forEach(function(track){
+    if (track.frozen) return;
     if (track.type === 'drum'){
       track.parts.forEach(function(part){
         part.steps.fill(false);
@@ -2060,7 +2092,7 @@ function quantizePattern(){
     return position;
   }
 
-  var drumParts = state.tracks.flatMap(function(track){ return track.parts || []; });
+  var drumParts = state.tracks.flatMap(function(track){ return track.frozen ? [] : track.parts || []; });
   drumParts.forEach(function(drum){
     var hits = new Map();
     drumHitPositions(drum).forEach(function(tick){
@@ -2078,7 +2110,7 @@ function quantizePattern(){
     drum.fractionalHits.sort(function(a, b){ return a - b; });
   });
   state.tracks.forEach(function(track){
-    if (track.type === 'drum') return;
+    if (track.frozen || track.type === 'drum') return;
     if (track.type === 'sample'){
       var hits = {};
       Object.entries(track.hits).forEach(function([key, velocity]){
@@ -2107,7 +2139,7 @@ function syncRepeatActions(){
   count.replaceChildren();
   for (var copies = 2; copies <= limit; copies++) count.add(new Option(copies, copies));
   if (limit >= 2) count.value = Math.max(2, Math.min(previous, limit));
-  var noTracks = !state.tracks.length;
+  var noTracks = !state.tracks.some(function(track){ return !track.frozen; });
   $('btnDuplicate').disabled = noTracks || limit < 1;
   $('btnRepeat').disabled = count.disabled = noTracks || limit < 2;
 }
@@ -2134,6 +2166,7 @@ function repeatPattern(copies){
   }
 
   var updates = state.tracks.map(function(track, index){
+    if (track.frozen) return null;
     var copy = selected === 'all' || Number(selected) === index;
     if (track.type === 'drum'){
       var parts = track.parts.map(function(part){
@@ -2173,7 +2206,7 @@ function repeatPattern(copies){
     setStatus('非表示の音を含めると' + MAX_STEPS + 'ステップを超えるため追加できません。');
     return;
   }
-  updates.forEach(function(update){ update(); });
+  updates.forEach(function(update){ update?.(); });
   state.stepCount += added / TICKS_PER_STEP;
   refreshSequence();
   setStatus(copies + '回分を末尾に追加しました。');
@@ -2188,6 +2221,7 @@ function refreshTrackGrid(track){
   else if (track.type === 'sample') buildSampleGrid(track, controls);
   else buildPianoRoll(track, controls);
   view.cells = Array.from(view.section.querySelectorAll('.cell'));
+  syncFreezeControls(track);
   if (track === shortcutTrack){
     clampSelection();
     paintSelection();
@@ -2220,7 +2254,7 @@ function syncRepeatTracks(){
   var previous = select.value;
   select.replaceChildren(new Option('全トラック', 'all'));
   state.tracks.forEach(function(track, index){
-    select.add(new Option((index + 1) + '. ' + track.name, index));
+    if (!track.frozen) select.add(new Option((index + 1) + '. ' + track.name, index));
   });
   select.value = [...select.options].some(function(option){ return option.value === previous; }) ? previous : 'all';
   syncRepeatActions();
@@ -2343,6 +2377,7 @@ function projectSnapshot(){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
                    eq: Object.assign({}, track.eq), reverbSend: track.reverbSend,
                    vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
+      if (track.frozen) data.frozen = track.frozen;
       if (track.type === 'drum'){
         data.parts = track.parts.map(function(part){
           var saved = Object.assign({}, part, { steps: part.steps.slice(), velocities: Object.assign({}, part.velocities) });
@@ -2373,6 +2408,7 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p){
+  stopFrozenPlayback();
   releaseMidiNotes();
   state.midiEnabled = p.midiEnabled === true;
   stopSamples();
@@ -2408,6 +2444,7 @@ function applyProject(p){
     track.vol = saved.vol ?? track.vol;
     track.pan = saved.pan ?? track.pan;
     track.automation = structuredClone(saved.automation ?? {});
+    if (saved.frozen) track.frozen = saved.frozen;
     if (track.type === 'drum'){
       track.parts.forEach(function(part){
         var source = saved.parts.find(function(item){ return item.id === part.id; });
@@ -2449,7 +2486,7 @@ var pendingRange = null;
 
 function historyJson(project){
   // 音声データは変更されないため、履歴では参照を共有する。
-  return JSON.stringify(project, function(key, value){ return key === 'sample' ? undefined : value; });
+  return JSON.stringify(project, function(key, value){ return key === 'sample' || key === 'frozen' ? undefined : value; });
 }
 
 function syncHistoryControls(){
@@ -2460,7 +2497,7 @@ function syncHistoryControls(){
 function recordEdit(before){
   var after = projectSnapshot();
   if (historyJson(before) === historyJson(after) && before.tracks.every(function(track, index){
-    return track.sample === after.tracks[index].sample;
+    return track.sample === after.tracks[index].sample && track.frozen === after.tracks[index].frozen;
   })) return;
   undoStack.push(before);
   if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
@@ -2555,7 +2592,7 @@ async function renderProjectList(){
       try {
         var record = await projectStorage('readonly', function(store){ return store.get(name); });
         if (!record) throw new Error('保存データが見つかりません。');
-        await prepareProjectSamples(record.project);
+        await prepareProjectAudio(record.project);
         if (request !== projectLoadRequest) return;
         editProject(function(){ applyProject(record.project); });
         $('projectName').value = name;
@@ -2775,9 +2812,10 @@ function exportProject(){
   setTimeout(function(){ URL.revokeObjectURL(url); }, 5000);
   $('projectFileStatus').textContent = 'JSONをエクスポートしました。';
 }
-async function prepareProjectSamples(project){
+async function prepareProjectAudio(project){
   for (var track of project.tracks || []){
     if (track.type === 'sample') await decodeSample(track.sample);
+    if (track.frozen !== undefined) decodeFrozenAudio(track.frozen);
   }
 }
 
@@ -2790,7 +2828,7 @@ async function importProject(file){
   try {
     var json = await file.text();
     var project = parseProject(json);
-    await prepareProjectSamples(project);
+    await prepareProjectAudio(project);
   } catch (err){
     var detail = err instanceof SyntaxError ? 'JSONの構文が不正です。' : err.message;
     status.textContent = 'インポートに失敗しました。' + detail;
@@ -2804,6 +2842,205 @@ async function importProject(file){
   }
   editProject(function(){ applyProject(project); });
   status.textContent = 'JSONをインポートしました。';
+}
+
+/* ---------- トラックのフリーズ ---------- */
+var RENDER_SAMPLE_RATE = 44100;
+var frozenBuffers = new WeakMap();
+var freezePending = new WeakSet();
+var liveFrozenPlayback = new Map();
+
+function copyRenderTrack({ sample, frozen, ...track }){
+  return Object.assign(structuredClone(track), { sample: sample, frozen: frozen });
+}
+
+async function freezeWav(buffer){
+  var bytes = new Uint8Array(await encodeWav(buffer, true).arrayBuffer());
+  // 3 の倍数で分割して、途中に Base64 のパディングが入らないようにする。
+  var chunks = [];
+  var chunkSize = 3 * 8192;
+  for (var offset = 0; offset < bytes.length; offset += chunkSize){
+    chunks.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
+  }
+  return chunks.join('');
+}
+
+function readFrozenWav(wav){
+  var maxBytes = 56 + Math.ceil(RENDER_SAMPLE_RATE * (MAX_STEPS * 0.25 + MAX_SAMPLE_SECONDS + 3)) * 8;
+  if (typeof wav !== 'string' || wav.length > Math.ceil(maxBytes / 3) * 4){
+    throw new Error('フリーズ音声のサイズが不正です。');
+  }
+  var bytes = atob(wav);
+  var view = new DataView(new ArrayBuffer(bytes.length));
+  for (var i = 0; i < bytes.length; i++) view.setUint8(i, bytes.charCodeAt(i));
+  var frames = (bytes.length - 56) / 8;
+  // 出力したステレオ32bit浮動小数点WAVを、正規化やリサンプリングせず復元する。
+  if (bytes.length > maxBytes || !Number.isInteger(frames) || frames < 1 ||
+      bytes.slice(0, 4) !== 'RIFF' || view.getUint32(4, true) !== bytes.length - 8 ||
+      bytes.slice(8, 16) !== 'WAVEfmt ' || view.getUint32(16, true) !== 16 ||
+      view.getUint16(20, true) !== 3 || view.getUint16(22, true) !== 2 ||
+      view.getUint32(24, true) !== RENDER_SAMPLE_RATE || view.getUint16(34, true) !== 32 ||
+      bytes.slice(48, 52) !== 'data' || view.getUint32(52, true) !== frames * 8){
+    throw new Error('フリーズ音声の形式が不正です。');
+  }
+  var buffer = new AudioBuffer({ numberOfChannels: 2, length: frames, sampleRate: RENDER_SAMPLE_RATE });
+  for (var ch = 0; ch < 2; ch++){
+    var data = buffer.getChannelData(ch);
+    for (var frame = 0; frame < frames; frame++){
+      var sample = view.getFloat32(56 + frame * 8 + ch * 4, true);
+      if (!Number.isFinite(sample)) throw new Error('フリーズ音声に不正なサンプルがあります。');
+      data[frame] = sample;
+    }
+  }
+  return buffer;
+}
+
+function decodeFrozenAudio(frozen){
+  if (!frozen || !Number.isInteger(frozen.bpm) || !inRange(frozen.bpm, 60, 180) ||
+      !validStepCount(frozen.stepCount) ||
+      (frozen.loop !== undefined && (!frozen.loop || !validLoop(frozen.loop, frozen.stepCount)))){
+    throw new Error('フリーズの設定が不正です。');
+  }
+  if (frozenBuffers.has(frozen)) return;
+  frozenBuffers.set(frozen, {
+    full: readFrozenWav(frozen.wav),
+    loop: frozen.loop ? readFrozenWav(frozen.loop.wav) : null,
+  });
+}
+
+function frozenRate(track, project){
+  return project.bpm / track.frozen.bpm;
+}
+
+function startFrozenSource(c, g, track, project, tick, time, end, useLoop = false){
+  var frozen = track.frozen;
+  var buffers = frozenBuffers.get(frozen);
+  var buffer = useLoop ? buffers.loop : buffers.full;
+  var tickDuration = stepDur(frozen) / TICKS_PER_STEP;
+  var first = useLoop ? frozen.loop.start * TICKS_PER_STEP : 0;
+  if (tick >= frozen.stepCount * TICKS_PER_STEP) return null;
+  var offset = (tick - first) * tickDuration;
+  var source = c.createBufferSource();
+  source.buffer = buffer;
+  source.playbackRate.value = frozenRate(track, project);
+  source.connect(g.frozenInput(track));
+  if (!useLoop && end < frozen.stepCount * TICKS_PER_STEP){
+    source.start(time, offset, (end - tick) * tickDuration);
+  } else {
+    source.start(time, offset);
+  }
+  return source;
+}
+
+function stopFrozenPlayback(track, time = 0){
+  liveFrozenPlayback.forEach(function(playback, sourceTrack){
+    if (track && sourceTrack !== track) return;
+    graph.frozenInput(sourceTrack).gain.cancelScheduledValues(time);
+    playback.sources.forEach(function(source){ source.stop(time); });
+    liveFrozenPlayback.delete(sourceTrack);
+  });
+}
+
+function scheduleFrozenTick(tick, time, start, end){
+  var solo = anySolo();
+  state.tracks.forEach(function(track){
+    if (!track.frozen) return;
+    var playback = liveFrozenPlayback.get(track);
+    if (playback && (playback.tick !== tick || playback.bpm !== state.bpm ||
+                     playback.start !== start || playback.end !== end)){
+      stopFrozenPlayback(track, time);
+      playback = null;
+    }
+    var audible = trackAudible(track, solo);
+    if (!playback || playback.audible !== audible){
+      graph.frozenInput(track).gain.setValueAtTime(audible ? 1 : 0, time);
+    }
+    var restart = !playback || tick === start;
+    if (!playback){
+      playback = { start: start, end: end, bpm: state.bpm, sources: new Set() };
+      liveFrozenPlayback.set(track, playback);
+    }
+    playback.tick = tick + 1 === end ? start : tick + 1;
+    playback.audible = audible;
+    if (!restart) return;
+    var loop = track.frozen.loop;
+    var useLoop = loop && start === loop.start * TICKS_PER_STEP && end === (loop.end + 1) * TICKS_PER_STEP;
+    var source = startFrozenSource(ctx, graph, track, state, tick, time, end, useLoop);
+    if (!source) return;
+    playback.sources.add(source);
+    source.onended = function(){
+      playback.sources.delete(source);
+      source.disconnect();
+    };
+  });
+}
+
+function syncFreezeControls(track){
+  var section = trackViews.get(track).section;
+  var button = section.querySelector('.freeze-track');
+  var frozen = !!track.frozen;
+  var pending = freezePending.has(track);
+  button.disabled = pending;
+  button.textContent = pending ? 'フリーズ中…' : frozen ? 'フリーズ解除' : 'フリーズ';
+  section.querySelectorAll('.scroll, .velocity-editor, .chord-controls').forEach(function(editor){
+    editor.inert = frozen;
+  });
+  section.querySelectorAll('input[type=range], select, [id$=samplePreview]').forEach(function(control){
+    if (!control.closest('.scroll, .velocity-editor')) control.disabled = frozen;
+  });
+}
+
+function freezeSettings(project){
+  return JSON.stringify([
+    project.bpm, project.swing, project.stepCount, project.loop, project.automationEnabled,
+    project.delayMix, project.delayTime, project.delayFeedback, project.reverbMix, project.reverbEnabled,
+  ]);
+}
+
+async function toggleTrackFreeze(track){
+  if (freezePending.has(track)) return;
+  if (track.frozen){
+    editProject(function(){ delete track.frozen; });
+    syncFreezeControls(track);
+    syncTrackList();
+    syncMidiStatus();
+    setStatus('「' + track.name + '」のフリーズを解除しました。');
+    return;
+  }
+  freezePending.add(track);
+  syncFreezeControls(track);
+  setStatus('「' + track.name + '」をレンダリングしています…');
+  try {
+    var renderedTrack = copyRenderTrack(track);
+    var project = Object.assign({}, state, { tracks: [renderedTrack] });
+    var signature = JSON.stringify({ ...track, sample: undefined });
+    var settings = freezeSettings(project);
+    var fullRender = renderWav(project, project.tracks, wavDuration(project, project.tracks), true);
+    var loop = project.loop;
+    var loopRender = loop ? renderWav(project, project.tracks,
+      wavDuration(project, project.tracks, loop), true, loop) : null;
+    var [full, region] = await Promise.all([fullRender, loopRender]);
+    var frozen = { bpm: project.bpm, stepCount: project.stepCount, wav: await freezeWav(full) };
+    if (loop) frozen.loop = { ...loop, wav: await freezeWav(region) };
+    if (!state.tracks.includes(track)) return;
+    if (settings !== freezeSettings(state) || signature !== JSON.stringify({ ...track, sample: undefined }) ||
+        renderedTrack.sample !== track.sample){
+      setStatus('レンダリング中に設定が変わりました。もう一度フリーズしてください。');
+      return;
+    }
+    frozenBuffers.set(frozen, { full: full, loop: region });
+    releaseMidiNotes();
+    stopSamples(function(sampleTrack){ return sampleTrack === track; });
+    editProject(function(){ track.frozen = frozen; });
+    syncTrackList();
+    syncMidiStatus();
+    setStatus('「' + track.name + '」をフリーズしました。');
+  } catch (err){
+    setStatus('フリーズに失敗しました。' + err.message);
+  } finally {
+    freezePending.delete(track);
+    if (state.tracks.includes(track)) syncFreezeControls(track);
+  }
 }
 
 /* ---------- WAV書き出し ---------- */
@@ -2843,28 +3080,43 @@ function encodeWav(buffer, float = false){
   return new Blob([out.buffer], { type: 'audio/wav' });
 }
 
-function wavDuration(project, tracks){
-  var tickCount = project.stepCount * TICKS_PER_STEP;
+function wavDuration(project, tracks, loop = null){
+  var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
+  var tickCount = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
   var tickDuration = stepDur(project) / TICKS_PER_STEP;
-  var lastSound = project.stepCount * stepDur(project);
+  var lastSound = (tickCount - firstTick) * tickDuration;
   tracks.forEach(function(track){
-    if (track.type !== 'sample') return;
+    if (track.frozen || track.type !== 'sample') return;
     var sampleDuration = sampleBuffers.get(track.sample).duration;
     Object.keys(track.hits).map(Number).forEach(function(tick){
-      if (tick >= tickCount) return;
-      lastSound = Math.max(lastSound, tick * tickDuration + swingDelay(tick, project) + sampleDuration);
+      if (tick < firstTick || tick >= tickCount) return;
+      lastSound = Math.max(lastSound, (tick - firstTick) * tickDuration + swingDelay(tick, project) + sampleDuration);
     });
   });
-  return lastSound + 2.5; // 残響・ディレイの余韻
+  var duration = lastSound + 2.5; // 残響・ディレイの余韻
+  tracks.forEach(function(track){
+    if (track.frozen){
+      var buffer = frozenBuffers.get(track.frozen).full;
+      var length = project.stepCount < track.frozen.stepCount
+        ? project.stepCount * stepDur(project) : buffer.duration / frozenRate(track, project);
+      duration = Math.max(duration, length);
+    }
+  });
+  return duration;
 }
 
-function renderWav(project, tracks, totalSec, bypassMaster = false){
-  var sr = 44100;
+function renderWav(project, tracks, totalSec, bypassMaster = false, loop = null){
+  var sr = RENDER_SAMPLE_RATE;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
   var g = buildGraph(off, false, project, bypassMaster);
+  tracks.forEach(function(track){
+    if (track.frozen) startFrozenSource(off, g, track, project, 0, 0, project.stepCount * TICKS_PER_STEP);
+  });
   var tickDuration = stepDur(project) / TICKS_PER_STEP;
-  for (var tick = 0; tick < project.stepCount * TICKS_PER_STEP; tick++){
-    var time = tick * tickDuration;
+  var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
+  var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
+  for (var tick = firstTick; tick < end; tick++){
+    var time = (tick - firstTick) * tickDuration;
     scheduleAutomation(g, tick, time, project);
     scheduleTick(off, g, tick, time, project, tracks);
   }
@@ -2967,9 +3219,7 @@ async function exportStems(){
   try {
     var project = Object.assign({}, state);
     // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
-    tracks = tracks.map(function({ sample, ...track }){
-      return Object.assign(structuredClone(track), { sample: sample });
-    });
+    tracks = tracks.map(copyRenderTrack);
     var projectName = safeExportName(wavExportName());
     var totalSec = wavDuration(project, tracks);
     var files = [], directory = [], usedNames = new Set(), offset = 0;
@@ -3186,9 +3436,10 @@ function syncSourceControls(source){
   });
 }
 
-function bindSourceControls(source, controls, views){
+function bindSourceControls(source, controls, views, track = source){
   views.set(source, controls);
   ['vol', 'pan'].forEach(function(key){
+    controls[key].disabled = !!track.frozen;
     bindRange(controls[key], function(){
       var value = Number(this.value) / 100;
       if (source.automation) setAutomatableValue(source, key, value);
@@ -3225,7 +3476,7 @@ function syncMixerChannels(){
         vol: strip.querySelector('.mixer-volume'), pan: strip.querySelector('.mixer-pan'),
         volValue: strip.querySelector('.mixer-volume-value'), panValue: strip.querySelector('.mixer-pan-value'),
         meter: strip.querySelector('meter'),
-      }, stripMixerControls);
+      }, stripMixerControls, track);
       strips.appendChild(strip);
     });
   });
@@ -3345,6 +3596,7 @@ function mountTrack(track){
   trackViews.set(track, view);
   section.querySelector('h2').after($('trackActions').content.cloneNode(true));
   mountTrackEffects(track, section);
+  section.querySelector('.freeze-track').onclick = function(){ toggleTrackFreeze(track); };
   var rename = section.querySelector('.rename-track');
   var remove = section.querySelector('.delete-track');
   rename.onclick = function(){
@@ -3390,6 +3642,7 @@ function mountTrack(track){
   }
   syncTrackName(track, view);
   $('tracks').appendChild(section);
+  syncFreezeControls(track);
   if (!shortcutTrack) setShortcutTrack(track);
   section.addEventListener('focusin', function(e){
     setShortcutTrack(track);
@@ -3532,6 +3785,7 @@ function writeTrackEvent(track, event, tick, add){
 
 function editSelectedEvents(duplicate){
   var track = shortcutTrack;
+  if (track.frozen) return;
   var snap = state.gridSnap;
   var events = trackEvents(track);
   var selected = events.filter(function(event){
@@ -3582,10 +3836,10 @@ function handleShortcut(e){
   } else if (plain && e.key === '?'){
     e.preventDefault();
     if (!e.repeat) $('btnShortcutHelp').click();
-  } else if (shortcutTrack && plain && Object.hasOwn(arrowOffsets, e.key) && !active.matches('select, input')){
+  } else if (shortcutTrack && !shortcutTrack.frozen && plain && Object.hasOwn(arrowOffsets, e.key) && !active.matches('select, input')){
     e.preventDefault();
     moveSelection(e.key, e.shiftKey);
-  } else if (shortcutTrack && !e.shiftKey &&
+  } else if (shortcutTrack && !shortcutTrack.frozen && !e.shiftKey &&
              (command && (key === 'a' || key === 'd') ||
               plain && (key === 'delete' || key === 'backspace'))){
     e.preventDefault();
@@ -3623,7 +3877,7 @@ function bind(){
   };
   $('btnAutomationClear').onclick = trackEdit(function(){
     if (automationWriting) stopAutomationWrite();
-    state.tracks.forEach(function(track){ track.automation = {}; });
+    state.tracks.forEach(function(track){ if (!track.frozen) track.automation = {}; });
     refreshAutomation();
     syncAutomationControls();
   });
