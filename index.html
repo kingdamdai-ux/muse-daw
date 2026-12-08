@@ -62,6 +62,13 @@
   .eq-key{color:var(--muted);font-size:12px}
   .eq-key span{color:var(--accent)}
   .eq-key span+span{color:var(--accent2);margin-left:12px}
+  .arrangement-scroll{overflow-x:auto;margin:0 0 10px}
+  .arrangement-grid{display:grid;grid-auto-flow:row dense;gap:4px;min-width:max-content}
+  .arrangement-bar{color:var(--muted);text-align:center;border-bottom:1px solid var(--line)}
+  .arrangement-marker{min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap;border-left:5px solid var(--marker-color)}
+  #sectionDialog{width:min(460px, calc(100% - 48px))}
+  #sectionDialog .row{gap:8px 12px;margin-top:10px}
   /* ステップ表示 */
   .steps{display:flex;gap:4px;margin-top:10px;overflow-x:auto}
   .steps i{flex:none;width:18px;height:18px;border-radius:50%;background:#2a2f3a;display:block}
@@ -362,6 +369,18 @@
       <span role="status"></span>
     </div>
   </template>
+  <section id="arrangement" aria-labelledby="arrangementTitle">
+    <h2 id="arrangementTitle">アレンジメント</h2>
+    <div class="arrangement-scroll">
+      <div id="markerRow" class="arrangement-grid" role="group" aria-label="小節とセクションマーカー"></div>
+    </div>
+    <div class="row">
+      <button id="btnSectionAdd">セクションを追加</button>
+      <button id="btnSectionEdit" disabled>セクションを編集</button>
+      <button id="btnSectionLoop" aria-pressed="false" disabled>セクションループ</button>
+      <button id="btnSectionWav" disabled>セクションをWAV出力</button>
+    </div>
+  </section>
   <div id="tracks"></div>
 
   <template id="sampleTrackTemplate">
@@ -593,10 +612,32 @@
   </form>
 </dialog>
 
+<dialog id="sectionDialog" aria-labelledby="sectionTitle">
+  <h2 id="sectionTitle">セクション</h2>
+  <form id="sectionForm">
+    <div class="row">
+      <label>名前 <input id="sectionName" type="text" maxlength="80" required autofocus></label>
+      <label>色 <input id="sectionColor" type="color" value="#4cc2ff"></label>
+    </div>
+    <div class="row">
+      <label>開始小節 <select id="sectionStart"></select></label>
+      <label>終了小節（含む） <select id="sectionEnd"></select></label>
+    </div>
+    <p id="sectionError" role="alert" hidden></p>
+    <div class="row">
+      <button class="primary" type="submit">保存</button>
+      <button id="btnSectionDelete" class="danger" type="button">削除</button>
+      <button id="btnSectionCancel" type="button">キャンセル</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="shortcutHelp" aria-labelledby="shortcutTitle">
   <h2 id="shortcutTitle">キーボードショートカット</h2>
   <dl>
     <dt><kbd>Space</kbd></dt><dd>再生／停止</dd>
+    <dt><kbd>J／K</kbd></dt><dd>前／次のセクションにジャンプ</dd>
+    <dt><kbd>L</kbd></dt><dd>選択中のセクションのループを切り替え</dd>
     <dt><kbd>Ctrl／Cmd+Z</kbd></dt><dd>元に戻す</dd>
     <dt><kbd>Ctrl／Cmd+Shift+Z</kbd></dt><dd>やり直す</dd>
     <dt><kbd>Ctrl／Cmd+D</kbd></dt><dd>選択中のノート／ヒットを右隣に複製</dd>
@@ -894,6 +935,8 @@ var grooveTrack = null;
 var state = {
   stepCount: DEFAULT_STEPS,
   gridSnap: TICKS_PER_STEP,
+  sections: [],
+  sectionLoop: null,
   loop: null,
   harmony: Object.assign({}, DEFAULT_HARMONY),
   bpm: 120, swing: DEFAULT_SWING, humanize: DEFAULT_HUMANIZE, master: 0.8,
@@ -1239,7 +1282,7 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
   stopVoices(t + dur + release + 0.03);
 }
 
-function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY){
+function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain){
   var bass = track.type === 'bass';
   var softness = (MAX_VELOCITY - velocity) / (MAX_VELOCITY - 1);
   var tone = track.windTone;
@@ -1249,7 +1292,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   if (duration !== null) extraAttack = Math.min(extraAttack, Math.max(0, duration - 0.048));
   var attack = (tone ? tone.attack / 1000 : 0.008) + extraAttack;
   if (tone && duration !== null) attack = Math.min(attack, duration * 0.8);
-  return playSynth(c, g.inputs.get(track).gain, midi, time, duration,
+  return playSynth(c, dest, midi, time, duration,
                    bass ? 'triangle' : track.waveform, cutoff, tone?.resonance ?? (bass ? 0.7 : 4),
                    velocity, attack, track.quality, tone);
 }
@@ -1881,7 +1924,7 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
       var partSolo = hasPartSolo(track);
       track.parts.forEach(function(part){
         if (!partAudible(part, partSolo)) return;
-        var dest = g.inputs.get(part).gain;
+        var dest = sequenceDestination(c, g.inputs.get(part).gain);
         forEachDrumHitAtTick(part, tick, function(position){
           forEachDrumStrike(project, track, part, position, firstTick, endTick, pass, function(strike, velocity){
             playDrum(c, dest, part.id, Math.max(c.currentTime, time + (strike - tick) * tickDuration), velocity);
@@ -1901,7 +1944,8 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
       forEachNote(track, function(midi, position, velocity){
         if (position < tick || position >= tick + 1) return;
         playPitchedNote(c, g, track, midi, startTime(midi, position), duration * 0.95,
-          grooveVelocity(project, track, midi, position, velocity));
+          grooveVelocity(project, track, midi, position, velocity),
+          sequenceDestination(c, g.inputs.get(track).gain));
       }, notes);
     }
   });
@@ -2629,6 +2673,66 @@ function bindReferenceControls(){
 /* ---------- スケジューラ ---------- */
 var playing = false, currentTick = 0, nextTime = 0, timer = null;
 var countingIn = false;
+var pendingSeek = null;
+var sequenceBuses = new Map();
+
+function sequenceDestination(c, dest){
+  if (c !== ctx) return dest;
+  var bus = sequenceBuses.get(dest);
+  if (!bus){
+    bus = c.createGain();
+    bus.connect(dest);
+    sequenceBuses.set(dest, bus);
+  }
+  return bus;
+}
+
+function disconnectSequenceBuses(){
+  sequenceBuses.forEach(function(bus){ bus.disconnect(); });
+  sequenceBuses.clear();
+}
+
+function seekToStep(step){
+  var tick = step * TICKS_PER_STEP;
+  clearStepMarks();
+  markPosition(tick);
+  if (!playing){
+    pendingSeek = tick;
+    return;
+  }
+  disconnectSequenceBuses();
+  stopSamples();
+  stopFrozenPlayback();
+  graph.resetDuck();
+  scheduledPositions.length = 0;
+  refreshAutomation();
+  currentTick = tick;
+  drumLoopPass = 0;
+  nextTime = ctx.currentTime + 0.025;
+  // 先読みしたクリックやカウントインを切断する。
+  metronomeGate.disconnect();
+  clickVolume.disconnect();
+  connectMetronome();
+  if (countingIn){
+    countingIn = false;
+    referenceStartTime = nextTime;
+    stopReference();
+    setLoudnessSession(nextTime);
+    startReference(nextTime);
+    syncAutomationControls();
+    syncMidiStatus();
+    $('btnPlay').textContent = '▶ 再生中…';
+  }
+  schedulerTick();
+}
+
+function connectMetronome(){
+  clickVolume = ctx.createGain();
+  metronomeGate = ctx.createGain();
+  metronomeGate.connect(clickVolume);
+  clickVolume.connect(ctx.destination);
+  updateClickLevels();
+}
 var clickVolume = null, metronomeGate = null;
 var markedStep = -1, markedColumn = -1;
 
@@ -2706,14 +2810,12 @@ function startPlay(){
   playing = true;
   drumLoopPass = 0;
   scheduledPositions.length = 0;
-  currentTick = loopStartTick();
+  currentTick = pendingSeek ?? loopStartTick();
+  pendingSeek = null;
+  if (currentTick < loopStartTick() || currentTick >= loopEndTick()) currentTick = loopStartTick();
   nextTime = ctx.currentTime + 0.06;
   // クリックはライブ再生専用。書き出しに使うグラフには接続しない。
-  clickVolume = ctx.createGain();
-  metronomeGate = ctx.createGain();
-  metronomeGate.connect(clickVolume);
-  clickVolume.connect(ctx.destination);
-  updateClickLevels();
+  connectMetronome();
 
   countingIn = state.metronome.countIn;
   if (countingIn){
@@ -2735,6 +2837,8 @@ function startPlay(){
 }
 function stopPlay(){
   playing = false;
+  pendingSeek = null;
+  disconnectSequenceBuses();
   referenceStartTime = null;
   stopReference();
   if (reference) syncReferenceMonitor();
@@ -3511,6 +3615,7 @@ function refreshGridControls(){
 
 function refreshLoopControls(){
   syncLoopControls();
+  syncSectionActions();
   markedStep = -1;
   buildStepDots();
 }
@@ -3556,8 +3661,221 @@ function refreshSequence(){
   select.value = String(state.stepCount);
   syncRepeatRange();
   syncRepeatActions();
+  refreshArrangement();
   refreshLoopControls();
   refreshGridControls();
+}
+
+/* ---------- アレンジメント ---------- */
+var selectedSection = null;
+var editedSection = null;
+var sectionControls = {
+  dialog: /** @type {HTMLDialogElement} */ ($('sectionDialog')),
+  name: /** @type {HTMLInputElement} */ ($('sectionName')),
+  color: /** @type {HTMLInputElement} */ ($('sectionColor')),
+  start: /** @type {HTMLSelectElement} */ ($('sectionStart')),
+  end: /** @type {HTMLSelectElement} */ ($('sectionEnd')),
+  buttons: /** @type {HTMLButtonElement[]} */ (['btnSectionEdit', 'btnSectionWav', 'btnSectionLoop'].map($)),
+};
+
+function barCount(steps){
+  return Math.ceil(steps / DEFAULT_STEPS);
+}
+
+function validSection(section, steps){
+  return !!section && typeof section.name === 'string' && !!section.name.trim() &&
+    section.name.length <= 80 && typeof section.color === 'string' && /^#[0-9a-f]{6}$/i.test(section.color) &&
+    Number.isInteger(section.startBar) && Number.isInteger(section.endBar) &&
+    section.startBar >= 1 && section.startBar <= section.endBar && section.endBar <= barCount(steps);
+}
+
+function sectionRange(section, steps){
+  return { start: (section.startBar - 1) * DEFAULT_STEPS, end: Math.min(section.endBar * DEFAULT_STEPS, steps) - 1 };
+}
+
+function matchesSectionLoop(project, steps){
+  if (!Number.isInteger(project.sectionLoop) || project.sectionLoop < 0 ||
+      !Array.isArray(project.sections) || !validSection(project.sections[project.sectionLoop], steps) ||
+      !validLoop(project.loop, steps)) return false;
+  var range = sectionRange(project.sections[project.sectionLoop], steps);
+  return project.loop.start === range.start && project.loop.end === range.end;
+}
+
+function orderedSections(){
+  return state.sections.map(function(section, index){ return { section: section, index: index }; })
+    .sort(function(a, b){ return a.section.startBar - b.section.startBar || a.section.endBar - b.section.endBar; });
+}
+
+function syncSectionActions(){
+  var loop = selectedSection !== null && state.sectionLoop === selectedSection;
+  $('markerRow').querySelectorAll('button').forEach(function(button){
+    var index = Number(button.dataset.section);
+    button.setAttribute('aria-pressed', String(index === selectedSection));
+    button.classList.toggle('active', index === selectedSection);
+  });
+  sectionControls.buttons.forEach(function(button){ button.disabled = selectedSection === null; });
+  $('btnSectionLoop').setAttribute('aria-pressed', String(loop));
+  $('btnSectionLoop').classList.toggle('active', loop);
+  $('btnSectionLoop').textContent = loop ? 'セクションループ解除' : 'セクションループ';
+}
+
+function refreshArrangement(){
+  var row = $('markerRow');
+  var bars = barCount(state.stepCount);
+  row.replaceChildren();
+  row.style.gridTemplateColumns = 'repeat(' + bars + ', minmax(64px, 1fr))';
+  for (var bar = 1; bar <= bars; bar++){
+    var label = document.createElement('span');
+    label.className = 'arrangement-bar';
+    label.textContent = String(bar);
+    label.style.gridRow = '1';
+    row.appendChild(label);
+  }
+  orderedSections().forEach(function({ section, index }){
+    var marker = document.createElement('button');
+    marker.className = 'arrangement-marker';
+    marker.style.gridColumn = section.startBar + ' / ' + (section.endBar + 1);
+    marker.style.setProperty('--marker-color', section.color);
+    marker.dataset.section = String(index);
+    marker.textContent = section.name;
+    marker.title = section.name + '（' + section.startBar + '–' + section.endBar + '小節）';
+    marker.setAttribute('aria-label', marker.title);
+    marker.onclick = function(){ jumpToSection(index); };
+    row.appendChild(marker);
+  });
+  syncSectionActions();
+}
+
+function clearSectionLoop(){
+  state.sectionLoop = null;
+  state.loop = null;
+}
+
+function jumpToSection(index){
+  selectedSection = index;
+  var section = state.sections[index];
+  var step = sectionRange(section, state.stepCount).start;
+  if (state.loop && (step < state.loop.start || step > state.loop.end)){
+    editProject(clearSectionLoop);
+    refreshLoopControls();
+  } else {
+    syncSectionActions();
+  }
+  seekToStep(step);
+  setStatus('「' + section.name + '」の先頭に移動しました。');
+}
+
+function jumpAdjacentSection(direction){
+  var order = orderedSections();
+  if (!order.length) return;
+  var position = order.findIndex(function(item){ return item.index === selectedSection; });
+  var next = position < 0 ? (direction > 0 ? 0 : order.length - 1) :
+    (position + direction + order.length) % order.length;
+  var focusedMarker = document.activeElement.matches('.arrangement-marker');
+  jumpToSection(order[next].index);
+  var marker = $('markerRow').querySelector('[data-section="' + selectedSection + '"]');
+  if (focusedMarker && marker instanceof HTMLButtonElement) marker.focus();
+}
+
+function toggleSectionLoop(){
+  if (selectedSection === null) return;
+  var enabling = state.sectionLoop !== selectedSection;
+  editProject(function(){
+    if (enabling){
+      state.sectionLoop = selectedSection;
+      state.loop = sectionRange(state.sections[selectedSection], state.stepCount);
+    } else {
+      clearSectionLoop();
+    }
+  });
+  refreshLoopControls();
+  if (enabling) seekToStep(state.loop.start);
+}
+
+function resizeArrangement(){
+  var selected = state.sections[selectedSection];
+  var looped = state.sections[state.sectionLoop];
+  var bars = barCount(state.stepCount);
+  state.sections = state.sections.filter(function(section){ return section.startBar <= bars; });
+  state.sections.forEach(function(section){ section.endBar = Math.min(section.endBar, bars); });
+  var index = state.sections.indexOf(selected);
+  selectedSection = index < 0 ? null : index;
+  if (looped){
+    var loopIndex = state.sections.indexOf(looped);
+    if (loopIndex < 0) clearSectionLoop();
+    else {
+      state.sectionLoop = loopIndex;
+      state.loop = sectionRange(looped, state.stepCount);
+    }
+  }
+}
+
+function openSectionEditor(index){
+  editedSection = index;
+  var section = state.sections[index];
+  var bar = markedStep < 0 ? 1 : Math.floor(markedStep / DEFAULT_STEPS) + 1;
+  $('sectionTitle').textContent = section ? 'セクションを編集' : 'セクションを追加';
+  sectionControls.name.value = section?.name ?? '';
+  sectionControls.color.value = section?.color ?? '#4cc2ff';
+  [sectionControls.start, sectionControls.end].forEach(function(select){
+    select.replaceChildren();
+    for (var number = 1; number <= barCount(state.stepCount); number++){
+      select.add(new Option(String(number), String(number)));
+    }
+  });
+  sectionControls.start.value = String(section?.startBar ?? bar);
+  sectionControls.end.value = String(section?.endBar ?? bar);
+  $('sectionError').hidden = true;
+  $('btnSectionDelete').hidden = !section;
+  sectionControls.dialog.showModal();
+}
+
+function bindArrangement(){
+  $('btnSectionAdd').onclick = function(){ openSectionEditor(null); };
+  $('btnSectionEdit').onclick = function(){ openSectionEditor(selectedSection); };
+  $('btnSectionLoop').onclick = toggleSectionLoop;
+  $('btnSectionWav').onclick = function(){ void exportWav(state.sections[selectedSection]); };
+  $('btnSectionCancel').onclick = function(){ sectionControls.dialog.close(); };
+  $('sectionForm').onsubmit = function(event){
+    event.preventDefault();
+    var section = {
+      name: sectionControls.name.value.trim(),
+      color: sectionControls.color.value,
+      startBar: Number(sectionControls.start.value),
+      endBar: Number(sectionControls.end.value),
+    };
+    if (!validSection(section, state.stepCount)){
+      $('sectionError').textContent = '名前を入力し、開始小節を終了小節以前に設定してください。';
+      $('sectionError').hidden = false;
+      return;
+    }
+    var loopChanged = false;
+    editProject(function(){
+      selectedSection = editedSection ?? state.sections.length;
+      state.sections[selectedSection] = section;
+      if (state.sectionLoop === selectedSection){
+        var range = sectionRange(section, state.stepCount);
+        loopChanged = state.loop.start !== range.start || state.loop.end !== range.end;
+        state.loop = range;
+      }
+    });
+    sectionControls.dialog.close();
+    refreshArrangement();
+    if (loopChanged){
+      refreshLoopControls();
+      seekToStep(state.loop.start);
+    }
+  };
+  $('btnSectionDelete').onclick = trackEdit(function(){
+    state.sections.splice(editedSection, 1);
+    if (state.sectionLoop === editedSection) clearSectionLoop();
+    else if (state.sectionLoop !== null && state.sectionLoop > editedSection) state.sectionLoop--;
+    selectedSection = null;
+    sectionControls.dialog.close();
+    refreshArrangement();
+    refreshLoopControls();
+    $('btnSectionAdd').focus();
+  });
 }
 
 /* ---------- プロジェクト保存 ---------- */
@@ -3638,6 +3956,8 @@ function projectSnapshot(){
     midiEnabled: state.midiEnabled,
     gridSnap: state.gridSnap,
     loop: state.loop ? Object.assign({}, state.loop) : null,
+    sections: state.sections.map(function(section){ return { ...section }; }),
+    sectionLoop: state.sectionLoop,
     bpm: state.bpm, swing: state.swing, humanize: state.humanize, master: state.master,
     quality: { ...state.quality },
     wavFormat: state.wavFormat,
@@ -3692,6 +4012,8 @@ function restoreNotes(track, tickScale){
 
 function applyProject(p){
   graph?.resetDuck();
+  disconnectSequenceBuses();
+  pendingSeek = null;
   if (aiControls.dialog.open) aiControls.dialog.close();
   aiComparison = null;
   syncAiComparison();
@@ -3708,6 +4030,9 @@ function applyProject(p){
   state.stepCount = validStepCount(p.stepCount) ? p.stepCount : DEFAULT_STEPS;
   state.gridSnap = GRID_SNAP_OPTIONS.includes(p.gridSnap) ? p.gridSnap : TICKS_PER_STEP;
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
+  state.sections = (p.sections ?? []).map(function(section){ return { ...section }; });
+  state.sectionLoop = matchesSectionLoop(p, state.stepCount) ? p.sectionLoop : null;
+  selectedSection = state.sectionLoop;
   state.bpm = p.bpm; state.swing = p.swing ?? DEFAULT_SWING; state.master = p.master;
   state.humanize = p.humanize ?? DEFAULT_HUMANIZE;
   grooveTrack = null;
@@ -4051,6 +4376,12 @@ function parseProject(json){
       (project.gridSnap !== undefined && !GRID_SNAP_OPTIONS.includes(project.gridSnap)) ||
       (project.loop != null && !validLoop(project.loop, legacy ? DEFAULT_STEPS : project.stepCount))){
     throw new Error('グリッドまたはループ範囲の設定が不正です。');
+  }
+  var steps = legacy ? DEFAULT_STEPS : project.stepCount;
+  if ((project.sections !== undefined && (!Array.isArray(project.sections) ||
+      !project.sections.every(function(section){ return validSection(section, steps); }))) ||
+      (project.sectionLoop != null && !matchesSectionLoop(project, steps))){
+    throw new Error('アレンジメントの設定が不正です。');
   }
   var storedPositions = tickFormat ? MAX_TICKS : legacy ? DEFAULT_STEPS : LEGACY_MAX_STEPS;
   var allowLegacyDrumLength = tickFormat && project.stepCount <= LEGACY_MAX_STEPS;
@@ -4797,7 +5128,7 @@ function wavDuration(project, tracks, loop = null){
   }
   var duration = lastSound + tail;
   tracks.forEach(function(track){
-    if (track.frozen){
+    if (track.frozen && !loop){
       var buffer = frozenBuffers.get(track.frozen).full;
       var length = project.stepCount < track.frozen.stepCount
         ? project.stepCount * stepDur(project) : buffer.duration / frozenRate(track, project);
@@ -4812,12 +5143,15 @@ function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, trig
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
   var audioProject = routing === 'stem' ? { ...project, tracks: tracks } : project;
   var g = buildGraph(off, false, audioProject, routing);
-  tracks.forEach(function(track){
-    if (track.frozen) startFrozenSource(off, g, track, project, 0, 0, project.stepCount * TICKS_PER_STEP);
-  });
   var tickDuration = stepDur(project) / TICKS_PER_STEP;
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
   var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
+  tracks.forEach(function(track){
+    if (!track.frozen) return;
+    var frozenLoop = track.frozen.loop;
+    var useLoop = loop && frozenLoop && loop.start === frozenLoop.start && loop.end === frozenLoop.end;
+    startFrozenSource(off, g, track, project, firstTick, 0, end, !!useLoop);
+  });
   var sources = new Set(triggers);
   for (var tick = firstTick; tick < end; tick++){
     var time = (tick - firstTick) * tickDuration;
@@ -4847,14 +5181,15 @@ function safeExportName(name){
   return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
 }
 
-async function exportWav(){
+async function exportWav(section = null){
   setStatus('WAVを書き出しています…');
   try {
     var tracks = audibleTracks(state.tracks);
-    var totalSec = wavDuration(state, tracks);
+    var range = section ? sectionRange(section, state.stepCount) : null;
+    var totalSec = wavDuration(state, tracks, range);
     var format = state.wavFormat === 'pcm24' ? 'pcm24' : 'pcm16';
-    var buffer = await renderWav(state, tracks, totalSec);
-    var name = safeExportName(wavExportName()) + '.wav';
+    var name = safeExportName(wavExportName() + (section ? '_' + section.name : '')) + '.wav';
+    var buffer = await renderWav(state, tracks, totalSec, 'mix', range);
     downloadWavExport(encodeWav(buffer, format), name);
     setStatus('WAVを書き出しました（' + name + '、約' + totalSec.toFixed(1) + '秒）。');
   } catch (err){
@@ -6057,7 +6392,7 @@ function editSelectedEvents(duplicate){
 
 function handleShortcut(e){
   var active = document.activeElement;
-  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open || aiControls.dialog.open ||
+  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open || sectionControls.dialog.open || aiControls.dialog.open ||
       active.isContentEditable || active.matches('textarea, input:not([type=checkbox]):not([type=file])')) return;
 
   var command = e.ctrlKey !== e.metaKey;
@@ -6072,6 +6407,12 @@ function handleShortcut(e){
   } else if (plain && e.key === '?'){
     e.preventDefault();
     if (!e.repeat) $('btnShortcutHelp').click();
+  } else if (plain && !e.shiftKey && ['j', 'k', 'l'].includes(key) && !active.matches('select, input')){
+    e.preventDefault();
+    if (!e.repeat){
+      if (key === 'l') toggleSectionLoop();
+      else jumpAdjacentSection(key === 'j' ? -1 : 1);
+    }
   } else if (shortcutTrack && !shortcutTrack.frozen && plain && Object.hasOwn(arrowOffsets, e.key) && !active.matches('select, input')){
     e.preventDefault();
     moveSelection(e.key, e.shiftKey);
@@ -6086,7 +6427,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #aiPattern button, #btnQuantize, #btnHumanize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
@@ -6172,12 +6513,15 @@ function bind(){
       syncDuckControls();
     });
   });
-  $('btnExport').onclick = exportWav;
+  bindArrangement();
+  $('btnExport').onclick = function(){ void exportWav(); };
   $('btnExportStems').onclick = exportStems;
   $('btnExportMidi').onclick = exportMidi;
   $('stepCount').onchange = trackEdit(function(){
     state.stepCount = +this.value;
+    resizeArrangement();
     if (!validLoop(state.loop, state.stepCount)) state.loop = null;
+    if (pendingSeek >= state.stepCount * TICKS_PER_STEP) pendingSeek = null;
     refreshSequence();
   });
   $('gridSnap').onchange = trackEdit(function(){
@@ -6194,6 +6538,8 @@ function bind(){
       setStatus('ループ開始は終了以前のステップを選んでください。');
       return;
     }
+    state.sectionLoop = null;
+    pendingSeek = null;
     state.loop = range;
     currentTick = loopStartTick();
     setStatus('');
@@ -6201,6 +6547,7 @@ function bind(){
   });
   $('btnClearLoop').onclick = trackEdit(function(){
     state.loop = null;
+    state.sectionLoop = null;
     setStatus('');
     refreshLoopControls();
   });
