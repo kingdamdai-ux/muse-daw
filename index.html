@@ -53,6 +53,9 @@
   .quality-controls .row{gap:8px 16px}
   .quality-controls .unison-controls{margin-top:8px}
   .quality-controls output{color:var(--text)}
+  .track-inserts{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .track-inserts summary{cursor:pointer}
+  .track-insert-settings{min-width:0;margin:8px 0;padding:8px;border:1px solid var(--line)}
   .track-eq{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
   .track-eq summary{cursor:pointer}
   .eq-chart{display:block;width:100%;height:160px;margin:8px 0}
@@ -628,6 +631,9 @@
           <div class="eq-bands"></div>
         </fieldset>
       </details>
+      <details class="track-inserts">
+        <summary>ディストーション／ビットクラッシャー／フェイザー</summary>
+      </details>
       <label class="ctl"><span>リバーブセンド <strong>0%</strong></span>
         <input type="range" name="reverbSend" min="0" max="100" value="0"></label>
       <label class="ctl"><span>ディレイセンド <strong>0%</strong></span>
@@ -1125,9 +1131,38 @@ function supportsMidiLanes(track){
 
 var AUTOMATION_KEYS = ['vol', 'pan', ...SEND_KEYS];
 
+// Each parameter specifies its label, default, minimum, maximum, step and unit.
+var TRACK_INSERTS = {
+  distortion: { label: 'ディストーション', controls: {
+    drive: ['ドライブ量', 12, 0, 36, 1, ' dB'],
+    tone: ['トーン', 5000, 300, 12000, 100, ' Hz'],
+  }},
+  bitcrusher: { label: 'ビットクラッシャー', controls: {
+    bits: ['ビット深度', 8, 2, 16, 1, ' bit'],
+    reduction: ['サンプルレート低減量', 4, 1, 32, 1, ' 倍'],
+  }},
+  phaser: { label: 'フェイザー', controls: {
+    rate: ['レート', 0.5, 0.1, 5, 0.1, ' Hz'],
+    depth: ['デプス', 70, 0, 100, 1, '%'],
+    feedback: ['フィードバック', 25, 0, 80, 1, '%'],
+  }},
+};
+
+function defaultTrackInserts(){
+  return Object.fromEntries(Object.entries(TRACK_INSERTS).map(function([key, effect]){
+    var values = { enabled: false };
+    Object.entries(effect.controls).forEach(function([param, [, initial]]){ values[param] = initial; });
+    return [key, values];
+  }));
+}
+
+function usesTrackInserts(track){
+  return !track.frozen && Object.values(track.inserts).some(effect => effect.enabled);
+}
+
 function createTrack(type){
   var track = { type: type, name: TRACK_NAMES[type], mute: false, solo: false,
-                quality: { ...QUALITY_DEFAULTS }, eq: normalizeEq(), reverbSend: 0, delaySend: 0,
+                quality: { ...QUALITY_DEFAULTS }, eq: normalizeEq(), inserts: defaultTrackInserts(), reverbSend: 0, delaySend: 0,
                 vol: 1, pan: 0, automation: {} };
   if (type === 'drum') track.parts = emptyDrums();
   else if (type === 'sample') track.hits = {};
@@ -2014,7 +2049,108 @@ function frozenFaderGain(track){
   return track.freezeFader > 0 ? track.vol / track.freezeFader : 1;
 }
 
-function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
+function trackInsertWorklet(){
+  class TrackInsertProcessor extends AudioWorkletProcessor {
+    static get parameterDescriptors(){
+      var descriptors = [];
+      for (var [key, effect] of Object.entries(TRACK_INSERTS)){
+        descriptors.push({ name: key, defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' });
+        for (var [param, [, defaultValue, minValue, maxValue]] of Object.entries(effect.controls)){
+          descriptors.push({ name: key + '.' + param, defaultValue, minValue, maxValue, automationRate: 'k-rate' });
+        }
+      }
+      return descriptors;
+    }
+    constructor(){
+      super();
+      this.phase = 0;
+      this.holdFrames = 0;
+      this.channels = Array.from({ length: 2 }, () => ({
+        tone: 0, held: 0, feedback: 0, allpass: new Float64Array(4),
+      }));
+    }
+    process(inputs, outputs, params){
+      var input = inputs[0], output = outputs[0];
+      var distortion = params.distortion[0] === 1;
+      var crusher = params.bitcrusher[0] === 1;
+      var phaser = params.phaser[0] === 1;
+      var drive = 10 ** (params['distortion.drive'][0] / 20);
+      var saturation = 1 / Math.tanh(drive);
+      var tone = 1 - Math.exp(-2 * Math.PI * params['distortion.tone'][0] / sampleRate);
+      var levels = 2 ** (params['bitcrusher.bits'][0] - 1);
+      var reduction = params['bitcrusher.reduction'][0];
+      var rate = params['phaser.rate'][0] / sampleRate;
+      var depth = params['phaser.depth'][0] / 100;
+      var feedback = params['phaser.feedback'][0] / 100;
+      if (!crusher) this.holdFrames = 0;
+      if (!phaser) this.phase = 0;
+
+      for (var frame = 0; frame < output[0].length; frame++){
+        var hold = crusher && this.holdFrames > 0;
+        if (crusher) this.holdFrames = hold ? this.holdFrames - 1 : reduction - 1;
+        var coefficient;
+        if (phaser){
+          var frequency = 900 * 2 ** (2 * depth * Math.sin(this.phase * 2 * Math.PI));
+          var tangent = Math.tan(Math.PI * frequency / sampleRate);
+          coefficient = (tangent - 1) / (tangent + 1);
+          this.phase = (this.phase + rate) % 1;
+        }
+        for (var channel = 0; channel < output.length; channel++){
+          var current = this.channels[channel];
+          var sample = input[channel]?.[frame] ?? 0;
+          if (distortion){
+            current.tone += tone * (Math.tanh(drive * sample) * saturation - current.tone);
+            sample = current.tone;
+          } else {
+            current.tone = 0;
+          }
+          if (crusher){
+            if (!hold){
+              var quantized = Math.round(sample * levels);
+              current.held = Math.max(-levels, Math.min(levels - 1, quantized)) / levels;
+            }
+            sample = current.held;
+          }
+          if (phaser){
+            var wet = sample + feedback * current.feedback;
+            for (var stage = 0; stage < current.allpass.length; stage++){
+              var filtered = coefficient * wet + current.allpass[stage];
+              current.allpass[stage] = wet - coefficient * filtered;
+              wet = filtered;
+            }
+            current.feedback = wet;
+            sample = (sample + wet) * 0.5;
+          }
+          output[channel][frame] = sample;
+        }
+      }
+      if (!phaser){
+        for (var current of this.channels){
+          current.allpass.fill(0);
+          current.feedback = 0;
+        }
+      }
+      return true;
+    }
+  }
+  registerProcessor('muse-track-inserts', TrackInsertProcessor);
+}
+
+async function loadTrackInserts(c){
+  var url = URL.createObjectURL(new Blob([
+    'var TRACK_INSERTS = ', JSON.stringify(TRACK_INSERTS), ';\n',
+    '(', trackInsertWorklet.toString(), ')();',
+  ], { type: 'text/javascript' }));
+  try {
+    await c.audioWorklet.addModule(url);
+  } catch (error){
+    throw new Error('トラックエフェクトを初期化できませんでした。', { cause: error });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function buildGraph(c, withMeters = false, project = state, routing = 'mix', insertsReady = false){
   var maximizer = null;
   var bypassMaster = routing !== 'mix';
   var mix = c.createGain();
@@ -2144,6 +2280,8 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
     duckSources.clear();
   }
 
+  var onInsertError;
+
   function addChannel(track){
     if (track.frozen){
       var playback = c.createGain();
@@ -2210,6 +2348,27 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
     var channel = channels.get(track);
     if (!channel || channel.frozen) return;
     channel.quality.apply(track.quality);
+    if (insertsReady && usesTrackInserts(track) && !channel.inserts){
+      channel.inserts = new AudioWorkletNode(c, 'muse-track-inserts', {
+        channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2],
+      });
+      channel.inserts.onprocessorerror = function(){
+        var message = '「' + track.name + '」のトラックエフェクト処理が停止しました。';
+        if (onInsertError) onInsertError(new Error(message));
+        else if (withMeters) setStatus(message);
+      };
+      channel.inserts.connect(channel.equalized);
+      channel.connected = false;
+    }
+    if (channel.inserts){
+      var parameters = channel.inserts.parameters;
+      Object.entries(track.inserts).forEach(function([key, effect]){
+        parameters.get(key).value = Number(effect.enabled);
+        Object.keys(TRACK_INSERTS[key].controls).forEach(function(param){
+          parameters.get(key + '.' + param).value = effect[param];
+        });
+      });
+    }
     var bands = track.eq.enabled ? track.eq.bands : [];
     var reconnect = bands.length !== channel.filters.length || !channel.connected;
     var filters = bands.map(function(band, index){
@@ -2235,7 +2394,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
         output.connect(filter);
         output = filter;
       });
-      output.connect(channel.equalized);
+      output.connect(channel.inserts ?? channel.equalized);
       channel.connected = true;
     }
     channel.filters = filters;
@@ -2290,6 +2449,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
         midi.channelPan.disconnect();
       }
       channel.eqInput.disconnect();
+      channel.inserts?.disconnect();
       channel.equalized.disconnect();
       channel.quality.output.disconnect();
       channel.filters.forEach(function(filter){ filter.disconnect(); });
@@ -2355,6 +2515,11 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix'){
   syncTracks();
   applyFx();
   return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx,
+           setInsertErrorHandler(handler){ onInsertError = handler; },
+           enableTrackInserts(){
+             insertsReady = true;
+             project.tracks.forEach(applyTrackFx);
+           },
            attachMaximizer(node){
              maximizer?.disconnect();
              maximizer = node;
@@ -2377,11 +2542,21 @@ function syncTrackInput(source){
   if (input.pan) input.pan.pan.value = source.pan;
 }
 
+var liveTrackInserts;
+var transportStartRequest = 0;
+
 function ensureCtx(){
   if (!ctx){
     var AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC({ sampleRate: RENDER_SAMPLE_RATE });
     graph = buildGraph(ctx, true);
+    liveTrackInserts = loadTrackInserts(ctx).then(function(){
+      graph.enableTrackInserts();
+      return true;
+    }).catch(function(error){
+      if (state.tracks.some(usesTrackInserts)) setStatus(error.message);
+      return false;
+    });
     void setupLoudness(ctx, graph.output);
     void createMaximizer(ctx).then(function(node){
       node.onprocessorerror = function(){
@@ -3679,9 +3854,18 @@ function schedulerTick(){
     }
   }
 }
-function startPlay(){
+async function startPlay(){
   ensureCtx();
   if (playing) return;
+  if (state.tracks.some(usesTrackInserts)){
+    var request = ++transportStartRequest;
+    var ready = await liveTrackInserts;
+    if (request !== transportStartRequest || playing) return;
+    if (!ready){
+      setStatus('トラックエフェクトを初期化できませんでした。');
+      return;
+    }
+  }
   playing = true;
   drumLoopPass = 0;
   scheduledPositions.length = 0;
@@ -3712,6 +3896,7 @@ function startPlay(){
   setStatus(countingIn ? 'カウントイン中です。' : '再生中です。');
 }
 function stopPlay(){
+  ++transportStartRequest;
   playing = false;
   clearPerformancePlayback();
   pendingSeek = null;
@@ -5313,7 +5498,7 @@ function projectSnapshot(project = state){
     chorus: Object.assign({}, project.chorus),
     tracks: project.tracks.map(function(track){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
-                   quality: { ...track.quality }, eq: structuredClone(track.eq), reverbSend: track.reverbSend, delaySend: track.delaySend,
+                   quality: { ...track.quality }, eq: structuredClone(track.eq), inserts: structuredClone(track.inserts), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
       if (track.midiAutomation && Object.keys(track.midiAutomation).length){
         data.midiAutomation = structuredClone(track.midiAutomation);
@@ -5425,6 +5610,7 @@ function applyProject(p){
     track.mute = !!saved.mute;
     track.solo = !!saved.solo;
     track.eq = normalizeEq(saved.eq);
+    if (saved.inserts !== undefined) track.inserts = structuredClone(saved.inserts);
     Object.assign(track.quality, saved.quality);
     track.reverbSend = saved.reverbSend ?? 0;
     track.delaySend = saved.delaySend ?? (p.delayDivision === undefined && p.delayTime !== undefined ? 1 : 0);
@@ -5770,6 +5956,7 @@ function restoreHistory(from, to, message){
   var trackIndex = state.tracks.indexOf(shortcutTrack);
   var eqIndex = state.tracks.indexOf(activeEqView?.track);
   var grooveIndex = state.tracks.indexOf(grooveTrack);
+  var openTrackInserts = state.tracks.map(track => trackViews.get(track).section.querySelector('.track-inserts').open);
   var openMidiLanes = state.tracks.map(function(track){
     var lane = trackViews.get(track).midiLane;
     return lane?.editor.open ? { type: track.type, controller: lane.controller.value } : null;
@@ -5780,6 +5967,9 @@ function restoreHistory(from, to, message){
   to.push(historySnapshot());
   var entry = from.pop();
   applyProject(entry.project);
+  state.tracks.forEach(function(track, index){
+    if (openTrackInserts[index]) trackViews.get(track).section.querySelector('.track-inserts').open = true;
+  });
   openMidiLanes.forEach(function(saved, index){
     var track = state.tracks[index];
     if (!saved || track?.type !== saved.type) return;
@@ -5839,6 +6029,7 @@ async function renderProjectList(){
         var record = await projectStorage('readonly', function(store){ return store.get(name); });
         if (!record) throw new Error('保存データが見つかりません。');
         validateMixSnapshots(record.project);
+        record.project.tracks?.forEach(track => validateTrackInserts(track.inserts));
         await prepareProjectAudio(record.project);
         if (request !== projectLoadRequest) return;
         editProject(function(){ applyProject(record.project); });
@@ -5869,6 +6060,26 @@ async function renderProjectList(){
 /* ---------- プロジェクトのJSON入出力 ---------- */
 function inRange(value, min, max){
   return Number.isFinite(value) && value >= min && value <= max;
+}
+function validateTrackInserts(inserts){
+  if (inserts === undefined) return;
+  if (!inserts || typeof inserts !== 'object' || Array.isArray(inserts) ||
+      Object.keys(inserts).length !== Object.keys(TRACK_INSERTS).length){
+    throw new Error('トラックエフェクトの設定が不正です。');
+  }
+  Object.entries(TRACK_INSERTS).forEach(function([key, effect]){
+    var values = inserts[key];
+    if (!values || typeof values.enabled !== 'boolean' ||
+        Object.keys(values).length !== Object.keys(effect.controls).length + 1){
+      throw new Error(effect.label + 'の設定が不正です。');
+    }
+    Object.entries(effect.controls).forEach(function([param, [label, , min, max, step]]){
+      var steps = Number.isFinite(values[param]) ? (values[param] - min) / step : NaN;
+      if (!inRange(values[param], min, max) || Math.abs(steps - Math.round(steps)) > 1e-8){
+        throw new Error(effect.label + 'の' + label + 'が不正です。');
+      }
+    });
+  });
 }
 function validMastering(settings){
   function validFields(values, fields){
@@ -6103,6 +6314,7 @@ function parseProject(json){
       if (!validQuality(track.quality, track.type === 'synth' || track.type === 'bass')){
         throw new Error('トラックの音質設定が不正です。');
       }
+      validateTrackInserts(track.inserts);
       if (track.eq !== undefined && !validEq(track.eq)){
         throw new Error('トラックの EQ 設定が不正です。');
       }
@@ -6145,6 +6357,8 @@ function parseProject(json){
     });
   } else {
     validateDrumParts(project.drums, storedPositions, tickFormat, allowLegacyDrumLength);
+    validateTrackInserts(project.synth?.inserts);
+    validateTrackInserts(project.bass?.inserts);
     validatePitchedTrack(project.synth, 'synth', storedPositions, tickFormat);
     if (project.bass !== undefined) validatePitchedTrack(project.bass, 'bass', storedPositions, tickFormat);
   }
@@ -6995,6 +7209,9 @@ function syncFreezeControls(track){
   if (drumKit) drumKit.disabled = frozen || pending;
   var sampleEditor = section.querySelector('.sample-editor');
   if (sampleEditor) sampleEditor.disabled = frozen || pending;
+  section.querySelectorAll('.track-insert-settings').forEach(function(settings){
+    settings.disabled = frozen || pending;
+  });
   section.querySelector('.eq-settings').disabled = frozen;
   section.querySelector('.quality-controls').disabled = frozen;
   trackViews.get(track).midiLane?.sync();
@@ -7007,6 +7224,7 @@ function freezeSettings(project, track){
   var humanize = grooveHumanize(project, track);
   var groove = grooveSettings(project, track);
   return JSON.stringify([
+    track.inserts,
     groove.enabled && groove.amount ? groove : null,
     project.bpm, project.midiTempos, grooveSwing(project, track), humanize.enabled && humanize.amount ? humanize : null,
     project.stepCount, project.loop, project.automationEnabled,
@@ -7284,7 +7502,9 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
   var audioProject = routing === 'stem' ? { ...project, tracks: tracks }
     : useMaximizer ? { ...project, mastering: structuredClone(settings) } : project;
-  var g = buildGraph(off, false, audioProject, routing);
+  var insertsReady = audioProject.tracks.some(usesTrackInserts);
+  if (insertsReady) await loadTrackInserts(off);
+  var g = buildGraph(off, false, audioProject, routing, insertsReady);
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
   var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
   tracks.forEach(function(track){
@@ -7303,11 +7523,14 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
     scheduleMidiAutomation(g, tick, time, audioProject);
     scheduleTick(off, g, tick, time, project, tracks, firstTick, end);
   }
-  if (!useMaximizer) return off.startRendering();
-  var maximizer = await createMaximizer(off);
-  g.attachMaximizer(maximizer);
+  if (!useMaximizer && !insertsReady) return off.startRendering();
+  var maximizer = useMaximizer ? await createMaximizer(off) : null;
+  if (maximizer) g.attachMaximizer(maximizer);
   var failed = new Promise(function(_, reject){
-    maximizer.onprocessorerror = () => reject(new Error('マキシマイザーの書き出し処理が停止しました。'));
+    g.setInsertErrorHandler(reject);
+    if (maximizer){
+      maximizer.onprocessorerror = () => reject(new Error('マキシマイザーの書き出し処理が停止しました。'));
+    }
   });
   return Promise.race([off.startRendering(), failed]);
 }
@@ -8454,8 +8677,56 @@ function mountWindControls(track, controls, syncExpression){
   sync();
 }
 
+function mountTrackInserts(track, editor){
+  Object.entries(TRACK_INSERTS).forEach(function([key, effect]){
+    var values = track.inserts[key];
+    var settings = document.createElement('fieldset');
+    settings.className = 'track-insert-settings row';
+    var legend = document.createElement('legend');
+    legend.textContent = effect.label;
+    var toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.checked = values.enabled;
+    var enabled = document.createElement('label');
+    enabled.append(toggle, ' ' + effect.label + 'を有効にする');
+    toggle.onchange = trackEdit(function(){
+      if (settings.disabled) return;
+      values.enabled = toggle.checked;
+      graph?.applyTrackFx(track);
+    });
+    settings.append(legend, enabled);
+
+    Object.entries(effect.controls).forEach(function([param, [name, , min, max, step, unit]]){
+      var label = document.createElement('label');
+      label.className = 'ctl';
+      var caption = document.createElement('span');
+      var display = document.createElement('strong');
+      var input = document.createElement('input');
+      input.type = 'range';
+      input.min = min;
+      input.max = max;
+      input.step = step;
+      input.value = values[param];
+      input.setAttribute('aria-label', effect.label + 'の' + name);
+      function updateDisplay(){ display.textContent = values[param] + unit; }
+      updateDisplay();
+      caption.append(name + ' ', display);
+      label.append(caption, input);
+      settings.appendChild(label);
+      bindRange(input, function(){
+        if (settings.disabled) return;
+        values[param] = Number(input.value);
+        updateDisplay();
+        graph?.applyTrackFx(track);
+      });
+    });
+    editor.appendChild(settings);
+  });
+}
+
 function mountTrackEffects(track, section){
   var effects = $('trackEffects').content.firstElementChild.cloneNode(true);
+  mountTrackInserts(track, effects.querySelector('.track-inserts'));
   mountTrackEq(track, effects);
   SEND_KEYS.forEach(function(key){
     var send = effects.querySelector('[name="' + key + '"]');
@@ -9081,7 +9352,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
