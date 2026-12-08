@@ -44,6 +44,15 @@
   .presets{margin-top:12px;gap:8px}
   .ctl output,.track-fx strong{color:var(--text);font-weight:bold}
   .track-fx{margin-bottom:10px}
+  .track-eq{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .track-eq summary{cursor:pointer}
+  .eq-chart{display:block;width:100%;height:160px;margin:8px 0}
+  .eq-settings,.eq-band{min-width:0;margin:8px 0;padding:6px 8px;border:1px solid var(--line)}
+  .eq-band.row{gap:6px 12px}
+  .eq-band input{width:8ch;color:var(--text);background:var(--bg);border:1px solid var(--line);padding:4px}
+  .eq-key{color:var(--muted);font-size:12px}
+  .eq-key span{color:var(--accent)}
+  .eq-key span+span{color:var(--accent2);margin-left:12px}
   /* ステップ表示 */
   .steps{display:flex;gap:4px;margin-top:10px;overflow-x:auto}
   .steps i{flex:none;width:18px;height:18px;border-radius:50%;background:#2a2f3a;display:block}
@@ -376,12 +385,18 @@
 
   <template id="trackEffects">
     <div class="row track-fx" role="group" aria-label="トラック EQ・センドリバーブ">
-      <label class="ctl"><span>EQ 低域 <strong>0 dB</strong></span>
-        <input type="range" name="low" min="-12" max="12" value="0"></label>
-      <label class="ctl"><span>EQ 中域 <strong>0 dB</strong></span>
-        <input type="range" name="mid" min="-12" max="12" value="0"></label>
-      <label class="ctl"><span>EQ 高域 <strong>0 dB</strong></span>
-        <input type="range" name="high" min="-12" max="12" value="0"></label>
+      <details class="track-eq" name="track-eq">
+        <summary>パラメトリックEQ</summary>
+        <canvas class="eq-chart" height="160" role="img" aria-label="EQカーブとリアルタイム周波数スペクトラム"></canvas>
+        <div class="eq-key"><span>EQカーブ（左軸）</span><span>出力スペクトラム（右軸）</span></div>
+        <fieldset class="eq-settings" aria-label="EQ設定">
+          <div class="row">
+            <label><input type="checkbox" name="eqEnabled"> EQを有効にする</label>
+            <button type="button" class="eq-add">バンドを追加</button>
+          </div>
+          <div class="eq-bands"></div>
+        </fieldset>
+      </details>
       <label class="ctl"><span>リバーブセンド <strong>0%</strong></span>
         <input type="range" name="reverbSend" min="0" max="100" value="0"></label>
     </div>
@@ -524,18 +539,49 @@ var TRACK_NAMES = { drum: 'ドラム', synth: 'シンセ', bass: 'ベース', sa
 var MAX_TRACKS = 128;
 var MAX_TRACK_NAME = 80;
 
-var EQ_BANDS = [
+var LEGACY_EQ_BANDS = [
   { key: 'low', type: 'lowshelf', frequency: 200 },
   { key: 'mid', type: 'peaking', frequency: 1000 },
   { key: 'high', type: 'highshelf', frequency: 4000 },
 ];
-var DEFAULT_EQ = { low: 0, mid: 0, high: 0 };
-var MAX_EQ_GAIN = 12;
+var EQ_TYPES = {
+  highpass: 'ハイパス（ローカット）', lowpass: 'ローパス', peaking: 'ピーキング',
+  lowshelf: 'ローシェルフ', highshelf: 'ハイシェルフ',
+};
+var MAX_EQ_BANDS = 8;
+var MIN_EQ_FREQUENCY = 20, MAX_EQ_FREQUENCY = 20000, MAX_EQ_GAIN = 24;
+var MIN_EQ_Q = 0.1, MAX_EQ_Q = 18, SHELF_Q = Math.SQRT1_2;
+
+function normalizeEq(saved){
+  if (saved?.bands){
+    return { enabled: saved.enabled, bands: saved.bands.map(function({ type, frequency, gain, q }){
+      return { type: type, frequency: frequency, gain: gain, q: q };
+    }) };
+  }
+  return { enabled: true, bands: LEGACY_EQ_BANDS.map(function(band){
+    return { type: band.type, frequency: band.frequency, gain: saved?.[band.key] ?? 0,
+             q: band.type === 'peaking' ? 1 : SHELF_Q };
+  }) };
+}
+
+function validEq(eq){
+  if (!eq || typeof eq !== 'object' || Array.isArray(eq)) return false;
+  if (!Object.hasOwn(eq, 'bands') && !Object.hasOwn(eq, 'enabled')){
+    return LEGACY_EQ_BANDS.every(function(band){ return inRange(eq[band.key], -12, 12); });
+  }
+  return typeof eq.enabled === 'boolean' && Array.isArray(eq.bands) && eq.bands.length <= MAX_EQ_BANDS &&
+    eq.bands.every(function(band){
+      return band && typeof band.type === 'string' && Object.hasOwn(EQ_TYPES, band.type) &&
+        inRange(band.frequency, MIN_EQ_FREQUENCY, MAX_EQ_FREQUENCY) &&
+        inRange(band.gain, -MAX_EQ_GAIN, MAX_EQ_GAIN) && inRange(band.q, MIN_EQ_Q, MAX_EQ_Q);
+    });
+}
+
 var AUTOMATION_KEYS = ['vol', 'pan', 'reverbSend'];
 
 function createTrack(type){
   var track = { type: type, name: TRACK_NAMES[type], mute: false, solo: false,
-                eq: Object.assign({}, DEFAULT_EQ), reverbSend: 0,
+                eq: normalizeEq(), reverbSend: 0,
                 vol: 1, pan: 0, automation: {} };
   if (type === 'drum') track.parts = emptyDrums();
   else if (type === 'sample') track.hits = {};
@@ -786,6 +832,42 @@ function createLimiter(c, destination){
 }
 
 /* グラフ構築。ライブ用・オフライン用で共通。 */
+function isCutBand(type){
+  return type === 'highpass' || type === 'lowpass';
+}
+
+function configureBiquad(filter, band){
+  filter.type = band.type;
+  filter.frequency.value = band.frequency;
+  // Web Audio expects Q in dB for the pass filters and linear Q for peaking.
+  filter.Q.value = isCutBand(band.type) ? 20 * Math.log10(band.q) : band.q;
+  filter.gain.value = band.gain;
+}
+
+function createEqFilter(c, band){
+  var shelf = band.type === 'lowshelf' || band.type === 'highshelf';
+  if (!shelf || band.q === SHELF_Q){
+    var filter = c.createBiquadFilter();
+    configureBiquad(filter, band);
+    return filter;
+  }
+  // Audio EQ Cookbook shelf coefficients with alpha = sin(w0) / (2 Q).
+  // Native BiquadFilterNode shelves have a fixed slope.
+  var a = Math.pow(10, band.gain / 40);
+  var w = 2 * Math.PI * band.frequency / c.sampleRate;
+  var plus = a + 1, minus = a - 1;
+  var cos = Math.cos(w);
+  var damping = Math.sqrt(a) * Math.sin(w) / band.q;
+  if (band.type === 'lowshelf'){
+    return c.createIIRFilter(
+      [a * (plus - minus * cos + damping), 2 * a * (minus - plus * cos), a * (plus - minus * cos - damping)],
+      [plus + minus * cos + damping, -2 * (minus + plus * cos), plus + minus * cos - damping]);
+  }
+  return c.createIIRFilter(
+    [a * (plus + minus * cos + damping), -2 * a * (minus + plus * cos), a * (plus + minus * cos - damping)],
+    [plus - minus * cos + damping, 2 * (minus - plus * cos), plus - minus * cos - damping]);
+}
+
 function buildGraph(c, withMeters = false, project = state, bypassMaster = false){
   var mix = c.createGain();
   var masterMeter = null;
@@ -835,6 +917,18 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
 
   var inputs = new Map();
   var channels = new Map();
+  var spectrum = withMeters ? c.createAnalyser() : null;
+  var spectrumSource = null;
+  if (spectrum) spectrum.fftSize = EQ_FFT_SIZE;
+
+  function selectSpectrum(track){
+    var source = channels.get(track)?.output || null;
+    if (source === spectrumSource) return spectrum;
+    if (spectrumSource) spectrumSource.disconnect(spectrum);
+    if (source) source.connect(spectrum);
+    spectrumSource = source;
+    return spectrum;
+  }
 
   function trackInput(source, destination, delayDestination, sendDestination){
     var gain = c.createGain();
@@ -856,19 +950,12 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
       var playback = c.createGain();
       playback.connect(mix);
       inputs.set(track, { meter: withMeters ? stereoMeter(c, playback) : null });
-      channels.set(track, { frozen: track.frozen, playback: playback });
+      channels.set(track, { frozen: track.frozen, playback: playback, output: playback });
       return;
     }
     var sources = track.type === 'drum' ? track.parts : [track];
-    var filters = EQ_BANDS.map(function(band){
-      var filter = c.createBiquadFilter();
-      filter.type = band.type;
-      filter.frequency.value = band.frequency;
-      return filter;
-    });
-    filters[0].connect(filters[1]);
-    filters[1].connect(filters[2]);
-    var equalized = filters[2];
+    var eqInput = c.createGain();
+    var equalized = c.createGain();
     var send = c.createGain();
     send.gain.value = track.reverbSend;
     send.connect(verb);
@@ -883,18 +970,47 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
       equalized.connect(send);
     }
     sources.forEach(function(source){
-      inputs.set(source, trackInput(source, filters[0]));
+      inputs.set(source, trackInput(source, eqInput));
     });
-    channels.set(track, { sources: sources, filters: filters, send: send });
+    channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
+                          output: track.type === 'drum' ? drumBus.pan || drumBus.gain : equalized,
+                          send: send, bands: [], filters: [] });
     applyTrackFx(track);
   }
 
   function applyTrackFx(track){
     var channel = channels.get(track);
-    if (channel.frozen) return;
-    EQ_BANDS.forEach(function(band, index){
-      channel.filters[index].gain.value = track.eq[band.key];
+    if (!channel || channel.frozen) return;
+    var bands = track.eq.enabled ? track.eq.bands : [];
+    var reconnect = bands.length !== channel.filters.length || !channel.connected;
+    var filters = bands.map(function(band, index){
+      var filter = channel.filters[index];
+      var previous = channel.bands[index];
+      if (previous && previous.type === band.type && previous.frequency === band.frequency &&
+          previous.gain === band.gain && previous.q === band.q){
+        return filter;
+      }
+      var shelf = band.type === 'lowshelf' || band.type === 'highshelf';
+      if (filter instanceof BiquadFilterNode && (!shelf || band.q === SHELF_Q)){
+        configureBiquad(filter, band);
+        return filter;
+      }
+      reconnect = true;
+      return createEqFilter(c, band);
     });
+    if (reconnect){
+      channel.eqInput.disconnect();
+      channel.filters.forEach(function(filter){ filter.disconnect(); });
+      var output = channel.eqInput;
+      filters.forEach(function(filter){
+        output.connect(filter);
+        output = filter;
+      });
+      output.connect(channel.equalized);
+      channel.connected = true;
+    }
+    channel.filters = filters;
+    channel.bands = bands.map(function(band){ return { ...band }; });
   }
 
   function automationParam(track, key){
@@ -909,6 +1025,7 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
     var active = new Set(project.tracks);
     channels.forEach(function(channel, track){
       if (active.has(track) && channel.frozen === track.frozen) return;
+      if (channel.output === spectrumSource) selectSpectrum(null);
       if (channel.frozen){
         stopFrozenPlayback(track);
         channel.playback.disconnect();
@@ -928,6 +1045,8 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
         if (bus.pan) bus.pan.disconnect();
         inputs.delete(track);
       }
+      channel.eqInput.disconnect();
+      channel.equalized.disconnect();
       channel.filters.forEach(function(filter){ filter.disconnect(); });
       channel.send.disconnect();
       channels.delete(track);
@@ -969,6 +1088,7 @@ function buildGraph(c, withMeters = false, project = state, bypassMaster = false
   applyFx();
   return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx,
            applyTrackFx: applyTrackFx, automationParam: automationParam, masterMeter: masterMeter,
+           selectSpectrum: selectSpectrum,
            frozenInput: function(track){ return channels.get(track).playback; } };
 }
 
@@ -2375,7 +2495,7 @@ function projectSnapshot(){
     chorus: Object.assign({}, state.chorus),
     tracks: state.tracks.map(function(track){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
-                   eq: Object.assign({}, track.eq), reverbSend: track.reverbSend,
+                   eq: structuredClone(track.eq), reverbSend: track.reverbSend,
                    vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
       if (track.frozen) data.frozen = track.frozen;
       if (track.type === 'drum'){
@@ -2439,7 +2559,7 @@ function applyProject(p){
     track.name = saved.name ?? track.name;
     track.mute = !!saved.mute;
     track.solo = !!saved.solo;
-    Object.assign(track.eq, saved.eq);
+    track.eq = normalizeEq(saved.eq);
     track.reverbSend = saved.reverbSend ?? 0;
     track.vol = saved.vol ?? track.vol;
     track.pan = saved.pan ?? track.pan;
@@ -2545,11 +2665,14 @@ function restoreHistory(from, to, message){
   if (!from.length) return;
   ++projectLoadRequest;
   var trackIndex = state.tracks.indexOf(shortcutTrack);
+  var eqIndex = state.tracks.indexOf(activeEqView?.track);
   var focusGrid = document.activeElement.matches('.cell');
   var cursor = selectionCursor;
   var trackType = shortcutTrack?.type;
   to.push(projectSnapshot());
   applyProject(from.pop());
+  var eqTrack = state.tracks[eqIndex];
+  if (eqTrack) trackViews.get(eqTrack).section.querySelector('.track-eq').open = true;
   var track = state.tracks[trackIndex];
   if (track && track.type === trackType){
     setShortcutTrack(track);
@@ -2728,10 +2851,7 @@ function parseProject(json){
           typeof track.mute !== 'boolean' || typeof track.solo !== 'boolean'){
         throw new Error('トラックの形式が不正です。');
       }
-      if (track.eq !== undefined && (!track.eq || typeof track.eq !== 'object' ||
-          Array.isArray(track.eq) || !EQ_BANDS.every(function(band){
-            return inRange(track.eq[band.key], -MAX_EQ_GAIN, MAX_EQ_GAIN);
-          }))){
+      if (track.eq !== undefined && !validEq(track.eq)){
         throw new Error('トラックの EQ 設定が不正です。');
       }
       if (track.reverbSend !== undefined && !inRange(track.reverbSend, 0, 1)){
@@ -2985,7 +3105,8 @@ function syncFreezeControls(track){
   section.querySelectorAll('.scroll, .velocity-editor, .chord-controls').forEach(function(editor){
     editor.inert = frozen;
   });
-  section.querySelectorAll('input[type=range], select, [id$=samplePreview]').forEach(function(control){
+  section.querySelector('.eq-settings').disabled = frozen;
+  section.querySelectorAll('input[type=range], select:not(.eq-type), [id$=samplePreview]').forEach(function(control){
     if (!control.closest('.scroll, .velocity-editor')) control.disabled = frozen;
   });
 }
@@ -3498,6 +3619,13 @@ function updateMixerMeters(time){
   if (time - lastMeterFrame < 33) return;
   lastMeterFrame = time;
   readMeter($('masterMeter'), graph.masterMeter);
+  if (activeEqView?.details.open && activeEqView.details.isConnected){
+    var analyser = graph.selectSpectrum(activeEqView.track);
+    analyser.getFloatFrequencyData(eqSpectrum);
+    drawEqChart(activeEqView, eqSpectrum, analyser.context.sampleRate / analyser.fftSize);
+  } else {
+    graph.selectSpectrum(null);
+  }
   stripMixerControls.forEach(function(controls, source){
     readMeter(controls.meter, graph.inputs.get(source)?.meter);
   });
@@ -3559,19 +3687,180 @@ function syncReverbSendControl(track){
   send.parentElement.querySelector('strong').textContent = send.value + '%';
 }
 
+var activeEqView = null;
+var EQ_FFT_SIZE = 8192;
+var eqSpectrum = new Float32Array(EQ_FFT_SIZE / 2);
+var eqResponseContext = null;
+
+function eqFrequencyAt(position){
+  return MIN_EQ_FREQUENCY * Math.pow(MAX_EQ_FREQUENCY / MIN_EQ_FREQUENCY, position);
+}
+
+function updateEqCurve(view){
+  var filters = [];
+  if (view.track.eq.enabled && view.track.eq.bands.length){
+    eqResponseContext ??= new OfflineAudioContext(1, 1, RENDER_SAMPLE_RATE);
+    filters = view.track.eq.bands.map(function(band){ return createEqFilter(eqResponseContext, band); });
+  }
+  var frequencies = Float32Array.from({ length: 240 }, function(_, i){ return eqFrequencyAt(i / 239); });
+  var magnitude = new Float32Array(frequencies.length), phase = new Float32Array(frequencies.length);
+  view.curve = new Float32Array(frequencies.length);
+  filters.forEach(function(filter){
+    filter.getFrequencyResponse(frequencies, magnitude, phase);
+    magnitude.forEach(function(value, i){ view.curve[i] += 20 * Math.log10(value); });
+  });
+}
+
+function drawEqChart(view, spectrum, binWidth){
+  var canvas = view.canvas;
+  var width = canvas.clientWidth;
+  if (width < 120) return;
+  if (canvas.width !== width) canvas.width = width;
+  var paint = canvas.getContext('2d');
+  var left = 38, right = width - 38, top = 10, bottom = 132;
+  paint.fillStyle = '#12151a';
+  paint.fillRect(0, 0, width, canvas.height);
+  paint.font = '11px system-ui';
+  paint.textBaseline = 'middle';
+  function grid(x1, y1, x2, y2){
+    paint.lineWidth = 1;
+    paint.strokeStyle = '#343c48';
+    paint.beginPath();
+    paint.moveTo(x1, y1);
+    paint.lineTo(x2, y2);
+    paint.stroke();
+  }
+  function yAt(ratio){ return bottom - Math.max(0, Math.min(1, ratio)) * (bottom - top); }
+  [0, 0.25, 0.5, 0.75, 1].forEach(function(ratio){
+    var y = yAt(ratio);
+    grid(left, y, right, y);
+    paint.textAlign = 'left';
+    paint.fillStyle = '#f0b429';
+    paint.fillText(String(-24 + 48 * ratio), 5, y);
+    paint.textAlign = 'right';
+    paint.fillStyle = '#4cc2ff';
+    paint.fillText(String(-96 + 96 * ratio), width - 5, y);
+  });
+  (width < 420 ? [20, 200, 2000, 20000] : [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000])
+    .forEach(function(frequency){
+      var x = left + (right - left) * Math.log(frequency / MIN_EQ_FREQUENCY) /
+        Math.log(MAX_EQ_FREQUENCY / MIN_EQ_FREQUENCY);
+      grid(x, top, x, bottom);
+      paint.textAlign = 'center';
+      paint.fillStyle = '#b6bfcd';
+      paint.fillText(frequency < 1000 ? frequency : frequency / 1000 + 'k', x, bottom + 12);
+    });
+  function plot(color, ratioAt){
+    paint.strokeStyle = color;
+    paint.lineWidth = 1.6;
+    paint.beginPath();
+    view.curve.forEach(function(_, i){
+      var position = i / (view.curve.length - 1);
+      var x = left + (right - left) * position, y = yAt(ratioAt(i, position));
+      if (i === 0) paint.moveTo(x, y);
+      else paint.lineTo(x, y);
+    });
+    paint.stroke();
+  }
+  if (spectrum){
+    plot('#4cc2ff', function(_, position){
+      var bin = eqFrequencyAt(position) / binWidth;
+      var index = Math.floor(bin);
+      var low = Math.max(-96, spectrum[index]), high = Math.max(-96, spectrum[index + 1]);
+      return (96 + low + (high - low) * (bin - index)) / 96;
+    });
+  }
+  plot('#f0b429', function(i){ return (view.curve[i] + 24) / 48; });
+}
+
+function mountTrackEq(track, effects){
+  var details = effects.querySelector('.track-eq');
+  var view = { track: track, details: details, canvas: details.querySelector('canvas') };
+  var enabled = details.querySelector('[name=eqEnabled]');
+  var add = details.querySelector('.eq-add');
+  var rows = details.querySelector('.eq-bands');
+  enabled.checked = track.eq.enabled;
+
+  function apply(){
+    graph?.applyTrackFx(track);
+    updateEqCurve(view);
+    drawEqChart(view);
+  }
+  enabled.onchange = trackEdit(function(){
+    track.eq.enabled = this.checked;
+    apply();
+  });
+  add.onclick = trackEdit(function(){
+    track.eq.bands.push({ type: 'highpass', frequency: 80, gain: 0, q: SHELF_Q });
+    renderBands();
+    rows.lastElementChild.querySelector('select').focus();
+    apply();
+  });
+
+  function renderBands(){
+    add.disabled = track.eq.bands.length >= MAX_EQ_BANDS;
+    rows.replaceChildren();
+    track.eq.bands.forEach(function(band, index){
+      var row = document.createElement('fieldset');
+      row.className = 'row eq-band';
+      row.innerHTML = '<legend>バンド ' + (index + 1) + '</legend>' +
+        '<label>種別 <select class="eq-type"></select></label>' +
+        '<label>周波数 (Hz) <input type="number" name="frequency"></label>' +
+        '<label>ゲイン (dB) <input type="number" name="gain"></label>' +
+        '<label>Q <input type="number" name="q"></label>' +
+        '<button type="button" class="small">削除</button>';
+      var type = row.querySelector('select');
+      Object.entries(EQ_TYPES).forEach(function([value, label]){ type.add(new Option(label, value)); });
+      type.value = band.type;
+      var gain = row.querySelector('[name=gain]');
+      gain.disabled = isCutBand(band.type);
+      type.onchange = trackEdit(function(){
+        band.type = this.value;
+        gain.disabled = isCutBand(band.type);
+        apply();
+      });
+      [
+        ['frequency', MIN_EQ_FREQUENCY, MAX_EQ_FREQUENCY, 1],
+        ['gain', -MAX_EQ_GAIN, MAX_EQ_GAIN, 0.1],
+        ['q', MIN_EQ_Q, MAX_EQ_Q, 0.01],
+      ].forEach(function([key, min, max, step]){
+        var input = row.querySelector('[name=' + key + ']');
+        input.min = min;
+        input.max = max;
+        input.step = step;
+        input.value = key === 'q' ? Number(band.q.toFixed(3)) : band[key];
+        input.onchange = trackEdit(function(){
+          var value = this.valueAsNumber;
+          if (Number.isFinite(value)) band[key] = Math.min(max, Math.max(min, value));
+          this.value = band[key];
+          apply();
+        });
+      });
+      row.querySelector('button').onclick = trackEdit(function(){
+        track.eq.bands.splice(index, 1);
+        renderBands();
+        (rows.children[Math.min(index, rows.children.length - 1)]?.querySelector('select') || add).focus();
+        apply();
+      });
+      rows.appendChild(row);
+    });
+  }
+
+  details.ontoggle = function(){
+    if (!details.open){
+      if (activeEqView === view) activeEqView = null;
+      return;
+    }
+    activeEqView = view;
+    updateEqCurve(view);
+    drawEqChart(view);
+  };
+  renderBands();
+}
+
 function mountTrackEffects(track, section){
   var effects = $('trackEffects').content.firstElementChild.cloneNode(true);
-  EQ_BANDS.forEach(function(band){
-    var input = effects.querySelector('[name="' + band.key + '"]');
-    var output = input.parentElement.querySelector('strong');
-    input.value = track.eq[band.key];
-    output.textContent = input.value + ' dB';
-    bindRange(input, function(){
-      track.eq[band.key] = Number(this.value);
-      output.textContent = this.value + ' dB';
-      if (graph) graph.applyTrackFx(track);
-    });
-  });
+  mountTrackEq(track, effects);
   var send = effects.querySelector('[name="reverbSend"]');
   trackViews.get(track).reverbSend = send;
   syncReverbSendControl(track);
@@ -3850,7 +4139,7 @@ function handleShortcut(e){
     } else editSelectedEvents(key === 'd');
   } else if (plain && !e.shiftKey && e.code === 'Space'){
     if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
+    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnProjectExport, #btnProjectImport, #btnQuantize, #patternRepeat button, #btnSetLoop, #btnClearLoop, #btnAddTrack, #btnSampleImport, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .track-eq summary, #tracks .track-eq button, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
     e.preventDefault();
     if (!e.repeat) $('btnPlay').click();
   }
