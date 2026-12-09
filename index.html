@@ -136,6 +136,11 @@
   .chord-lane{display:flex;gap:8px;margin:8px 0;padding-bottom:8px;overflow-x:auto}
   .chord-bar{flex:none;display:grid;gap:4px}
   .chord-bar select{width:100%}
+  .tempo-lane{display:flex;gap:6px;overflow-x:auto;padding:4px 0}
+  .tempo-lane button{flex:none;min-width:72px;display:grid;gap:4px}
+  .tempo-lane button[aria-pressed=true]{border-color:var(--accent)}
+  #tempoForm input{width:7em}
+  #tempoStatus{min-height:1.5em}
   #chordTrack input{width:5em}
   .chord-controls [role=status]{color:var(--muted);font-size:13px}
   .scroll{overflow-x:auto}
@@ -301,6 +306,25 @@
     <div class="row presets" id="presetLibrary" role="group" aria-labelledby="presetLabel">
       <label id="presetLabel">プリセットライブラリ</label>
     </div>
+    <details class="midi-lane" id="tempoPanel">
+      <summary>テンポマップ</summary>
+      <div class="tempo-lane" id="tempoLane" role="group" aria-label="小節ごとのテンポ"></div>
+      <form class="row" id="tempoForm" novalidate>
+        <label for="tempoBar">小節</label>
+        <input id="tempoBar" type="number" min="1" step="1" required>
+        <label for="tempoBpm">BPM</label>
+        <input id="tempoBpm" type="number" min="4" max="1000" step="any" required>
+        <label for="tempoCurve">次の変更点まで</label>
+        <select id="tempoCurve">
+          <option value="step">一定</option>
+          <option value="linear">直線（リタルダンド／アッチェレランド）</option>
+        </select>
+        <button id="tempoSave" type="submit">変更点を追加</button>
+        <button id="tempoDelete" type="button" disabled>変更点を削除</button>
+      </form>
+      <p id="tempoMidiNote" hidden>MIDI由来のテンポは、テンポレーンの最初の変更点まで適用されます。</p>
+      <output id="tempoStatus" role="status"></output>
+    </details>
     <div class="steps" id="stepDots" aria-label="ステップ表示"></div>
     <div class="status" id="status" role="status"></div>
   </section>
@@ -1230,10 +1254,57 @@ function midiTimelinePoint(points, tick){
   return lo;
 }
 
+function tempoTick(point){
+  return (point.bar - 1) * TICKS_PER_BAR;
+}
+
+function tempoSegment(points, index){
+  var point = points[index], next = points[index + 1];
+  var start = tempoTick(point);
+  var end = next ? tempoTick(next) : Infinity;
+  return { start, end, bpm: point.bpm,
+    slope: next && point.curve === 'linear' ? (next.bpm - point.bpm) / (end - start) : 0 };
+}
+
+function tempoAtTick(project, tick){
+  var points = project.tempoMap;
+  var index = points?.findLastIndex(point => tempoTick(point) <= tick) ?? -1;
+  if (index < 0){
+    var timeline = project.midiTempos;
+    var us = timeline?.[midiTimelinePoint(timeline, tick) - 1]?.us;
+    return us ? 60000000 / us : project.bpm;
+  }
+  var segment = tempoSegment(points, index);
+  return segment.bpm + (tick - segment.start) * segment.slope;
+}
+
 function secondsBetweenTicks(project, first, end){
+  if (end < first) return -secondsBetweenTicks(project, end, first);
+  var points = project.tempoMap;
+  if (!points?.length || end <= tempoTick(points[0])) return midiSecondsBetweenTicks(project, first, end);
+  var elapsed = 0;
+  if (first < tempoTick(points[0])){
+    elapsed = midiSecondsBetweenTicks(project, first, tempoTick(points[0]));
+    first = tempoTick(points[0]);
+  }
+  var index = points.findLastIndex(point => tempoTick(point) <= first);
+  while (first < end){
+    var segment = tempoSegment(points, index++);
+    var boundary = Math.min(end, segment.end);
+    var length = boundary - first;
+    var bpm = segment.bpm + (first - segment.start) * segment.slope;
+    // BPMは音楽上の位置に対して線形。時間はその逆数を積分する。
+    var change = segment.slope * length / bpm;
+    var factor = change ? Math.log1p(change) / change : 1;
+    elapsed += 60 / TICKS_PER_BEAT * length / bpm * factor;
+    first = boundary;
+  }
+  return elapsed;
+}
+
+function midiSecondsBetweenTicks(project, first, end){
   var points = project.midiTempos;
   if (!points) return (end - first) * stepDur(project) / TICKS_PER_STEP;
-  if (end < first) return -secondsBetweenTicks(project, end, first);
   var index = midiTimelinePoint(points, first);
   var us = points[index - 1]?.us ?? 500000;
   var elapsed = 0;
@@ -1244,6 +1315,23 @@ function secondsBetweenTicks(project, first, end){
     us = point.us;
   }
   return (elapsed + (end - first) * us) / (1000000 * TICKS_PER_BEAT);
+}
+
+// MIDIとフリーズ再生では、カーブ区間を内部ティックごとの一定テンポに近似する。
+function tempoBoundaries(project, end){
+  var points = project.tempoMap ?? [];
+  var first = points.length ? tempoTick(points[0]) : Infinity;
+  var boundaries = (project.midiTempos ?? []).filter(point => point.tick < first && point.tick < end)
+    .map(point => point.tick);
+  points.forEach(function(point, index){
+    var { start, end: next, slope } = tempoSegment(points, index);
+    if (start >= end) return;
+    boundaries.push(start);
+    if (slope){
+      for (var tick = start + 1; tick < Math.min(next, end); tick++) boundaries.push(tick);
+    }
+  });
+  return boundaries;
 }
 
 function meterAt(project, tick){
@@ -1359,6 +1447,7 @@ var grooveTrack = null;
 function createEmptyProject(){
   return {
     stepCount: DEFAULT_STEPS,
+    tempoMap: [],
     gridSnap: TICKS_PER_STEP,
     sections: [],
     mixSnapshots: [],
@@ -2652,7 +2741,7 @@ function grooveRandom(key, position, salt){
   return ((hash ^ (hash >>> 16)) >>> 0) / 0xffffffff;
 }
 
-function groovePosition(project, track, key, position, firstTick, endTick){
+function groovePosition(project, track, key, position, firstTick, endTick, tempoOffset = 0){
   // 16分音符の裏拍に適用し、3連符の位置は維持する。
   var offset = position % (2 * TICKS_PER_STEP) === TICKS_PER_STEP
     ? grooveSwing(project, track) * TICKS_PER_STEP : 0;
@@ -2664,7 +2753,7 @@ function groovePosition(project, track, key, position, firstTick, endTick){
   }
   var preset = HUMANIZE_PRESETS[humanize.preset];
   var jitter = (2 * grooveRandom(key, position, 0) - 1) * preset.timing * humanize.amount / 100;
-  return Math.max(firstTick, Math.min(endTick - 0.001, shifted + jitter * TICKS_PER_STEP / stepDur(project)));
+  return Math.max(firstTick, Math.min(endTick - 0.001, shifted + jitter * TICKS_PER_BEAT * tempoAtTick(project, shifted + tempoOffset) / 60));
 }
 
 function grooveVelocity(project, track, key, position, velocity){
@@ -2682,9 +2771,9 @@ function drumStepTriggers(part, position, pass){
     grooveRandom(part.id, position, pass + 2) * 100 < chance);
 }
 
-function forEachDrumStrike(project, track, part, position, firstTick, endTick, pass, visit){
+function forEachDrumStrike(project, track, part, position, firstTick, endTick, pass, visit, tempoOffset = 0){
   if (position >= endTick || !drumStepTriggers(part, position, pass)) return;
-  var start = groovePosition(project, track, part.id, position, firstTick, endTick);
+  var start = groovePosition(project, track, part.id, position, firstTick, endTick, tempoOffset);
   var count = part.stepSettings[position]?.roll ?? 1;
   var velocity = grooveVelocity(project, track, part.id, position, drumVelocity(part, position));
   var span = Math.min(endTick, position + TICKS_PER_STEP) - Math.max(position, start);
@@ -2745,15 +2834,17 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
 
 function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project.tracks),
                       firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null, pass = 0, clipPlayback = null){
-  var duration = secondsBetweenTicks(project, tick, tick + TICKS_PER_STEP);
+  var tempoOffset = clipPlayback?.tempoOffset ?? 0;
+  function elapsed(first, end){ return secondsBetweenTicks(project, first + tempoOffset, end + tempoOffset); }
+  var duration = elapsed(tick, tick + TICKS_PER_STEP);
   tracks.forEach(function(track){
     if (track.frozen) return;
     function destination(source){
       return clipPlayback ? clipPlayback.destination(source) : sequenceDestination(c, g.inputs.get(source).gain);
     }
     function startTime(key, position){
-      var shifted = groovePosition(project, track, key, position, firstTick, endTick);
-      return Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, shifted));
+      var shifted = groovePosition(project, track, key, position, firstTick, endTick, tempoOffset);
+      return Math.max(c.currentTime, time + elapsed(tick, shifted));
     }
     if (track.type === 'drum'){
       var partSolo = hasPartSolo(track);
@@ -2763,8 +2854,8 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
         forEachDrumHitAtTick(part, tick, function(position){
           var dest = destination(source);
           forEachDrumStrike(project, track, part, position, firstTick, endTick, pass, function(strike, velocity){
-            playKitPart(c, g, track, dest, part.id, Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, strike)), velocity);
-          });
+            playKitPart(c, g, track, dest, part.id, Math.max(c.currentTime, time + elapsed(tick, strike)), velocity);
+          }, tempoOffset);
         });
       });
     } else if (track.type === 'sample'){
@@ -2784,7 +2875,7 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
           notes === track.notes ? noteLength(track, midi, position) : undefined;
         var release = position + (length ?? TICKS_PER_STEP * 0.95);
         var noteDuration = length === undefined && !track.midiAutomation?.cc64 ? duration * 0.95 :
-          secondsBetweenTicks(project, position, soundingNoteEnd(track, Math.min(release, endTick), endTick));
+          elapsed(position, soundingNoteEnd(track, Math.min(release, endTick), endTick));
         playPitchedNote(c, g, track, midi, startTime(midi, position), noteDuration,
           grooveVelocity(project, track, midi, position, velocity),
           destination(track), length !== undefined);
@@ -3914,12 +4005,13 @@ async function startPlay(){
 
   countingIn = state.metronome.countIn;
   if (countingIn){
-    var meter = meterAt(state, currentTick);
-    var beatDuration = secondsBetweenTicks(state, currentTick, currentTick + 1) * TICKS_PER_BEAT * 4 / meter.denominator;
+    var first = performanceMode ? 0 : currentTick;
+    var meter = meterAt(state, first);
+    var beatTicks = TICKS_PER_BEAT * 4 / meter.denominator;
     for (var beat = 0; beat < meter.numerator; beat++){
-      scheduleClick(nextTime + beat * beatDuration, beat === 0, clickVolume);
+      scheduleClick(nextTime + secondsBetweenTicks(state, first, first + beat * beatTicks), beat === 0, clickVolume);
     }
-    nextTime += meter.numerator * beatDuration;
+    nextTime += secondsBetweenTicks(state, first, first + meter.numerator * beatTicks);
   }
   referenceStartTime = nextTime;
   setLoudnessSession(nextTime);
@@ -4055,17 +4147,17 @@ function setClipEndGates(previous, next){
   });
 }
 
-function scheduleClipTick(bar, tick, time, bpm){
-  var project = { ...state, bpm: bpm, midiTempos: undefined };
+function scheduleClipTick(bar, tick, time){
   bar.clips.forEach(function(run, track){
     if (!liveClip(track, run)) return;
     var length = run.clip.bars * TICKS_PER_BAR;
     var elapsed = tick - run.start;
     var position = elapsed % length;
     var first = position - position % TICKS_PER_BAR;
-    scheduleTick(ctx, graph, position, time, project, [track], first, length, null,
+    scheduleTick(ctx, graph, position, time, state, [track], first, length, null,
       Math.floor(elapsed / length), {
         pattern: clipPattern(track, run.clip),
+        tempoOffset: tick - position,
         destination: function(source){ return performanceDestination(bar, track, source, run); }
       });
   });
@@ -4090,12 +4182,10 @@ function schedulePerformance(){
       performanceBars.push(next);
       bar = next;
     }
-    if (performanceTick % TICKS_PER_BEAT === 0){
-      scheduleClick(nextTime, performanceTick % TICKS_PER_BAR === 0, metronomeGate);
-    }
-    scheduleClipTick(bar, performanceTick, nextTime, state.bpm);
-    bar.ticks.push({ tick: performanceTick, time: nextTime, bpm: state.bpm });
-    nextTime += stepDur() / TICKS_PER_STEP;
+    if (state.metronome.enabled) scheduleMeterClick(performanceTick, nextTime, Infinity);
+    scheduleClipTick(bar, performanceTick, nextTime);
+    bar.ticks.push({ tick: performanceTick, time: nextTime });
+    nextTime += secondsBetweenTicks(state, performanceTick, performanceTick + 1);
     performanceTick++;
   }
   syncLauncherPlayback();
@@ -4113,7 +4203,7 @@ function queueClipChanges(changes){
     disconnectPerformanceBar(bar);
     applyClipChanges(bar, changes);
     setClipEndGates(performanceBars[index - 1], bar);
-    bar.ticks.forEach(function(entry){ scheduleClipTick(bar, entry.tick, entry.time, entry.bpm); });
+    bar.ticks.forEach(function(entry){ scheduleClipTick(bar, entry.tick, entry.time); });
   }
   syncLauncherPlayback();
 }
@@ -5439,8 +5529,103 @@ function refreshSequence(){
   syncRepeatActions();
   refreshArrangement();
   refreshChordLane();
+  refreshTempoLane();
   refreshLoopControls();
   refreshGridControls();
+}
+
+/* ---------- テンポレーン ---------- */
+var tempoSelectedBar = 1;
+
+function tempoPointError(point, steps){
+  if (!point || !validChordBar(point.bar, steps)){
+    return '小節には1〜' + barCount(steps) + 'の整数を指定してください。';
+  }
+  if (!inRange(point.bpm, 4, 1000)) return 'BPMには4〜1000の数値を指定してください。';
+  if (!['step', 'linear'].includes(point.curve)) return 'テンポカーブの指定が不正です。';
+  return '';
+}
+
+function validateTempoMap(points, steps){
+  if (points === undefined) return;
+  if (!Array.isArray(points)) throw new Error('テンポマップの形式が不正です。');
+  points.forEach(function(point, index){
+    var error = tempoPointError(point, steps);
+    if (error) throw new Error(error);
+    if (index && points[index - 1].bar >= point.bar){
+      throw new Error('テンポ変更点の小節は重複せず、昇順で指定してください。');
+    }
+  });
+}
+
+function refreshTempoLane(){
+  var lane = $('tempoLane');
+  var restoreFocus = lane.contains(document.activeElement);
+  var bars = barCount(state.stepCount);
+  tempoSelectedBar = Math.min(tempoSelectedBar, bars);
+  lane.replaceChildren();
+  for (let bar = 1; bar <= bars; bar++){
+    var point = state.tempoMap.find(point => point.bar === bar);
+    var next = state.tempoMap.find(point => point.bar > bar);
+    var bpm = point?.bpm ?? tempoAtTick(state, tempoTick({ bar }));
+    var label = (Number.isInteger(bpm) ? bpm : Number(bpm.toFixed(2))) + ' BPM';
+    var curve = point?.curve === 'linear' && next ? (point.bpm > next.bpm ? ' ↘' : point.bpm < next.bpm ? ' ↗' : '') : '';
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('aria-pressed', bar === tempoSelectedBar);
+    button.setAttribute('aria-label', bar + '小節 ' + label + (point ? ' 変更点' + curve : ''));
+    var value = document.createElement(point ? 'strong' : 'span');
+    value.textContent = label + curve;
+    button.append(bar + '小節', value);
+    button.onclick = function(){
+      tempoSelectedBar = bar;
+      refreshTempoLane();
+      $('tempoStatus').textContent = '';
+    };
+    lane.append(button);
+  }
+  if (restoreFocus) lane.children[tempoSelectedBar - 1].focus();
+  var selected = state.tempoMap.find(point => point.bar === tempoSelectedBar);
+  $('tempoBar').max = bars;
+  $('tempoBar').value = tempoSelectedBar;
+  $('tempoBpm').value = selected?.bpm ?? Number(tempoAtTick(state, tempoTick({ bar: tempoSelectedBar })).toFixed(2));
+  $('tempoCurve').value = selected?.curve ?? 'step';
+  $('tempoSave').textContent = selected ? '変更点を更新' : '変更点を追加';
+  $('tempoDelete').disabled = !selected;
+  $('tempoMidiNote').hidden = !state.midiTempos;
+}
+
+function updateTempoMap(points, bar, message){
+  if (playing) stopPlay();
+  editProject(function(){
+    state.tempoMap = points;
+    tempoSelectedBar = bar;
+    syncMidiTimingControls();
+    refreshTempoLane();
+  });
+  $('tempoStatus').textContent = message;
+}
+
+function bindTempoLane(){
+  $('tempoForm').onsubmit = function(event){
+    event.preventDefault();
+    var point = { bar: $('tempoBar').valueAsNumber, bpm: $('tempoBpm').valueAsNumber, curve: $('tempoCurve').value };
+    var error = tempoPointError(point, state.stepCount);
+    var remaining = state.tempoMap.filter(point => point.bar !== tempoSelectedBar);
+    if (!error && remaining.some(existing => existing.bar === point.bar)){
+      error = 'その小節にはすでにテンポ変更点があります。';
+    }
+    if (error){
+      $('tempoStatus').textContent = error;
+      return;
+    }
+    var points = [...remaining, point].sort((a, b) => a.bar - b.bar);
+    updateTempoMap(points, point.bar, point.bar + '小節のテンポ変更点を保存しました。');
+  };
+  $('tempoDelete').onclick = function(){
+    var points = state.tempoMap.filter(point => point.bar !== tempoSelectedBar);
+    updateTempoMap(points, tempoSelectedBar, tempoSelectedBar + '小節のテンポ変更点を削除しました。');
+  };
 }
 
 /* ---------- アレンジメント ---------- */
@@ -5741,6 +5926,7 @@ function projectSnapshot(project = state){
     sectionLoop: project.sectionLoop,
     mixSnapshots: structuredClone(project.mixSnapshots),
     mixAB: { ...project.mixAB },
+    ...(project.tempoMap?.length && { tempoMap: structuredClone(project.tempoMap) }),
     ...(project.midiTempos && { midiTempos: structuredClone(project.midiTempos) }),
     ...(project.midiMeters && { midiMeters: structuredClone(project.midiMeters) }),
     bpm: project.bpm, swing: project.swing, humanize: project.humanize, master: project.master,
@@ -5810,7 +5996,7 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p){
-  if (playing && (performanceMode || p.midiTempos || p.midiMeters || state.midiTempos || state.midiMeters)) stopPlay();
+  if (playing && (performanceMode || p.tempoMap || state.tempoMap?.length || p.midiTempos || p.midiMeters || state.midiTempos || state.midiMeters)) stopPlay();
   graph?.resetDuck();
   disconnectSequenceBuses();
   pendingSeek = null;
@@ -5839,6 +6025,9 @@ function applyProject(p){
   syncMixSnapshots();
   state.sectionLoop = matchesSectionLoop(p, state.stepCount) ? p.sectionLoop : null;
   selectedSection = state.sectionLoop;
+  state.tempoMap = structuredClone(p.tempoMap ?? []);
+  tempoSelectedBar = 1;
+  $('tempoStatus').textContent = '';
   state.midiTempos = p.midiTempos && structuredClone(p.midiTempos);
   state.midiMeters = p.midiMeters && structuredClone(p.midiMeters);
   state.bpm = p.bpm; state.swing = p.swing ?? DEFAULT_SWING; state.master = p.master;
@@ -6298,6 +6487,7 @@ async function renderProjectList(){
         if (!record) throw new Error('保存データが見つかりません。');
         validateMixSnapshots(record.project);
         validateChordTrack(record.project, record.project.stepCount ?? DEFAULT_STEPS);
+        validateTempoMap(record.project.tempoMap, record.project.stepCount ?? DEFAULT_STEPS);
         record.project.tracks?.forEach(track => validateTrackInserts(track.inserts));
         await prepareProjectAudio(record.project);
         if (request !== projectLoadRequest) return;
@@ -6577,6 +6767,7 @@ function parseProject(json){
   }
   var steps = legacy ? DEFAULT_STEPS : project.stepCount;
   validateChordTrack(project, steps);
+  validateTempoMap(project.tempoMap, steps);
   if ((project.sections !== undefined && (!Array.isArray(project.sections) ||
       !project.sections.every(function(section){ return validSection(section, steps); }))) ||
       (project.sectionLoop != null && !matchesSectionLoop(project, steps))){
@@ -6996,6 +7187,7 @@ function importMidiGroups(midi, destinations){
   });
   project.stepCount = Math.max(project.stepCount, Math.ceil(midi.end / TICKS_PER_STEP));
   // テンポ・拍子イベントのないファイルにはSMFの既定値を使う。
+  delete project.tempoMap;
   project.midiTempos = midi.tempos[0]?.tick === 0 ? midi.tempos : [{ tick: 0, us: 500000 }, ...midi.tempos];
   project.midiMeters = midi.meters[0]?.tick === 0 ? midi.meters :
     [{ tick: 0, numerator: 4, denominator: 4 }, ...midi.meters];
@@ -7419,6 +7611,7 @@ function decodeFrozenAudio(frozen){
       (frozen.loop !== undefined && (!frozen.loop || !validLoop(frozen.loop, frozen.stepCount)))){
     throw new Error('フリーズの設定が不正です。');
   }
+  validateTempoMap(frozen.tempoMap, frozen.stepCount);
   if (frozenBuffers.has(frozen)) return;
   frozenBuffers.set(frozen, {
     full: readFrozenWav(frozen.wav),
@@ -7435,14 +7628,13 @@ function startFrozenSource(c, g, track, project, tick, time, end, useLoop = fals
   var offset = secondsBetweenTicks(frozen, first, tick);
   var source = c.createBufferSource();
   source.buffer = buffer;
-  var changes = new Set([tick]);
-  for (var timeline of [frozen.midiTempos, project.midiTempos]){
-    timeline?.forEach(point => { if (point.tick > tick && point.tick < end) changes.add(point.tick); });
-  }
-  [...changes].sort((a, b) => a - b).forEach(function(position){
-    var oldTempo = frozen.midiTempos?.[midiTimelinePoint(frozen.midiTempos, position) - 1]?.us ?? 60000000 / frozen.bpm;
-    var newTempo = project.midiTempos?.[midiTimelinePoint(project.midiTempos, position) - 1]?.us ?? 60000000 / project.bpm;
-    source.playbackRate.setValueAtTime(oldTempo / newTempo, time + secondsBetweenTicks(project, tick, position));
+  var changes = [...new Set([tick, ...tempoBoundaries(frozen, end), ...tempoBoundaries(project, end), end])]
+    .filter(position => position >= tick).sort((a, b) => a - b);
+  changes.forEach(function(position, index){
+    var next = changes[index + 1];
+    var rate = next === undefined ? tempoAtTick(project, position) / tempoAtTick(frozen, position) :
+      secondsBetweenTicks(frozen, position, next) / secondsBetweenTicks(project, position, next);
+    source.playbackRate.setValueAtTime(rate, time + secondsBetweenTicks(project, tick, position));
   });
   source.connect(g.frozenInput(track));
   if (!useLoop && end < frozen.stepCount * TICKS_PER_STEP){
@@ -7469,7 +7661,7 @@ function scheduleFrozenTick(tick, time, start, end){
     if (!track.frozen) return;
     var playback = liveFrozenPlayback.get(track);
     if (playback && (playback.tick !== tick || playback.bpm !== state.bpm || playback.midiTempos !== state.midiTempos ||
-                     playback.start !== start || playback.end !== end)){
+                     playback.tempoMap !== state.tempoMap || playback.start !== start || playback.end !== end)){
       stopFrozenPlayback(track, time);
       playback = null;
     }
@@ -7479,7 +7671,7 @@ function scheduleFrozenTick(tick, time, start, end){
     }
     var restart = !playback || tick === start;
     if (!playback){
-      playback = { start: start, end: end, bpm: state.bpm, midiTempos: state.midiTempos, sources: new Set() };
+      playback = { start: start, end: end, bpm: state.bpm, midiTempos: state.midiTempos, tempoMap: state.tempoMap, sources: new Set() };
       liveFrozenPlayback.set(track, playback);
     }
     playback.tick = tick + 1 === end ? start : tick + 1;
@@ -7528,7 +7720,7 @@ function freezeSettings(project, track){
   return JSON.stringify([
     track.inserts,
     groove.enabled && groove.amount ? groove : null,
-    project.bpm, project.midiTempos, grooveSwing(project, track), humanize.enabled && humanize.amount ? humanize : null,
+    project.bpm, project.midiTempos, project.tempoMap, grooveSwing(project, track), humanize.enabled && humanize.amount ? humanize : null,
     project.stepCount, project.loop, project.automationEnabled,
     project.delayEnabled, project.delayDivision, project.delayMix, project.delayTime,
     project.delayFeedback, project.delayCutoff, project.reverbPreset, project.reverbMix, project.reverbEnabled,
@@ -7564,7 +7756,8 @@ async function toggleTrackFreeze(track){
     var loopRender = loop ? renderWav(project, project.tracks,
       wavDuration(project, project.tracks, loop), 'freeze', loop) : null;
     var [full, region] = await Promise.all([fullRender, loopRender]);
-    var frozen = { bpm: project.bpm, midiTempos: project.midiTempos, stepCount: project.stepCount, wav: await freezeWav(full) };
+    var frozen = { bpm: project.bpm, midiTempos: project.midiTempos, stepCount: project.stepCount,
+      ...(project.tempoMap.length && { tempoMap: project.tempoMap }), wav: await freezeWav(full) };
     if (loop) frozen.loop = { ...loop, wav: await freezeWav(region) };
     if (!state.tracks.includes(track)) return;
     if (settings !== freezeSettings(state, track) || signature !== JSON.stringify({ ...track, sample: undefined, keymap: undefined, drumKit: undefined }) ||
@@ -8002,7 +8195,6 @@ function encodeMidi(){
   var ticksPerPosition = ticksPerStep / TICKS_PER_STEP;
   var positionCount = state.stepCount * TICKS_PER_STEP;
   var endTick = positionCount * ticksPerPosition;
-  var tempo = Math.round(60000000 / state.bpm);
   var gmDrums = { kick: 36, snare: 38, hihat: 42, clap: 39, tom: 45 };
 
   function noteTrack(track, port, channel, controls, positions){
@@ -8064,8 +8256,18 @@ function encodeMidi(){
   }
 
   var tempoTrack = [];
-  var timing = (state.midiTempos ?? [{ tick: 0, us: tempo }]).map(({ tick, us }) =>
-    ({ tick, bytes: [0xff, 0x51, 3, us >> 16, (us >> 8) & 0xff, us & 0xff] }));
+  var boundaries = tempoBoundaries(state, positionCount);
+  if (boundaries[0] !== 0) boundaries.unshift(0);
+  var previousTempo;
+  var timing = [];
+  boundaries.forEach(function(tick, index){
+    var next = boundaries[index + 1] ?? positionCount;
+    // 区間の再生時間を保つ平均テンポを標準MIDIのテンポイベントに変換する。
+    var us = Math.round(secondsBetweenTicks(state, tick, next) * 1000000 * TICKS_PER_BEAT / (next - tick));
+    if (us === previousTempo) return;
+    previousTempo = us;
+    timing.push({ tick, bytes: [0xff, 0x51, 3, us >> 16, (us >> 8) & 0xff, us & 0xff] });
+  });
   (state.midiMeters ?? [meterAt(state, 0)]).forEach(function({ tick, numerator, denominator }){
     timing.push({ tick, bytes: [0xff, 0x58, 4, numerator, Math.log2(denominator), 24, 8] });
   });
@@ -8246,7 +8448,7 @@ function syncMidiTimingControls(){
   bpm.min = String(Math.min(60, state.bpm));
   bpm.max = String(Math.max(180, state.bpm));
   bpm.value = String(state.bpm);
-  $('bpmVal').textContent = state.bpm + (state.midiTempos?.length > 1 ? '（テンポ変更あり）' : '');
+  $('bpmVal').textContent = state.bpm + (state.tempoMap.length || state.midiTempos?.length > 1 ? '（テンポ変更あり）' : '');
 }
 
 function syncControls(){
@@ -9650,7 +9852,7 @@ function handleShortcut(e){
   } else if (plain && e.key === '?'){
     e.preventDefault();
     if (!e.repeat) $('btnShortcutHelp').click();
-  } else if (active.closest('#launcher, .sampler-map, .drum-kit')){
+  } else if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit')){
     return;
   } else if (plain && !e.shiftKey && ['j', 'k', 'l'].includes(key) && !active.matches('select, input')){
     e.preventDefault();
@@ -10023,7 +10225,13 @@ function bind(){
   $('btnExportStems').onclick = exportStems;
   $('btnExportMidi').onclick = exportMidi;
   $('stepCount').onchange = trackEdit(function(){
-    state.stepCount = +this.value;
+    var next = +this.value;
+    if (state.tempoMap.some(point => !validChordBar(point.bar, next))){
+      this.value = state.stepCount;
+      setStatus('範囲外になるテンポ変更点を削除または移動してから、ステップ数を変更してください。');
+      return;
+    }
+    state.stepCount = next;
     resizeChordTrack();
     resizeArrangement();
     if (!validLoop(state.loop, state.stepCount)) state.loop = null;
@@ -10076,10 +10284,12 @@ function bind(){
     state.metronome.volume = +this.value / 100;
     syncMetronomeControls();
   });
+  bindTempoLane();
   bindRange($('bpm'), function(){
     state.bpm = +this.value;
     state.midiTempos = undefined;
-    $('bpmVal').textContent = state.bpm;
+    syncMidiTimingControls();
+    refreshTempoLane();
     syncSpatialFxControls();
   });
   $('grooveTrack').onchange = function(){
