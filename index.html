@@ -58,6 +58,9 @@
   .track-insert-settings{min-width:0;margin:8px 0;padding:8px;border:1px solid var(--line)}
   .track-eq{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
   .track-eq summary{cursor:pointer}
+  #aiMixDialog{width:min(760px, calc(100% - 40px));max-height:85vh}
+  #aiMixTable{width:100%;border-collapse:collapse}
+  #aiMixTable th,#aiMixTable td{padding:8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
   .eq-chart{display:block;width:100%;height:160px;margin:8px 0}
   .eq-settings,.eq-band{min-width:0;margin:8px 0;padding:6px 8px;border:1px solid var(--line)}
   .eq-band.row{gap:6px 12px}
@@ -387,6 +390,7 @@
     </div>
     <p class="small">再生中にトラックの音量・パン・リバーブ／ディレイセンドを操作して記録します。リード中のスライダーは手動設定値を表示します。</p>
     <div class="row" role="group" aria-label="初期ミックス">
+      <button id="btnAiMix" type="button" aria-haspopup="dialog">AIミックスアシスタント</button>
       <button id="btnAutoGain" type="button">オートゲイン</button>
       <label>対象 <select id="duckTarget"></select></label>
       <button id="btnDuck" type="button" aria-pressed="false">サイドチェイン</button>
@@ -395,6 +399,22 @@
       <label>リリース <input id="duckRelease" type="number" min="20" max="1000" value="180" step="1"> ms</label>
       <output id="autoGainStatus" aria-live="polite"></output>
     </div>
+    <dialog id="aiMixDialog" aria-labelledby="aiMixTitle">
+      <h2 id="aiMixTitle">AIミックスアシスタント</h2>
+      <p class="small">トラック種別と現在の音量・パンをもとに初期設定を提案します。</p>
+      <p id="aiMixFrozen" class="small" hidden>適用すると、EQとコンプを反映するためにフリーズを解除します。「元に戻す」でフリーズも復元できます。</p>
+      <p id="aiMixAutomation" class="small" hidden>音量オートメーションがある区間ではカーブが優先されます。</p>
+      <div class="scroll" tabindex="0" role="region" aria-label="ミックス提案">
+        <table id="aiMixTable">
+          <thead><tr><th scope="col">トラック</th><th scope="col">音量</th><th scope="col">EQ</th><th scope="col">コンプ</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="row">
+        <button id="btnAiMixApply" type="button">適用</button>
+        <form method="dialog"><button autofocus>キャンセル</button></form>
+      </div>
+    </dialog>
     <details id="mixSnapshots">
       <summary>スナップショット ／ ミックス A/B</summary>
       <form id="mixSnapshotForm" class="row">
@@ -715,6 +735,7 @@
       <details class="track-inserts">
         <summary>ディストーション／ビットクラッシャー／フェイザー</summary>
       </details>
+      <label><input type="checkbox" name="trackCompressor"> トラックコンプ <output name="trackCompressorValues"></output></label>
       <label class="ctl"><span>リバーブセンド <strong>0%</strong></span>
         <input type="range" name="reverbSend" min="0" max="100" value="0"></label>
       <label class="ctl"><span>ディレイセンド <strong>0%</strong></span>
@@ -1291,10 +1312,18 @@ function usesTrackInserts(track){
   return !track.frozen && Object.values(track.inserts).some(effect => effect.enabled);
 }
 
+var DEFAULT_TRACK_COMPRESSOR = { enabled: false, threshold: -18, ratio: 2, attack: 12, release: 120 };
+
+function validTrackCompressor(settings){
+  return settings === undefined || (settings && typeof settings.enabled === 'boolean' &&
+    inRange(settings.threshold, -100, 0) && inRange(settings.ratio, 1, 20) &&
+    inRange(settings.attack, 0, 1000) && inRange(settings.release, 0, 1000));
+}
+
 function createTrack(type){
   var track = { type: type, name: TRACK_NAMES[type], mute: false, solo: false,
                 quality: { ...QUALITY_DEFAULTS }, eq: normalizeEq(), inserts: defaultTrackInserts(), reverbSend: 0, delaySend: 0,
-                vol: 1, pan: 0, automation: {} };
+                trackCompressor: { ...DEFAULT_TRACK_COMPRESSOR }, vol: 1, pan: 0, automation: {} };
   if (type === 'drum') track.parts = emptyDrums();
   else if (type === 'sample') track.hits = {};
   else if (type === 'sampler'){
@@ -2496,7 +2525,8 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     var eqInput = c.createGain();
     var equalized = c.createGain();
     var quality = createQualityChain(c);
-    var duck = duckControl(quality.output, mix);
+    var dynamics = c.createGain();
+    var duck = duckControl(dynamics, mix);
     var output = duck.gain;
     if (track.type === 'drum'){
       // パートごとのミックスを維持したまま、ドラム全体を操作する。
@@ -2538,7 +2568,8 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
       inputs.set(source, trackInput(source, midi?.expression ?? eqInput));
     });
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
-                          output: output, duck: duck, quality: quality, sends: sends, midi: midi, bands: [], filters: [] });
+                          output: output, duck: duck, quality: quality, dynamics: dynamics,
+                          sends: sends, midi: midi, bands: [], filters: [] });
     applyTrackFx(track);
   }
 
@@ -2546,6 +2577,23 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     var channel = channels.get(track);
     if (!channel || channel.frozen) return;
     channel.quality.apply(track.quality);
+    var settings = track.trackCompressor;
+    var compressor = channel.compressor;
+    if (settings.enabled){
+      compressor ??= channel.compressor = c.createDynamicsCompressor();
+      compressor.threshold.value = settings.threshold;
+      compressor.ratio.value = settings.ratio;
+      compressor.knee.value = 0;
+      compressor.attack.value = settings.attack / 1000;
+      compressor.release.value = settings.release / 1000;
+    }
+    if (channel.compressorEnabled !== settings.enabled){
+      channel.quality.output.disconnect();
+      compressor?.disconnect();
+      if (settings.enabled) channel.quality.output.connect(compressor).connect(channel.dynamics);
+      else channel.quality.output.connect(channel.dynamics);
+      channel.compressorEnabled = settings.enabled;
+    }
     if (insertsReady && usesTrackInserts(track) && !channel.inserts){
       channel.inserts = new AudioWorkletNode(c, 'muse-track-inserts', {
         channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2],
@@ -2650,6 +2698,8 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
       channel.inserts?.disconnect();
       channel.equalized.disconnect();
       channel.quality.output.disconnect();
+      channel.compressor?.disconnect();
+      channel.dynamics.disconnect();
       channel.filters.forEach(function(filter){ filter.disconnect(); });
       Object.values(channel.sends).forEach(function(send){ send.disconnect(); });
       channels.delete(track);
@@ -6599,7 +6649,8 @@ function projectSnapshot(project = state){
     tracks: project.tracks.map(function(track){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
                    quality: { ...track.quality }, eq: structuredClone(track.eq), inserts: structuredClone(track.inserts), reverbSend: track.reverbSend, delaySend: track.delaySend,
-                   vol: track.vol, pan: track.pan, automation: structuredClone(track.automation) };
+                   trackCompressor: { ...track.trackCompressor }, vol: track.vol, pan: track.pan,
+                   automation: structuredClone(track.automation) };
       if (track.takes?.length) data.takes = structuredClone(track.takes);
       if (track.comp && Object.keys(track.comp).length) data.comp = { ...track.comp };
       if (track.midiAutomation && Object.keys(track.midiAutomation).length){
@@ -6661,6 +6712,7 @@ function applyProject(p){
   disconnectSequenceBuses();
   pendingSeek = null;
   if (aiControls.dialog.open) aiControls.dialog.close();
+  if ($('aiMixDialog').open) $('aiMixDialog').close();
   aiComparison = null;
   syncAiComparison();
   stopFrozenPlayback();
@@ -6729,6 +6781,7 @@ function applyProject(p){
     track.mute = !!saved.mute;
     track.solo = !!saved.solo;
     track.eq = normalizeEq(saved.eq);
+    track.trackCompressor = { ...DEFAULT_TRACK_COMPRESSOR, ...saved.trackCompressor };
     if (saved.inserts !== undefined) track.inserts = structuredClone(saved.inserts);
     Object.assign(track.quality, saved.quality);
     track.reverbSend = saved.reverbSend ?? 0;
@@ -6795,7 +6848,7 @@ function applyProject(p){
 /* ---------- ミックススナップショット ---------- */
 var MAX_MIX_SNAPSHOTS = 64;
 var MIX_FADERS = ['vol', 'pan', 'mute', 'solo'];
-var MIX_TRACK_FIELDS = [...MIX_FADERS, ...SEND_KEYS, 'eq', 'quality', 'automation', 'sidechain'];
+var MIX_TRACK_FIELDS = [...MIX_FADERS, ...SEND_KEYS, 'eq', 'quality', 'automation', 'sidechain', 'trackCompressor'];
 var MIX_MASTER_FIELDS = [
   'master', 'quality', 'automationEnabled', 'delayEnabled', 'delayDivision', 'delayMix',
   'delayTime', 'delayFeedback', 'delayCutoff', 'reverbPreset', 'reverbMix', 'reverbEnabled',
@@ -6842,7 +6895,8 @@ function validateMixSnapshots(project){
       var type = project.tracks[index]?.type;
       if (!validMixer(mix) || mix.type !== type || !mix.quality ||
           !validQuality(mix.quality, type === 'synth' || type === 'bass') ||
-          !validEq(mix.eq) || !Array.isArray(mix.eq.bands) || !validAutomation(mix.automation) ||
+          !validTrackCompressor(mix.trackCompressor) || !validEq(mix.eq) ||
+          !Array.isArray(mix.eq.bands) || !validAutomation(mix.automation) ||
           !SEND_KEYS.every(key => inRange(mix[key], 0, 1)) ||
           !validSidechain(mix.sidechain, project.tracks, index) ||
           (type === 'drum' && (!Array.isArray(mix.parts) || mix.parts.length !== DRUMS.length ||
@@ -6861,6 +6915,7 @@ function applyMix(snapshot){
     var track = state.tracks[index];
     delete track.sidechain;
     Object.assign(track, mixFields(saved, MIX_TRACK_FIELDS));
+    track.trackCompressor = { ...DEFAULT_TRACK_COMPRESSOR, ...saved.trackCompressor };
     if (track.type === 'drum'){
       track.parts.forEach(function(part, partIndex){
         Object.assign(part, mixFields(saved.parts[partIndex], MIX_FADERS));
@@ -6871,6 +6926,7 @@ function applyMix(snapshot){
     var view = trackViews.get(track);
     view.syncEq();
     view.syncQuality();
+    view.syncCompressor();
     Object.values(mixToggleControls.get(track) ?? {}).forEach(sync => sync());
   });
 
@@ -7160,6 +7216,7 @@ async function renderProjectList(){
         validateTempoMap(record.project.tempoMap, record.project.stepCount ?? DEFAULT_STEPS);
         record.project.tracks?.forEach(function(track){
           validateTrackInserts(track.inserts);
+          validateTrackCompressor(track.trackCompressor);
           validateTrackTakes(track);
         });
         await prepareProjectAudio(record.project);
@@ -7213,6 +7270,9 @@ function validateTrackInserts(inserts){
       }
     });
   });
+}
+function validateTrackCompressor(settings){
+  if (!validTrackCompressor(settings)) throw new Error('トラックのコンプ設定が不正です。');
 }
 function validMastering(settings){
   function validFields(values, fields){
@@ -7486,6 +7546,7 @@ function parseProject(json){
         throw new Error('トラックの音質設定が不正です。');
       }
       validateTrackInserts(track.inserts);
+      validateTrackCompressor(track.trackCompressor);
       validateTrackTakes(track);
       if (track.eq !== undefined && !validEq(track.eq)){
         throw new Error('トラックの EQ 設定が不正です。');
@@ -8568,6 +8629,7 @@ function syncFreezeControls(track){
     settings.disabled = frozen || pending;
   });
   section.querySelector('.eq-settings').disabled = frozen;
+  section.querySelector('[name=trackCompressor]').disabled = frozen;
   section.querySelector('.quality-controls').disabled = frozen;
   trackViews.get(track).midiLane?.sync();
   trackViews.get(track).takeEditor?.sync();
@@ -9473,6 +9535,121 @@ function syncSpatialFxControls(){
   if (graph) graph.applyFx();
 }
 
+/* ---------- AIミックスアシスタント ---------- */
+// EQの周波数はHz、ゲインはdB。コンプのアタックとリリースはms。
+var AI_MIX_PROFILES = {
+  drum:    { trim: 0.86, eq: [['highpass', 28, 0], ['peaking', 320, -2]], comp: [-16, 2.5, 18, 110] },
+  synth:   { trim: 0.74, eq: [['highpass', 95, 0], ['peaking', 450, -1.5]], comp: [-19, 2, 12, 140] },
+  bass:    { trim: 0.88, eq: [['highpass', 26, 0], ['peaking', 240, -2]], comp: [-20, 3, 15, 130] },
+  sample:  { trim: 0.76, eq: [['highpass', 55, 0], ['peaking', 300, -1.5]], comp: [-17, 2, 10, 115] },
+  sampler: { trim: 0.78, eq: [['highpass', 65, 0], ['peaking', 350, -1.5]], comp: [-18, 2, 14, 125] },
+};
+
+function proposeAiMix(tracks){
+  var energy = [0, 0];
+  var proposal = tracks.map(function(track){
+    var profile = AI_MIX_PROFILES[track.type];
+    var volume = track.vol * profile.trim;
+    // 等電力パンで左右それぞれの負荷を見積もり、片側への集中も考慮する。
+    var angle = (track.pan + 1) * Math.PI / 4;
+    energy[0] += (volume * Math.cos(angle)) ** 2;
+    energy[1] += (volume * Math.sin(angle)) ** 2;
+    var [threshold, ratio, attack, release] = profile.comp;
+    return {
+      track, volume, originalVolume: track.vol, originalPan: track.pan, frozen: track.frozen,
+      eq: { enabled: true, bands: profile.eq.map(([type, frequency, gain]) => ({
+        type, frequency, gain, q: type === 'highpass' ? SHELF_Q : 1,
+      })) },
+      compressor: { enabled: true, threshold, ratio, attack, release },
+    };
+  });
+  var scale = Math.min(1, 0.8 / Math.sqrt(Math.max(...energy)));
+  proposal.forEach(function(row){ row.volume = Math.round(row.volume * scale * 100) / 100; });
+  return proposal;
+}
+
+function mixCompressorLabel({ threshold, ratio, attack, release }){
+  return 'しきい値 ' + threshold + ' dB ／ 比率 ' + ratio + ':1 ／ アタック ' +
+    attack + ' ms ／ リリース ' + release + ' ms';
+}
+
+function bindAiMix(){
+  var dialog = $('aiMixDialog');
+  var tableBody = $('aiMixTable').tBodies[0];
+  var proposal = [];
+  $('btnAiMix').onclick = function(){
+    if (!state.tracks.length || state.tracks.some(track => freezePending.has(track))){
+      setStatus('トラックを追加するか、フリーズ処理が終わってから実行してください。');
+      return;
+    }
+    proposal = proposeAiMix(state.tracks);
+    $('aiMixFrozen').hidden = !proposal.some(row => row.frozen);
+    $('aiMixAutomation').hidden = !state.automationEnabled || !proposal.some(row => row.track.automation.vol);
+    tableBody.replaceChildren(...proposal.map(function(row){
+      var tr = document.createElement('tr');
+      var name = document.createElement('th');
+      name.scope = 'row';
+      name.textContent = row.track.name + '（' + TRACK_NAMES[row.track.type] + '）';
+      tr.appendChild(name);
+      tr.insertCell().textContent = Math.round(row.originalVolume * 100) + '% → ' + Math.round(row.volume * 100) + '%';
+      var eq = tr.insertCell();
+      row.eq.bands.forEach(function(band){
+        var line = document.createElement('div');
+        line.textContent = EQ_TYPES[band.type] + ' ' + band.frequency + ' Hz' +
+          (isCutBand(band.type) ? '' : ' ／ ' + band.gain + ' dB') + ' ／ Q ' + Number(band.q.toFixed(3));
+        eq.appendChild(line);
+      });
+      tr.insertCell().textContent = mixCompressorLabel(row.compressor);
+      return tr;
+    }));
+    dialog.showModal();
+  };
+  $('btnAiMixApply').onclick = function(){
+    if (!dialog.open) return;
+    if (state.tracks.length !== proposal.length || proposal.some(function(row, index){
+      var track = row.track;
+      return state.tracks[index] !== track || track.vol !== row.originalVolume ||
+        track.pan !== row.originalPan || track.frozen !== row.frozen || freezePending.has(track);
+    })){
+      dialog.close();
+      setStatus('ミックス設定が変わりました。もう一度提案を作成してください。');
+      return;
+    }
+    var hasFrozen = proposal.some(row => row.frozen);
+    if (hasFrozen && playing) stopPlay();
+    editProject(function(){
+      proposal.forEach(function({ track, volume, eq, compressor, frozen }){
+        if (frozen){
+          delete track.frozen;
+          delete track.freezeFader;
+          refreshAccompaniment(track, Object.keys(track.accompaniment ?? {}));
+          syncFreezeControls(track);
+        }
+        track.vol = volume;
+        track.eq = eq;
+        track.trackCompressor = compressor;
+      });
+      if (hasFrozen){
+        syncTrackList();
+        syncMidiStatus();
+      }
+      proposal.forEach(function({ track }){
+        var view = trackViews.get(track);
+        view.syncEq();
+        view.syncCompressor();
+        refreshAutomationParam(track, 'vol');
+        syncSourceControls(track);
+      });
+    });
+    dialog.close();
+    setStatus(proposal.length + 'トラックに初期ミックスを適用しました。「元に戻す」で適用前に戻せます。');
+  };
+  dialog.addEventListener('close', function(){
+    // Preserve the latest proposal if the dialog has already been reopened.
+    if (!dialog.open) proposal = [];
+  });
+}
+
 /* ---------- ミキサー ---------- */
 var editorMixerControls = new WeakMap();
 var stripMixerControls = new Map();
@@ -10117,6 +10294,19 @@ function mountTrackEffects(track, section){
   var effects = $('trackEffects').content.firstElementChild.cloneNode(true);
   mountTrackInserts(track, effects.querySelector('.track-inserts'));
   mountTrackEq(track, effects);
+  var compressor = effects.querySelector('[name=trackCompressor]');
+  var values = effects.querySelector('[name=trackCompressorValues]');
+  function syncCompressor(){
+    compressor.checked = track.trackCompressor.enabled;
+    values.textContent = compressor.checked ? mixCompressorLabel(track.trackCompressor) : '';
+  }
+  compressor.onchange = trackEdit(function(){
+    track.trackCompressor.enabled = compressor.checked;
+    graph?.applyTrackFx(track);
+    syncCompressor();
+  });
+  trackViews.get(track).syncCompressor = syncCompressor;
+  syncCompressor();
   SEND_KEYS.forEach(function(key){
     var send = effects.querySelector('[name="' + key + '"]');
     trackViews.get(track)[key] = send;
@@ -11007,7 +11197,7 @@ function bindCommandPalette(){
 function canRunSpaceShortcut(active){
   if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
-  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
+  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
 }
 
@@ -11324,6 +11514,7 @@ function bindLauncher(){
 function bind(){
   bindLauncher();
   bindMixSnapshots();
+  bindAiMix();
   bindHarmony();
   bindAiPhrase();
   bindChordTrack();
