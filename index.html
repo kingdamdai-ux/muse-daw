@@ -53,9 +53,9 @@
   .quality-controls .row{gap:8px 16px}
   .quality-controls .unison-controls{margin-top:8px}
   .quality-controls output{color:var(--text)}
-  .track-inserts{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
-  .track-inserts summary{cursor:pointer}
-  .track-insert-settings{min-width:0;margin:8px 0;padding:8px;border:1px solid var(--line)}
+  .track-inserts,.midi-effects{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .track-inserts summary,.midi-effects summary{cursor:pointer}
+  .track-insert-settings,.midi-effect-settings{min-width:0;margin:8px 0;padding:8px;border:1px solid var(--line)}
   .track-eq{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
   .track-eq summary{cursor:pointer}
   #aiMixDialog{width:min(760px, calc(100% - 40px));max-height:85vh}
@@ -1281,6 +1281,39 @@ function supportsMidiLanes(track){
   return ['synth', 'bass', 'sampler'].includes(track.type);
 }
 
+var MIDI_EFFECT_RATES = [4, 8, 16, 32];
+var ARP_MODES = { up: 'アップ', down: 'ダウン', upDown: 'アップダウン', random: 'ランダム' };
+var MEMORIZED_CHORDS = {
+  major: ['メジャー', [0, 4, 7]], minor: ['マイナー', [0, 3, 7]],
+  sus2: ['sus2', [0, 2, 7]], sus4: ['sus4', [0, 5, 7]],
+  diminished: ['ディミニッシュ', [0, 3, 6]], augmented: ['オーギュメント', [0, 4, 8]],
+  seventh: ['7', [0, 4, 7, 10]], major7: ['maj7', [0, 4, 7, 11]], minor7: ['m7', [0, 3, 7, 10]],
+};
+
+function supportsMidiEffects(track){
+  return track.type === 'synth' || track.type === 'bass';
+}
+
+function defaultMidiEffects(){
+  return {
+    arpeggiator: { enabled: false, mode: 'up', rate: 16, octaves: 1, gate: 70 },
+    noteRepeat: { enabled: false, rate: 16 },
+    chordMemory: { enabled: false, chord: 'major' },
+  };
+}
+
+function validateMidiEffects(track){
+  if (track.midiEffects === undefined) return;
+  var { arpeggiator, noteRepeat, chordMemory } = track.midiEffects ?? {};
+  if (!supportsMidiEffects(track) || ![arpeggiator, noteRepeat, chordMemory].every(
+        effect => effect && typeof effect.enabled === 'boolean') ||
+      !Object.hasOwn(ARP_MODES, arpeggiator.mode) || !MIDI_EFFECT_RATES.includes(arpeggiator.rate) ||
+      ![1, 2, 3, 4].includes(arpeggiator.octaves) || !inRange(arpeggiator.gate, 1, 100) ||
+      !MIDI_EFFECT_RATES.includes(noteRepeat.rate) || !Object.hasOwn(MEMORIZED_CHORDS, chordMemory.chord)){
+    throw new Error('MIDIエフェクトの設定が不正です。');
+  }
+}
+
 var AUTOMATION_KEYS = ['vol', 'pan', ...SEND_KEYS];
 
 // Each parameter specifies its label, default, minimum, maximum, step and unit.
@@ -1332,6 +1365,7 @@ function createTrack(type){
   }
   else {
     Object.assign(track.quality, UNISON_DEFAULTS);
+    track.midiEffects = defaultMidiEffects();
     track.notes = {};
     track.velocityCutoff = 0;
     track.velocityAttack = 0;
@@ -3042,6 +3076,93 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
   });
 }
 
+function activeMidiEffects(track){
+  var effects = track.midiEffects;
+  return effects && (effects.arpeggiator.enabled || effects.noteRepeat.enabled || effects.chordMemory.enabled) ? effects : null;
+}
+
+function midiEffectInterval(rate){
+  return TICKS_PER_BEAT * 4 / rate;
+}
+
+function memorizedPitches(effects, midi){
+  var chord = effects.chordMemory;
+  return chord.enabled ? MEMORIZED_CHORDS[chord.chord][1].map(interval => midi + interval).filter(pitch => pitch <= 127) : [midi];
+}
+
+function arpeggiatedNote(effects, notes, step, random){
+  var arp = effects.arpeggiator;
+  var pitches = new Map();
+  notes.forEach(function({ midi, velocity }){
+    for (var pitch of memorizedPitches(effects, midi)){
+      for (var octave = 0; octave < arp.octaves && pitch + octave * 12 <= 127; octave++){
+        var key = pitch + octave * 12;
+        pitches.set(key, Math.max(velocity, pitches.get(key) ?? 0));
+      }
+    }
+  });
+  var ordered = Array.from(pitches.keys()).sort((a, b) => a - b);
+  if (arp.mode === 'down') ordered.reverse();
+  if (arp.mode === 'upDown') ordered.push(...ordered.slice(1, -1).reverse());
+  var index = arp.mode === 'random' ? Math.min(ordered.length - 1, Math.floor(random * ordered.length))
+    : step % ordered.length;
+  var midi = ordered[index];
+  return { midi, velocity: pitches.get(midi) };
+}
+
+function repeatMidiNote(effects, start, end, visit){
+  var repeat = effects.noteRepeat;
+  var interval = midiEffectInterval(repeat.rate);
+  for (var position = start; position < end; position += interval){
+    visit(position, repeat.enabled ? Math.min(end, position + interval * 0.8) : end);
+    if (!repeat.enabled) break;
+  }
+}
+
+// Choose the first grid position inside this scheduler tick, including fractional 32nd-note pulses.
+function midiPulseAt(start, interval, tick){
+  var step = Math.max(0, Math.ceil((tick - start) / interval));
+  return { step, position: start + step * interval };
+}
+
+function scheduleMidiEffects(track, effects, notes, pattern, tick, first, end, pass, emit, accepts, clip){
+  var arp = effects.arpeggiator, repeat = effects.noteRepeat;
+  var held = [];
+  forEachNote(track, function(midi, start, velocity){
+    if (start < first || start >= Math.min(end, tick + 1) || !accepts(start)) return;
+    var limit = clip ? end : compNoteEnd(track, start, end);
+    var release = Math.min(limit, start + (noteLength(pattern, midi, start) ?? TICKS_PER_STEP * 0.95));
+    if (!arp.enabled && !repeat.enabled) release = soundingNoteEnd(track, release, limit);
+    if (release > tick) held.push({ midi, start, release, velocity });
+  }, notes);
+
+  if (!arp.enabled){
+    held.forEach(function(note){
+      var { midi, start, release, velocity } = note;
+      var interval = midiEffectInterval(repeat.rate);
+      var position = repeat.enabled ? midiPulseAt(start, interval, tick).position : start;
+      if (position < tick || position >= Math.min(tick + 1, release)) return;
+      var gate = repeat.enabled ? Math.min(release, position + interval * 0.8) : release;
+      memorizedPitches(effects, midi).forEach(pitch => emit(pitch, position, gate, velocity));
+    });
+    return;
+  }
+
+  var interval = midiEffectInterval(arp.rate);
+  // 同時に押されている音を集め、最も早いノートの開始位置からレートを刻む。
+  var onsets = Array.from(new Set(held.map(note => note.start)));
+  onsets.forEach(function(start){
+    var { step, position } = midiPulseAt(start, interval, tick);
+    if (position >= Math.min(tick + 1, end)) return;
+    var active = held.filter(note => note.start <= position && note.release > position);
+    if (!active.length || active.some(note => note.start < start) || !active.some(note => note.start === start)) return;
+    var { midi, velocity } = arpeggiatedNote(effects, active, step, grooveRandom('arp', position, pass + 17));
+    var heldUntil = active.reduce((latest, note) => Math.max(latest, note.release), position);
+    var release = Math.min(position + interval * arp.gate / 100, heldUntil);
+    repeatMidiNote(effects, position, release, (pulse, gate) => emit(midi, pulse, gate, velocity));
+  });
+}
+
 function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project.tracks),
                       firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null, pass = 0, clipPlayback = null){
   var tempoOffset = clipPlayback?.tempoOffset ?? 0;
@@ -3081,6 +3202,24 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
       var comparisonNotes = comparison?.track === track && tick >= comparison.start && tick < comparison.end
         ? comparison.notes : null;
       var notes = clipPlayback?.pattern.notes ?? comparisonNotes ?? takePattern?.notes ?? track.notes;
+      var effects = activeMidiEffects(track);
+      if (effects){
+        var effectStart = clipPlayback?.patternStart ?? firstTick;
+        var effectEnd = endTick;
+        if (comparison?.track === track){
+          if (comparisonNotes){
+            effectStart = Math.max(effectStart, comparison.start);
+            effectEnd = Math.min(effectEnd, comparison.end);
+          } else if (tick < comparison.start) effectEnd = Math.min(effectEnd, comparison.start);
+          else effectStart = Math.max(effectStart, comparison.end);
+        }
+        scheduleMidiEffects(track, effects, notes, clipPlayback?.pattern ?? (comparisonNotes ? {} : takePattern ?? track),
+          tick, effectStart, effectEnd, pass, function(midi, position, gate, velocity){
+            playPitchedNote(c, g, track, midi, startTime(midi, position), elapsed(position, gate),
+              grooveVelocity(project, track, midi, position, velocity), destination(track));
+          }, position => clipPlayback || compTakeAt(track, position) === (take || undefined), !!clipPlayback);
+        return;
+      }
       forEachNote(track, function(midi, position, velocity){
         if (position < tick || position >= tick + 1) return;
         var length = notes === comparisonNotes ? undefined :
@@ -3867,8 +4006,72 @@ function finishTakeRecording(){
   syncMidiStatus();
 }
 
-function playTakeInput(track, midi, time, duration, velocity){
-  if (track.type !== 'drum') return playPitchedNote(ctx, graph, track, midi, time, duration, velocity);
+var liveArpeggiators = new WeakMap();
+
+function playMidiEffectInput(track, midi, time, duration, velocity){
+  var effects = activeMidiEffects(track);
+  if (!effects) return playPitchedNote(ctx, graph, track, midi, time, duration, velocity);
+
+  var arp = effects.arpeggiator, repeat = effects.noteRepeat;
+  var chord = memorizedPitches(effects, midi);
+  if (!arp.enabled && !repeat.enabled){
+    var releases = chord.map(pitch => playPitchedNote(ctx, graph, track, pitch, time, duration, velocity));
+    if (duration === null) return () => releases.forEach(release => release());
+    return;
+  }
+  function strikes(notes, step, start, length, tickSeconds, dest){
+    if (arp.enabled){
+      var { midi: pitch, velocity: level } = arpeggiatedNote(effects, notes, step, Math.random());
+      repeatMidiNote(effects, 0, length, function(position, gate){
+        playPitchedNote(ctx, graph, track, pitch, start + position * tickSeconds, (gate - position) * tickSeconds, level, dest);
+      });
+    } else {
+      chord.forEach(pitch => playPitchedNote(ctx, graph, track, pitch, start, length * tickSeconds, velocity, dest));
+    }
+  }
+  var note = { midi, velocity };
+  var interval = midiEffectInterval(arp.enabled ? arp.rate : repeat.rate);
+  var gate = arp.enabled ? arp.gate / 100 : 0.8;
+  if (duration !== null){
+    var tickSeconds = stepDur() / TICKS_PER_STEP;
+    for (var step = 0; step * interval * tickSeconds < duration; step++){
+      var offset = step * interval * tickSeconds;
+      strikes([note], step, time + offset, Math.min(interval * gate, (duration - offset) / tickSeconds), tickSeconds);
+    }
+    return;
+  }
+
+  // アルペジエーターは同じトラックのMIDI入力を一つの発音順にまとめる。
+  var run = arp.enabled ? liveArpeggiators.get(track) : null;
+  var fresh = !run;
+  if (fresh){
+    var bus = ctx.createGain();
+    bus.connect(graph.inputs.get(track).gain);
+    run = { notes: new Set(), timer: null, bus, step: 0, time };
+    if (arp.enabled) liveArpeggiators.set(track, run);
+  }
+  run.notes.add(note);
+  function pulse(){
+    var position = playing && !performanceMode ? audiblePosition(ctx.currentTime)?.tick ?? 0 : 0;
+    var tickSeconds = 60 / tempoAtTick(state, position) / TICKS_PER_BEAT;
+    var start = Math.max(run.time, ctx.currentTime);
+    strikes(run.notes, run.step++, start, interval * gate, tickSeconds, run.bus);
+    run.time = start + interval * tickSeconds;
+    run.timer = setTimeout(pulse, Math.max(0, (run.time - ctx.currentTime) * 1000));
+  }
+  if (fresh) pulse();
+  return function(){
+    run.notes.delete(note);
+    if (run.notes.size) return;
+    clearTimeout(run.timer);
+    run.bus.gain.setTargetAtTime(0, ctx.currentTime, 0.004);
+    setTimeout(() => run.bus.disconnect(), 30);
+    if (arp.enabled) liveArpeggiators.delete(track);
+  };
+}
+
+function playTakeInput(track, midi, time, duration, velocity = DEFAULT_VELOCITY){
+  if (track.type !== 'drum') return playMidiEffectInput(track, midi, time, duration, velocity);
   var part = track.parts[DRUM_MIDI_NOTES.indexOf(midi)];
   if (part && partAudible(part, hasPartSolo(track))){
     playKitPart(ctx, graph, track, graph.inputs.get(part).gain, part.id, time, velocity);
@@ -3906,7 +4109,9 @@ function previewTake(track, take){
       return buses.get(source);
     },
   };
-  for (var tick of new Set(take.events.map(event => event.tick))){
+  var ticks = activeMidiEffects(track) ? Array.from({ length: end - start }, (_, index) => start + index)
+    : new Set(take.events.map(event => event.tick));
+  for (var tick of ticks){
     scheduleTick(ctx, graph, tick, time + secondsBetweenTicks(state, start, tick),
       state, [track], start, end, null, 0, playback);
   }
@@ -4853,6 +5058,7 @@ function scheduleClipTick(bar, tick, time){
     scheduleTick(ctx, graph, position, time, state, [track], first, length, null,
       Math.floor(elapsed / length), {
         pattern: clipPattern(track, run.clip),
+        patternStart: 0,
         tempoOffset: tick - position,
         destination: function(source){ return performanceDestination(bar, track, source, run); }
       });
@@ -5699,7 +5905,7 @@ function buildPianoRoll(track, controls){
       key.title = 'クリックで試聴' + (scaleEnabled ? (inScale ? '（スケール内）' : '（スケール外）') : '');
       key.onclick = function(){
         ensureCtx();
-        playPitchedNote(ctx, graph, track, midi, ctx.currentTime + 0.02, 0.3);
+        playMidiEffectInput(track, midi, ctx.currentTime + 0.02, 0.3, DEFAULT_VELOCITY);
       };
       row.appendChild(key);
       for (var pos = 0; pos < state.stepCount * TICKS_PER_STEP; pos += state.gridSnap){
@@ -5735,7 +5941,7 @@ function buildPianoRoll(track, controls){
                 track.notes[k] = DEFAULT_VELOCITY;
                 hits.add(tick);
                 ensureCtx();
-                playPitchedNote(ctx, graph, track, midi, ctx.currentTime + 0.02, 0.3);
+                playMidiEffectInput(track, midi, ctx.currentTime + 0.02, 0.3, DEFAULT_VELOCITY);
               }
               repaint();
             });
@@ -6651,6 +6857,7 @@ function projectSnapshot(project = state){
                    quality: { ...track.quality }, eq: structuredClone(track.eq), inserts: structuredClone(track.inserts), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    trackCompressor: { ...track.trackCompressor }, vol: track.vol, pan: track.pan,
                    automation: structuredClone(track.automation) };
+      if (track.midiEffects) data.midiEffects = structuredClone(track.midiEffects);
       if (track.takes?.length) data.takes = structuredClone(track.takes);
       if (track.comp && Object.keys(track.comp).length) data.comp = { ...track.comp };
       if (track.midiAutomation && Object.keys(track.midiAutomation).length){
@@ -6782,6 +6989,7 @@ function applyProject(p){
     track.solo = !!saved.solo;
     track.eq = normalizeEq(saved.eq);
     track.trackCompressor = { ...DEFAULT_TRACK_COMPRESSOR, ...saved.trackCompressor };
+    if (saved.midiEffects !== undefined) track.midiEffects = structuredClone(saved.midiEffects);
     if (saved.inserts !== undefined) track.inserts = structuredClone(saved.inserts);
     Object.assign(track.quality, saved.quality);
     track.reverbSend = saved.reverbSend ?? 0;
@@ -7215,6 +7423,7 @@ async function renderProjectList(){
         validateChordTrack(record.project, record.project.stepCount ?? DEFAULT_STEPS);
         validateTempoMap(record.project.tempoMap, record.project.stepCount ?? DEFAULT_STEPS);
         record.project.tracks?.forEach(function(track){
+          validateMidiEffects(track);
           validateTrackInserts(track.inserts);
           validateTrackCompressor(track.trackCompressor);
           validateTrackTakes(track);
@@ -7545,6 +7754,7 @@ function parseProject(json){
       if (!validQuality(track.quality, track.type === 'synth' || track.type === 'bass')){
         throw new Error('トラックの音質設定が不正です。');
       }
+      validateMidiEffects(track);
       validateTrackInserts(track.inserts);
       validateTrackCompressor(track.trackCompressor);
       validateTrackTakes(track);
@@ -7592,8 +7802,12 @@ function parseProject(json){
     validateDrumParts(project.drums, storedPositions, tickFormat, allowLegacyDrumLength);
     validateTrackInserts(project.synth?.inserts);
     validateTrackInserts(project.bass?.inserts);
+    validateMidiEffects({ ...project.synth, type: 'synth' });
     validatePitchedTrack(project.synth, 'synth', storedPositions, tickFormat);
-    if (project.bass !== undefined) validatePitchedTrack(project.bass, 'bass', storedPositions, tickFormat);
+    if (project.bass !== undefined){
+      validateMidiEffects({ ...project.bass, type: 'bass' });
+      validatePitchedTrack(project.bass, 'bass', storedPositions, tickFormat);
+    }
   }
   if (project.scenes !== undefined && !validLauncherScenes(project.scenes, project.tracks ?? [])){
     throw new Error('クリップランチャーの構成が不正です。');
@@ -8625,7 +8839,7 @@ function syncFreezeControls(track){
   if (drumKit) drumKit.disabled = frozen || pending;
   var sampleEditor = section.querySelector('.sample-editor');
   if (sampleEditor) sampleEditor.disabled = frozen || pending;
-  section.querySelectorAll('.track-insert-settings').forEach(function(settings){
+  section.querySelectorAll('.track-insert-settings, .midi-effect-settings').forEach(function(settings){
     settings.disabled = frozen || pending;
   });
   section.querySelector('.eq-settings').disabled = frozen;
@@ -8634,7 +8848,7 @@ function syncFreezeControls(track){
   trackViews.get(track).midiLane?.sync();
   trackViews.get(track).takeEditor?.sync();
   section.querySelectorAll('input[type=range], select:not(.eq-type, .sampler-map select, .drum-kit select), [id$=samplePreview]').forEach(function(control){
-    if (!control.closest('.scroll, .velocity-editor, .midi-lane')) control.disabled = frozen;
+    if (!control.closest('.scroll, .velocity-editor, .midi-lane, .midi-effects')) control.disabled = frozen;
   });
 }
 
@@ -8642,7 +8856,7 @@ function freezeSettings(project, track){
   var humanize = grooveHumanize(project, track);
   var groove = grooveSettings(project, track);
   return JSON.stringify([
-    track.inserts,
+    track.inserts, track.midiEffects,
     groove.enabled && groove.amount ? groove : null,
     project.bpm, project.midiTempos, project.tempoMap, grooveSwing(project, track), humanize.enabled && humanize.amount ? humanize : null,
     project.stepCount, project.loop, project.automationEnabled,
@@ -10290,6 +10504,77 @@ function mountTrackInserts(track, editor){
   });
 }
 
+function mountMidiEffects(track, section){
+  var details = document.createElement('details');
+  details.className = 'midi-effects';
+  var summary = document.createElement('summary');
+  details.appendChild(summary);
+  var rates = MIDI_EFFECT_RATES.map(rate => [rate, '1/' + rate]);
+  var controls = [
+    ['arpeggiator', 'アルペジエーター', [
+      ['mode', 'モード', Object.entries(ARP_MODES)],
+      ['rate', 'レート', rates],
+      ['octaves', 'オクターブ範囲', [1, 2, 3, 4].map(value => [value, value])],
+      ['gate', 'ゲート長 (%)'],
+    ]],
+    ['noteRepeat', 'ノートリピート', [['rate', 'レート', rates]]],
+    ['chordMemory', 'コードメモライザー', [
+      ['chord', 'コード', Object.entries(MEMORIZED_CHORDS).map(([key, [label]]) => [key, label])],
+    ]],
+  ];
+  function syncSummary(){
+    var enabled = controls.filter(([key]) => track.midiEffects[key].enabled).map(([, name]) => name);
+    summary.textContent = 'MIDIエフェクト' + (enabled.length ? ' · ' + enabled.join(' / ') : '');
+  }
+  controls.forEach(function([key, name, fields]){
+    var values = track.midiEffects[key];
+    var group = document.createElement('fieldset');
+    group.className = 'midi-effect-settings row';
+    var legend = document.createElement('legend');
+    legend.textContent = name;
+    var toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.name = key + '-enabled';
+    toggle.checked = values.enabled;
+    var label = document.createElement('label');
+    label.append(toggle, ' ' + name + 'を有効にする');
+    group.append(legend, label);
+    toggle.onchange = trackEdit(function(){
+      releaseMidiNotes();
+      values.enabled = toggle.checked;
+      syncSummary();
+    });
+    fields.forEach(function([param, caption, options]){
+      var input = document.createElement(options ? 'select' : 'input');
+      input.name = key + '-' + param;
+      if (options) options.forEach(([value, text]) => input.add(new Option(text, value)));
+      else {
+        input.type = 'number';
+        input.min = 1;
+        input.max = 100;
+        input.step = 1;
+      }
+      input.value = values[param];
+      input.setAttribute('aria-label', name + 'の' + caption);
+      input.onchange = trackEdit(function(){
+        if (!input.value || !input.validity.valid){
+          input.value = values[param];
+          return;
+        }
+        releaseMidiNotes();
+        values[param] = typeof values[param] === 'number' ? Number(input.value) : input.value;
+      });
+      var control = document.createElement('label');
+      control.className = 'ctl';
+      control.append(caption, input);
+      group.appendChild(control);
+    });
+    details.appendChild(group);
+  });
+  syncSummary();
+  section.querySelector('.track-fx').appendChild(details);
+}
+
 function mountTrackEffects(track, section){
   var effects = $('trackEffects').content.firstElementChild.cloneNode(true);
   mountTrackInserts(track, effects.querySelector('.track-inserts'));
@@ -10614,6 +10899,7 @@ function mountTrack(track){
   section.querySelector('h2').after($('trackActions').content.cloneNode(true));
   if (supportsTakes(track)) mountTakeEditor(track, view);
   mountTrackEffects(track, section);
+  if (supportsMidiEffects(track)) mountMidiEffects(track, section);
   section.querySelector('.freeze-track').onclick = function(){ toggleTrackFreeze(track); };
   var rename = section.querySelector('.rename-track');
   var remove = section.querySelector('.delete-track');
