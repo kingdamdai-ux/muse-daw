@@ -792,6 +792,7 @@
   <section id="aiPattern" aria-labelledby="aiPatternTitle">
     <h2 id="aiPatternTitle">AI打ち込み</h2>
     <div class="row">
+      <button id="btnAiPhrase" aria-haspopup="dialog">AIフレーズ生成</button>
       <button id="btnAiImport" aria-haspopup="dialog">ノートを一括インポート</button>
       <button id="btnAiCopyText">コンテキストをコピー（テキスト）</button>
       <button id="btnAiCopyJson">コンテキストをコピー（JSON）</button>
@@ -839,6 +840,30 @@
     <p id="midiImportError" role="alert"></p>
     <button type="button" id="btnMidiImportCancel">キャンセル</button>
     <button type="submit">取り込む</button>
+  </form>
+</dialog>
+
+<dialog id="aiPhraseDialog" aria-labelledby="aiPhraseTitle">
+  <h2 id="aiPhraseTitle">AIフレーズ生成</h2>
+  <form id="aiPhraseForm">
+    <div class="row">
+      <label>雰囲気 <select id="aiPhraseMood"></select></label>
+      <label>ジャンル <select id="aiPhraseGenre"></select></label>
+      <label>主音 <select id="aiPhraseRoot"></select></label>
+      <label>スケール <select id="aiPhraseScale">
+        <option value="major">メジャー</option>
+        <option value="minor">ナチュラルマイナー</option>
+      </select></label>
+      <label>テンポ（BPM） <input id="aiPhraseBpm" type="number" min="4" max="1000" required></label>
+      <label>小節数 <input id="aiPhraseBars" type="number" min="1" required></label>
+    </div>
+    <p>選んだ案を曲頭から新規メロディ・コードトラックに配置し、曲頭のテンポを設定します。</p>
+    <div class="row">
+      <button type="submit" class="primary">3案を生成</button>
+      <button type="button" id="btnAiPhraseCancel">閉じる</button>
+    </div>
+    <div class="status" id="aiPhraseStatus" role="status"></div>
+    <ol id="aiPhraseCandidates"></ol>
   </form>
 </dialog>
 
@@ -1488,6 +1513,7 @@ function createEmptyProject(){
   return {
     stepCount: DEFAULT_STEPS,
     tempoMap: [],
+    aiPhrase: /** @type {AiPhraseSettings | undefined} */ (undefined),
     gridSnap: TICKS_PER_STEP,
     sections: [],
     mixSnapshots: [],
@@ -6384,6 +6410,7 @@ function projectSnapshot(project = state){
     grooveTemplates: project.grooveTemplates,
     ...(project.drumKits?.length && { drumKits: project.drumKits }),
     quality: { ...project.quality },
+    ...(project.aiPhrase && { aiPhrase: { ...project.aiPhrase } }),
     ...(project.templateId !== undefined && { templateId: project.templateId }),
     audioFormat: project.audioFormat,
     wavFormat: project.wavFormat,
@@ -6497,6 +6524,9 @@ function applyProject(p){
   state.drumKits = p.drumKits ?? [];
   grooveTrack = null;
   state.quality = { ...QUALITY_DEFAULTS, ...p.quality };
+  var phraseDialog = /** @type {HTMLDialogElement} */ ($('aiPhraseDialog'));
+  if (phraseDialog.open) phraseDialog.close();
+  state.aiPhrase = p.aiPhrase && { ...p.aiPhrase };
   state.templateId = p.templateId;
   state.audioFormat = p.audioFormat ?? 'wav';
   state.wavFormat = p.wavFormat ?? 'legacy';
@@ -7196,6 +7226,9 @@ function parseProject(json){
   var project = JSON.parse(json);
   if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 4, 1000)){
     throw new Error('テンポの設定が不正です。');
+  }
+  if (project.aiPhrase !== undefined && !validAiPhraseSettings(project.aiPhrase)){
+    throw new Error('AIフレーズ生成の設定が不正です。');
   }
   validateProjectShortcuts(project.shortcuts);
   validateMasterMix(project);
@@ -8019,6 +8052,186 @@ async function copyAiContext(format){
     fallback.select();
     $('aiStatus').textContent = '自動コピーできませんでした。選択したテキストをコピーしてください。';
   }
+}
+
+/* ---------- AIフレーズ生成 ---------- */
+var AI_PHRASE_MOODS = {
+  bright: { label: '明るい', progressions: [[0, 4, 5, 3], [0, 3, 1, 4], [0, 5, 3, 4]], velocity: 94, motion: 2 },
+  wistful: { label: '切ない', progressions: [[0, 5, 3, 1], [0, 2, 5, 3], [0, 3, 5, 4]], velocity: 78, motion: 1 },
+  driving: { label: '疾走感', progressions: [[0, 3, 5, 4], [0, 4, 3, 4], [0, 1, 3, 4]], velocity: 103, motion: 3 },
+};
+var AI_PHRASE_GENRES = {
+  pop: { label: 'ポップス', rhythm: [[0, 4, 6, 8, 12], [0, 3, 6, 10, 12], [0, 2, 4, 8, 11, 14]], gate: 0.85 },
+  house: { label: 'ハウス', rhythm: [[2, 6, 10, 14], [0, 2, 6, 10, 14], [2, 4, 6, 10, 12, 14]], gate: 0.65 },
+  lofi: { label: 'ローファイ', rhythm: [[0, 6, 10], [0, 3, 8, 14], [2, 6, 9, 12]], gate: 0.95 },
+};
+
+/** @typedef {{mood: keyof typeof AI_PHRASE_MOODS, genre: keyof typeof AI_PHRASE_GENRES,
+ * root: number, scale: keyof typeof SCALES, bpm: number, bars: number}} AiPhraseSettings
+ */
+
+/**
+ * @param {Partial<Record<keyof AiPhraseSettings, unknown>> | null} settings
+ * @returns {settings is AiPhraseSettings}
+ */
+function validAiPhraseSettings(settings){
+  return !!settings && typeof settings.mood === 'string' && Object.hasOwn(AI_PHRASE_MOODS, settings.mood) &&
+    typeof settings.genre === 'string' && Object.hasOwn(AI_PHRASE_GENRES, settings.genre) &&
+    Number.isInteger(settings.root) && inRange(settings.root, 0, NOTE_NAMES.length - 1) &&
+    (settings.scale === 'major' || settings.scale === 'minor') &&
+    Number.isInteger(settings.bpm) && inRange(settings.bpm, 4, 1000) &&
+    Number.isInteger(settings.bars) && inRange(settings.bars, 1, MAX_STEPS / DEFAULT_STEPS);
+}
+
+/** @param {AiPhraseSettings} settings */
+function generateAiPhrases(settings){
+  var mood = AI_PHRASE_MOODS[settings.mood], genre = AI_PHRASE_GENRES[settings.genre];
+  var scale = SCALES[settings.scale];
+  return mood.progressions.map(function(progression, variant){
+    var melody = makeTrack('AIメロディ', 'triangle', 0, 0.55);
+    var chords = makeTrack('AIコード', 'sine', -1, 0.32);
+    var labels = [], previous = variant * 2;
+    /**
+     * @param {string} name
+     * @param {string} waveform
+     * @param {number} octave
+     * @param {number} vol
+     */
+    function makeTrack(name, waveform, octave, vol){
+      return { ...createTrack('synth'), name, waveform, octave, vol,
+        notes: /** @type {Record<string, number>} */ ({}),
+        noteLengths: /** @type {Record<string, number>} */ ({}) };
+    }
+    /**
+     * @param {ReturnType<typeof makeTrack>} track
+     * @param {number} midi
+     * @param {number} tick
+     * @param {number} length
+     * @param {number} velocity
+     */
+    function add(track, midi, tick, length, velocity){
+      var key = midi + ':' + tick;
+      track.notes[key] = velocity;
+      track.noteLengths[key] = length;
+    }
+    for (var bar = 0; bar < settings.bars; bar++){
+      var degree = progression[bar % progression.length];
+      var chord = chordIntervals(scale, degree);
+      var tones = [degree, (degree + 2) % 7, (degree + 4) % 7];
+      var start = bar * TICKS_PER_BAR;
+      var type = chord[1] - chord[0] === 4 ? '' : chord[2] - chord[0] === 6 ? 'dim' : 'm';
+      labels.push(NOTE_NAMES[(settings.root + chord[0]) % 12] + type);
+      chord.forEach(interval => add(chords, BASE_MIDI - 12 + settings.root + interval, start, TICKS_PER_BAR, 72));
+      var rhythm = genre.rhythm[variant];
+      rhythm.forEach(function(step, index){
+        // 主要な音をコードトーンに置き、間の音は前の音から近いスケール音を選ぶ。
+        var strong = index === 0 || step * TICKS_PER_STEP % TICKS_PER_BEAT === 0;
+        var last = index === rhythm.length - 1 && bar === settings.bars - 1;
+        var degrees = last ? [degree] : strong ? tones : scale.map((_, i) => i);
+        var scores = degrees.map(function(next){
+          var distance = Math.abs(next - previous);
+          return Math.random() * mood.motion * 2 - Math.abs(distance - mood.motion) - (distance === 0 ? 2 : 0);
+        });
+        var next = degrees[scores.indexOf(Math.max(...scores))];
+        var gap = ((rhythm[index + 1] ?? DEFAULT_STEPS) - step) * TICKS_PER_STEP;
+        var velocity = mood.velocity + (strong ? 6 : 0) + Math.floor(Math.random() * 9) - 4;
+        add(melody, BASE_MIDI + settings.root + scale[next], start + step * TICKS_PER_STEP,
+            Math.max(1, Math.round(gap * genre.gate)), velocity);
+        previous = next;
+      });
+    }
+    return { melody, chords, labels };
+  });
+}
+
+/**
+ * @param {AiPhraseSettings} settings
+ * @param {ReturnType<typeof generateAiPhrases>[number]} phrase
+ */
+function placeAiPhrase(settings, phrase){
+  var project = { ...projectSnapshot(), aiPhrase: settings };
+  project.stepCount = Math.max(project.stepCount, settings.bars * DEFAULT_STEPS);
+  project.bpm = settings.bpm;
+  // 曲頭だけを合わせ、途中のテンポ変更は維持する。
+  if (project.tempoMap?.[0]?.bar === 1) project.tempoMap[0].bpm = settings.bpm;
+  if (project.midiTempos){
+    var initial = { tick: 0, us: Math.round(60000000 / settings.bpm) };
+    if (project.midiTempos[0]?.tick === 0) project.midiTempos[0] = initial;
+    else project.midiTempos.unshift(initial);
+  }
+  [phrase.melody, phrase.chords].forEach(function(track){
+    project.tracks.push({ ...track, ...pitchedSnapshot(track) });
+    for (var snapshot of project.mixSnapshots) snapshot.tracks.push(null);
+    for (var scene of project.scenes) scene.clips.push(null);
+  });
+  stopPlay();
+  ++projectLoadRequest;
+  editProject(function(){ applyProject(project); });
+  /** @type {HTMLElement} */ ($('aiStatus')).textContent = 'メロディとコードを新しいトラックに配置しました。';
+}
+
+function bindAiPhrase(){
+  var dialog = /** @type {HTMLDialogElement} */ ($('aiPhraseDialog'));
+  var form = /** @type {HTMLFormElement} */ ($('aiPhraseForm'));
+  var candidates = /** @type {HTMLOListElement} */ ($('aiPhraseCandidates'));
+  var status = /** @type {HTMLElement} */ ($('aiPhraseStatus'));
+  var open = /** @type {HTMLButtonElement} */ ($('btnAiPhrase'));
+  var cancel = /** @type {HTMLButtonElement} */ ($('btnAiPhraseCancel'));
+  var controls = {
+    mood: /** @type {HTMLSelectElement} */ ($('aiPhraseMood')),
+    genre: /** @type {HTMLSelectElement} */ ($('aiPhraseGenre')),
+    root: /** @type {HTMLSelectElement} */ ($('aiPhraseRoot')),
+    scale: /** @type {HTMLSelectElement} */ ($('aiPhraseScale')),
+    bpm: /** @type {HTMLInputElement} */ ($('aiPhraseBpm')),
+    bars: /** @type {HTMLInputElement} */ ($('aiPhraseBars')),
+  };
+  Object.entries(AI_PHRASE_MOODS).forEach(([key, mood]) => controls.mood.add(new Option(mood.label, key)));
+  Object.entries(AI_PHRASE_GENRES).forEach(([key, genre]) => controls.genre.add(new Option(genre.label, key)));
+  NOTE_NAMES.forEach((name, root) => controls.root.add(new Option(name, String(root))));
+  controls.bars.max = String(MAX_STEPS / DEFAULT_STEPS);
+  function clear(){
+    candidates.replaceChildren();
+    status.textContent = '';
+  }
+  open.onclick = function(){
+    var settings = state.aiPhrase ?? { mood: 'bright', genre: 'pop', root: state.harmony.root,
+      scale: state.harmony.scale === 'minor' ? 'minor' : 'major',
+      bpm: Math.max(4, Math.round(tempoAtTick(state, 0))), bars: Math.min(4, barCount(state.stepCount)) };
+    for (var key of /** @type {(keyof AiPhraseSettings)[]} */ (Object.keys(controls))){
+      controls[key].value = String(settings[key]);
+    }
+    clear();
+    dialog.showModal();
+  };
+  cancel.onclick = () => dialog.close();
+  form.oninput = clear;
+  form.onsubmit = function(event){
+    event.preventDefault();
+    const settings = { mood: controls.mood.value, genre: controls.genre.value, root: Number(controls.root.value),
+      scale: controls.scale.value, bpm: Number(controls.bpm.value), bars: Number(controls.bars.value) };
+    clear();
+    if (!validAiPhraseSettings(settings)){
+      status.textContent = '生成条件を確認してください。';
+      return;
+    }
+    generateAiPhrases(settings).forEach(function(phrase, index){
+      var item = document.createElement('li');
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '案 ' + (index + 1) + ' を配置';
+      button.onclick = function(){
+        if (state.tracks.length + 2 > MAX_TRACKS){
+          status.textContent = '配置には2トラック分の空きが必要です。';
+          return;
+        }
+        placeAiPhrase(settings, phrase);
+        open.focus();
+      };
+      item.append(button, ' ' + phrase.labels.join(' → ') + '（メロディ ' + Object.keys(phrase.melody.notes).length + '音）');
+      candidates.append(item);
+    });
+    status.textContent = '3案を生成しました。配置する案を選んでください。';
+  };
 }
 
 /* ---------- トラックのフリーズ ---------- */
@@ -10939,6 +11152,7 @@ function bind(){
   bindLauncher();
   bindMixSnapshots();
   bindHarmony();
+  bindAiPhrase();
   bindChordTrack();
   $('btnAiImport').onclick = function(){
     syncAiTargets();
