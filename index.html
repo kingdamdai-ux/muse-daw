@@ -97,13 +97,25 @@
   #tracks .current-track{border-color:var(--accent2)}
   .cell.shortcut-selected::after{content:"";position:absolute;inset:2px;border:2px solid var(--accent2);
     border-radius:2px;pointer-events:none}
-  #shortcutHelp,#aiImportDialog{max-width:calc(100% - 32px);background:var(--panel);color:var(--text);
+  #commandPalette,#shortcutHelp,#aiImportDialog{max-width:calc(100% - 32px);background:var(--panel);color:var(--text);
     border:1px solid var(--line);border-radius:10px}
   #midiImportDialog{max-width:min(42rem,90vw);max-height:85vh}
   #midiImportDialog::backdrop{background:#0009}
   #midiImportMapping{display:grid;gap:.6rem;max-height:50vh;overflow:auto}
   #midiImportMapping label{display:grid;gap:.2rem;overflow-wrap:anywhere}
-  #shortcutHelp::backdrop,#aiImportDialog::backdrop{background:#0009}
+  #commandPalette::backdrop,#shortcutHelp::backdrop,#aiImportDialog::backdrop{background:#0009}
+  #commandPalette,#shortcutHelp{width:36rem;max-height:85vh}
+  #commandPalette{margin:min(6rem,10vh) auto auto}
+  #commandSearch{display:block;width:100%;margin-top:4px}
+  #commandResults,#shortcutRows{display:grid;gap:4px;list-style:none;max-height:42vh;overflow:auto;padding:3px}
+  #commandResults button,#shortcutRows li{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  #commandResults button{width:100%;text-align:left}
+  #commandResults button:disabled{opacity:.6;cursor:default}
+  #commandPalette kbd{flex-shrink:0;color:var(--muted)}
+  #shortcutRows button{flex-shrink:0}
+  #shortcutFeedback{min-height:1.5em}
+  #chordTrackTitle{display:inline}
+  #chordTrackPanel summary{cursor:pointer;margin-bottom:8px}
   #shortcutHelp dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px}
   #shortcutHelp dd{margin:0}
   .cell.velocity-selected{box-shadow:inset 0 0 0 2px var(--accent2)}
@@ -208,6 +220,7 @@
       <button id="btnStop">■ 停止</button>
       <button id="btnUndo" disabled>元に戻す</button>
       <button id="btnRedo" disabled>やり直す</button>
+      <button id="btnCommandPalette" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k /">コマンドパレット</button>
       <button id="btnShortcutHelp" aria-haspopup="dialog" aria-keyshortcuts="?">ショートカット</button>
       <div class="ctl"><label>BPM <output id="bpmVal">120</output> <span id="midiMeter">4/4</span></label>
         <input type="range" id="bpm" min="60" max="180" step="1" value="120"></div>
@@ -490,25 +503,27 @@
     </div>
   </section>
   <section id="chordTrack" aria-labelledby="chordTrackTitle">
-    <h2 id="chordTrackTitle">コードトラック</h2>
-    <div id="chordLane" class="chord-lane" role="group" aria-label="小節ごとのコード"></div>
-    <div class="row">
-      <label for="chordStart">開始小節</label>
-      <input id="chordStart" type="number" min="1" value="1">
-      <button id="btnChordPreset" type="button">プリセットで一括設定</button>
-      <label for="chordEnd">伴奏の終了小節</label>
-      <input id="chordEnd" type="number" min="1" value="1">
-      <label for="accompanimentTarget">伴奏トラック</label>
-      <select id="accompanimentTarget"></select>
-      <label for="accompanimentStyle">伴奏スタイル</label>
-      <select id="accompanimentStyle">
-        <option value="simple">シンプル（ベースライン）</option>
-        <option value="arpeggio">アルペジオ</option>
-        <option value="pad">パッド</option>
-      </select>
-      <button id="btnAccompaniment" type="button">伴奏を生成</button>
-    </div>
-    <div id="chordStatus" class="status" role="status"></div>
+    <details id="chordTrackPanel" open>
+      <summary><h2 id="chordTrackTitle">コードトラック</h2></summary>
+      <div id="chordLane" class="chord-lane" role="group" aria-label="小節ごとのコード"></div>
+      <div class="row">
+        <label for="chordStart">開始小節</label>
+        <input id="chordStart" type="number" min="1" value="1">
+        <button id="btnChordPreset" type="button">プリセットで一括設定</button>
+        <label for="chordEnd">伴奏の終了小節</label>
+        <input id="chordEnd" type="number" min="1" value="1">
+        <label for="accompanimentTarget">伴奏トラック</label>
+        <select id="accompanimentTarget"></select>
+        <label for="accompanimentStyle">伴奏スタイル</label>
+        <select id="accompanimentStyle">
+          <option value="simple">シンプル（ベースライン）</option>
+          <option value="arpeggio">アルペジオ</option>
+          <option value="pad">パッド</option>
+        </select>
+        <button id="btnAccompaniment" type="button">伴奏を生成</button>
+      </div>
+      <div id="chordStatus" class="status" role="status"></div>
+    </details>
   </section>
   <template id="chordControls">
     <div class="row chord-controls">
@@ -889,25 +904,40 @@
   </form>
 </dialog>
 
+<dialog id="commandPalette" aria-labelledby="commandPaletteTitle">
+  <h2 id="commandPaletteTitle">コマンドパレット</h2>
+  <label for="commandSearch">コマンドを検索</label>
+  <input type="text" id="commandSearch" autocomplete="off" autofocus>
+  <p id="commandResultStatus" class="status" role="status"></p>
+  <ul id="commandResults" aria-label="コマンド検索結果"></ul>
+  <form method="dialog"><button>閉じる</button></form>
+</dialog>
+
 <dialog id="shortcutHelp" aria-labelledby="shortcutTitle">
   <h2 id="shortcutTitle">キーボードショートカット</h2>
-  <dl>
-    <dt><kbd>Space</kbd></dt><dd>再生／停止</dd>
-    <dt><kbd>J／K</kbd></dt><dd>前／次のセクションにジャンプ</dd>
-    <dt><kbd>L</kbd></dt><dd>選択中のセクションのループを切り替え</dd>
-    <dt><kbd>Ctrl／Cmd+Z</kbd></dt><dd>元に戻す</dd>
-    <dt><kbd>Ctrl／Cmd+Shift+Z</kbd></dt><dd>やり直す</dd>
-    <dt><kbd>Ctrl／Cmd+D</kbd></dt><dd>選択中のノート／ヒットを右隣に複製</dd>
-    <dt><kbd>Delete／Backspace</kbd></dt><dd>選択中のノート／ヒットを削除</dd>
-    <dt><kbd>Ctrl／Cmd+A</kbd></dt><dd>現在のトラックの全ノート／ヒットを選択</dd>
-    <dt><kbd>Ctrl／Cmd+S</kbd></dt><dd>プロジェクトをブラウザに保存</dd>
-    <dt><kbd>矢印キー</kbd></dt><dd>セルを選択・移動</dd>
-    <dt><kbd>Shift+矢印キー</kbd></dt><dd>選択範囲を広げる</dd>
-    <dt><kbd>?</kbd></dt><dd>この一覧を表示</dd>
-  </dl>
-  <p>セルをクリックして編集するか、矢印キーで選択します。<br>
-    複製先に音がある場合やパターンの末尾を超える場合、その音の複製は省略します。</p>
-  <form method="dialog"><button autofocus>閉じる</button></form>
+  <p>変更する項目を選び、割り当てるキーを押してください。</p>
+  <ul id="shortcutRows" aria-label="変更できるショートカット"></ul>
+  <p id="shortcutFeedback" class="status" role="status"></p>
+  <details>
+    <summary>固定のショートカット</summary>
+    <dl>
+      <dt><kbd>Ctrl／Cmd+K または /</kbd></dt><dd>コマンドパレットを開く</dd>
+      <dt><kbd>J／K</kbd></dt><dd>前／次のセクションにジャンプ</dd>
+      <dt><kbd>L</kbd></dt><dd>選択中のセクションのループを切り替え</dd>
+      <dt><kbd>Ctrl／Cmd+D</kbd></dt><dd>選択中のノート／ヒットを右隣に複製</dd>
+      <dt><kbd>Delete／Backspace</kbd></dt><dd>選択中のノート／ヒットを削除</dd>
+      <dt><kbd>Ctrl／Cmd+A</kbd></dt><dd>現在のトラックの全ノート／ヒットを選択</dd>
+      <dt><kbd>矢印キー</kbd></dt><dd>セルを選択・移動</dd>
+      <dt><kbd>Shift+矢印キー</kbd></dt><dd>選択範囲を広げる</dd>
+      <dt><kbd>?</kbd></dt><dd>この一覧を表示</dd>
+    </dl>
+    <p>セルをクリックして編集するか、矢印キーで選択します。<br>
+      複製先に音がある場合やパターンの末尾を超える場合、その音の複製は省略します。</p>
+  </details>
+  <form method="dialog" class="row">
+    <button type="button" id="resetShortcuts">既定に戻す</button>
+    <button autofocus>閉じる</button>
+  </form>
 </dialog>
 
 <template id="qualityControls">
@@ -5984,7 +6014,10 @@ function projectSnapshot(project = state){
   };
 }
 function serializeProject(){
-  return Object.assign(projectSnapshot(), { savedAt: new Date().toISOString() });
+  return Object.assign(projectSnapshot(), {
+    savedAt: new Date().toISOString(),
+    shortcuts: { ...shortcutOverrides },
+  });
 }
 function restoreNotes(track, tickScale){
   var restored = {};
@@ -6479,12 +6512,14 @@ async function renderProjectList(){
     var dt = document.createElement('span'); dt.className = 'pdate';
     dt.textContent = savedAt ? new Date(savedAt).toLocaleString('ja-JP') : '';
     var loadBtn = document.createElement('button');
-    loadBtn.className = 'small'; loadBtn.textContent = '読み込む';
+    loadBtn.className = 'small load-project'; loadBtn.textContent = '読み込む';
+    loadBtn.dataset.projectName = name;
     loadBtn.onclick = async function(){
       var request = ++projectLoadRequest;
       try {
         var record = await projectStorage('readonly', function(store){ return store.get(name); });
         if (!record) throw new Error('保存データが見つかりません。');
+        validateProjectShortcuts(record.project.shortcuts);
         validateMixSnapshots(record.project);
         validateChordTrack(record.project, record.project.stepCount ?? DEFAULT_STEPS);
         validateTempoMap(record.project.tempoMap, record.project.stepCount ?? DEFAULT_STEPS);
@@ -6495,6 +6530,7 @@ async function renderProjectList(){
         resetReferenceForProject();
         $('projectName').value = name;
         setStatus('「' + name + '」を読み込みました。');
+        restoreProjectShortcuts(record.project);
       } catch (err){
         if (request === projectLoadRequest) setStatus('プロジェクトを読み込めませんでした。' + err.message);
       }
@@ -6726,6 +6762,7 @@ function parseProject(json){
   if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 4, 1000)){
     throw new Error('テンポの設定が不正です。');
   }
+  validateProjectShortcuts(project.shortcuts);
   validateMasterMix(project);
   if (!validMidiTimeline(project.midiTempos, point => Number.isInteger(point.us) && inRange(point.us, 60000, 0xffffff)) ||
       !validMidiTimeline(project.midiMeters, point => Number.isInteger(point.numerator) &&
@@ -7007,6 +7044,7 @@ async function importProject(file){
   editProject(function(){ applyProject(project); });
   resetReferenceForProject();
   status.textContent = 'JSONをインポートしました。';
+  restoreProjectShortcuts(project);
 }
 
 /* ---------- MIDIファイル読み込み ---------- */
@@ -9835,26 +9873,339 @@ function editSelectedEvents(duplicate){
   setStatus(selected.length + (duplicate ? '音を複製しました。' : '音を削除しました。'));
 }
 
-function handleShortcut(e){
-  var active = document.activeElement;
-  if (e.defaultPrevented || e.isComposing || e.altKey || $('shortcutHelp').open || sectionControls.dialog.open || aiControls.dialog.open || document.querySelector('#midiImportDialog[open]') || $('launcherDialog').open ||
-      active.isContentEditable || active.matches('textarea, input:not([type=checkbox]):not([type=file])')) return;
+/* ---------- コマンドパレットとショートカット設定 ---------- */
+var shortcutStorageKey = 'muse-daw-shortcuts-v1';
 
+function buttonCommand(id, label, keywords, buttonId, shortcut){
+  return {
+    id, label, keywords, buttonId, shortcut,
+    run: function(){ $(buttonId).click(); },
+    available: function(){ return !$(buttonId).disabled; },
+  };
+}
+
+function toggleCommandPanel(id){
+  var panel = $(id);
+  panel.open = !panel.open;
+  panel.querySelector('summary').focus();
+}
+
+var commands = [
+  buttonCommand('play', '再生／停止', 'play stop transport saisei teishi', 'btnPlay', 'Space'),
+  buttonCommand('stop', '停止', 'stop teishi', 'btnStop'),
+  buttonCommand('record', 'マイク録音を開始', 'record audio rokuon', 'btnRecordStart'),
+  buttonCommand('stopRecording', 'マイク録音を停止', 'stop record rokuon', 'btnRecordStop'),
+  buttonCommand('midiRecord', 'MIDI録音を切り替え', 'midi record rokuon', 'btnMidiRecord'),
+  buttonCommand('save', 'プロジェクトをブラウザに保存', 'save hozon', 'btnSave', 'Mod+s'),
+  buttonCommand('importJson', 'プロジェクトをJSONから読み込む', 'load open import project yomikomi', 'btnProjectImport'),
+  buttonCommand('exportJson', 'プロジェクトをJSONに書き出す', 'export project download', 'btnProjectExport'),
+  buttonCommand('newProject', '新規プロジェクト', 'new project shinki', 'btnNewProject'),
+  buttonCommand('addTrack', 'トラックを追加', 'add track tsuika', 'btnAddTrack'),
+  buttonCommand('undo', '元に戻す', 'undo', 'btnUndo', 'Mod+z'),
+  buttonCommand('redo', 'やり直す', 'redo', 'btnRedo', 'Mod+Shift+z'),
+  buttonCommand('demo', 'デモプロジェクトを読み込む', 'demo load', 'btnDemo'),
+  ...['wav', 'mp3', 'flac'].map(function(format){
+    return {
+      id: 'export-' + format,
+      label: format.toUpperCase() + '書き出し',
+      keywords: 'export audio render kakidashi',
+      run: function(){ void exportMaster(null, format); },
+      available: function(){ return !$('btnExport').disabled; },
+    };
+  }),
+  { id: 'tempo', label: 'テンポマップを開閉', keywords: 'tempo map bpm',
+    run: function(){ toggleCommandPanel('tempoPanel'); } },
+  { id: 'chords', label: 'コードトラックを開閉', keywords: 'chord track harmony',
+    run: function(){ toggleCommandPanel('chordTrackPanel'); } },
+];
+
+var fixedShortcuts = new Set([
+  'Mod+k', '/', '?', 'Shift+?', 'Mod+a', 'Mod+d', 'j', 'k', 'l', 'Delete', 'Backspace',
+  ...Object.keys(arrowOffsets), ...Object.keys(arrowOffsets).map(key => 'Shift+' + key),
+]);
+var shortcutPattern = /^(?:Mod\+)?(?:Alt\+)?(?:Shift\+)?(?:[a-z0-9`~!@#$%^&*()_+={}\[\]|\\:;"'<>,.?/-]|Space|Enter|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-2]))$/;
+var shortcutOverrides = readShortcutPreferences();
+var shortcutCapture = null;
+
+function shortcutFor(command, overrides = shortcutOverrides){
+  return overrides[command.id] ?? command.shortcut;
+}
+
+function validShortcutOverrides(overrides){
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) return false;
+  if (!Object.entries(overrides).every(function([id, binding]){
+    return commands.some(command => command.id === id) && typeof binding === 'string' &&
+      binding === binding.trim() && shortcutPattern.test(binding) && !fixedShortcuts.has(binding);
+  })) return false;
+  var bindings = commands.map(command => shortcutFor(command, overrides)).filter(Boolean);
+  return new Set(bindings).size === bindings.length;
+}
+
+function validateProjectShortcuts(bindings){
+  if (bindings !== undefined && !validShortcutOverrides(bindings)){
+    throw new Error('ショートカット設定に無効なキーまたは重複があります。');
+  }
+}
+
+function readShortcutPreferences(){
+  try {
+    var bindings = JSON.parse(localStorage.getItem(shortcutStorageKey));
+    if (validShortcutOverrides(bindings)) return bindings;
+  } catch {}
+  return {};
+}
+
+function setShortcutPreferences(bindings){
+  shortcutOverrides = { ...bindings };
+  syncCommandShortcuts();
+  try {
+    localStorage.setItem(shortcutStorageKey, JSON.stringify(shortcutOverrides));
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function restoreProjectShortcuts(project){
+  if (project.shortcuts !== undefined && !setShortcutPreferences(project.shortcuts)){
+    setStatus('ショートカットはこのセッションに適用しました。ブラウザには保存できませんでした。');
+  }
+}
+
+function eventShortcut(event){
+  if ((event.ctrlKey && event.metaKey) || event.getModifierState('AltGraph')) return '';
+  var key = event.key;
+  if (key === ' ' || event.code === 'Space') key = 'Space';
+  if (key.length === 1) key = key.toLowerCase();
+  return (event.ctrlKey || event.metaKey ? 'Mod+' : '') +
+    (event.altKey ? 'Alt+' : '') + (event.shiftKey ? 'Shift+' : '') + key;
+}
+
+function displayShortcut(binding){
+  return binding ? binding.replace(/^Mod\+/, 'Ctrl／Cmd+') : '未割り当て';
+}
+
+function syncCommandShortcuts(){
+  commands.forEach(function(command){
+    var button = command.buttonId && $(command.buttonId);
+    if (!button) return;
+    var binding = shortcutFor(command);
+    if (!binding) button.removeAttribute('aria-keyshortcuts');
+    else {
+      var alternatives = binding.startsWith('Mod+')
+        ? ['Control+' + binding.slice(4), 'Meta+' + binding.slice(4)] : [binding];
+      button.setAttribute('aria-keyshortcuts', alternatives.map(key => key.replace(/\+$/, 'Plus')).join(' '));
+    }
+  });
+}
+
+function fuzzyCommandScore(command, query){
+  var label = command.label.normalize('NFKC').toLowerCase();
+  var text = label + ' ' + command.keywords;
+  var index = text.indexOf(query);
+  if (index !== -1) return index < label.length ? index : 30 + index;
+  var position = -1, gaps = 0;
+  for (var character of query){
+    var next = text.indexOf(character, position + 1);
+    if (next === -1) return Infinity;
+    gaps += next - position - 1;
+    position = next;
+  }
+  return 100 + gaps;
+}
+
+function paletteCommands(){
+  var saved = Array.from($('projectList').querySelectorAll('button.load-project')).map(function(button){
+    return {
+      label: 'ブラウザ保存を読み込む — ' + button.dataset.projectName,
+      keywords: 'open load saved project yomikomi',
+      run: function(){ button.click(); },
+    };
+  });
+  return [
+    ...commands, ...saved,
+    { label: 'キーボードショートカット設定', keywords: 'keyboard shortcuts settings',
+      run: function(){ $('btnShortcutHelp').click(); } },
+  ];
+}
+
+function renderCommandPalette(){
+  var results = $('commandResults');
+  var query = $('commandSearch').value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
+  var matches = paletteCommands().map(command => ({ command, score: fuzzyCommandScore(command, query) }))
+    .filter(match => Number.isFinite(match.score)).sort((left, right) => left.score - right.score);
+  results.replaceChildren();
+  matches.forEach(function({ command }){
+    var row = document.createElement('li');
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = command.label;
+    button.disabled = command.available?.() === false;
+    var binding = shortcutFor(command);
+    if (binding){
+      var key = document.createElement('kbd');
+      key.textContent = displayShortcut(binding);
+      button.appendChild(key);
+    }
+    button.onclick = function(){
+      if (command.available?.() === false) return;
+      $('commandPalette').close();
+      command.run();
+    };
+    row.appendChild(button);
+    results.appendChild(row);
+  });
+  $('commandResultStatus').textContent = matches.length ? matches.length + '件のコマンド' : '一致するコマンドがありません。';
+}
+
+function toggleCommandPalette(){
+  var dialog = $('commandPalette');
+  if (dialog.open){
+    dialog.close();
+    return;
+  }
+  $('commandSearch').value = '';
+  renderCommandPalette();
+  dialog.showModal();
+}
+
+function renderShortcutSettings(focusId){
+  var rows = $('shortcutRows');
+  rows.replaceChildren();
+  commands.forEach(function(command){
+    var row = document.createElement('li');
+    var label = document.createElement('span');
+    label.textContent = command.label;
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = displayShortcut(shortcutFor(command));
+    button.setAttribute('aria-label', command.label + 'のキーを変更（' + button.textContent + '）');
+    button.onclick = function(){
+      shortcutCapture = command;
+      $('shortcutFeedback').textContent = command.label + 'に割り当てるキーを押してください。Escでキャンセルできます。';
+    };
+    button.onblur = function(){
+      if (shortcutCapture !== command) return;
+      shortcutCapture = null;
+      $('shortcutFeedback').textContent = '';
+    };
+    button.onkeydown = function(event){
+      if (shortcutCapture === command) captureShortcut(event, command);
+    };
+    row.append(label, button);
+    rows.appendChild(row);
+    if (command.id === focusId) button.focus();
+  });
+}
+
+function captureShortcut(event, command){
+  if (event.key === 'Tab' || event.isComposing) return;
+  event.preventDefault();
+  if (event.repeat || ['Control', 'Meta', 'Alt', 'Shift', 'AltGraph'].includes(event.key)) return;
+  var feedback = $('shortcutFeedback');
+  if (event.key === 'Escape'){
+    shortcutCapture = null;
+    feedback.textContent = 'キーの変更をキャンセルしました。';
+    return;
+  }
+  var binding = eventShortcut(event);
+  var conflicting = commands.find(other => other !== command && shortcutFor(other) === binding);
+  if (conflicting || fixedShortcuts.has(binding)){
+    feedback.textContent = displayShortcut(binding) + ' は既に' + (conflicting ? '「' + conflicting.label + '」に' : '') + '割り当てられています。';
+    return;
+  }
+  if (!shortcutPattern.test(binding)){
+    feedback.textContent = 'このキーは割り当てられません。';
+    return;
+  }
+  var next = { ...shortcutOverrides };
+  if (binding === command.shortcut) delete next[command.id];
+  else next[command.id] = binding;
+  shortcutCapture = null;
+  var saved = setShortcutPreferences(next);
+  renderShortcutSettings(command.id);
+  feedback.textContent = saved ? 'ショートカットを変更しました。' : 'ショートカットを変更しましたが、ブラウザには保存できませんでした。';
+}
+
+function bindCommandPalette(){
+  $('btnCommandPalette').onclick = toggleCommandPalette;
+  $('commandSearch').oninput = renderCommandPalette;
+  $('commandPalette').onkeydown = function(event){
+    if (event.isComposing || event.defaultPrevented) return;
+    if (eventShortcut(event) === 'Mod+k'){
+      event.preventDefault();
+      if (!event.repeat) toggleCommandPalette();
+      return;
+    }
+    var results = Array.from($('commandResults').querySelectorAll('button:not(:disabled)'));
+    var index = results.indexOf(event.target);
+    var searching = event.target === $('commandSearch');
+    if (!searching && index === -1) return;
+    if (event.key === 'Enter' && searching){
+      event.preventDefault();
+      if (!event.repeat) results[0]?.click();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp'){
+      event.preventDefault();
+      var next = index + (event.key === 'ArrowDown' ? 1 : -1);
+      if (next === -1) $('commandSearch').focus();
+      else results[next]?.focus();
+    }
+  };
+  $('btnShortcutHelp').onclick = function(){
+    $('shortcutFeedback').textContent = '';
+    renderShortcutSettings();
+    $('shortcutHelp').showModal();
+  };
+  $('shortcutHelp').onclose = function(){ shortcutCapture = null; };
+  $('resetShortcuts').onclick = function(){
+    var saved = setShortcutPreferences({});
+    renderShortcutSettings();
+    $('shortcutFeedback').textContent = saved ? '既定のショートカットに戻しました。' :
+      '既定のショートカットに戻しましたが、ブラウザには保存できませんでした。';
+  };
+  syncCommandShortcuts();
+}
+
+function canRunSpaceShortcut(active){
+  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit')) return false;
+  if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
+  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
+  return true;
+}
+
+function handleShortcut(e){
+  if (e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return;
+  var active = document.activeElement;
+  var editingText = active.isContentEditable || active.matches('textarea, input:not([type=checkbox]):not([type=file])');
+  var binding = eventShortcut(e);
+  if (!binding) return;
+  if (binding === 'Mod+k' || (binding === '/' && !editingText && !active.matches('select'))){
+    e.preventDefault();
+    if (!e.repeat) toggleCommandPalette();
+    return;
+  }
+  if (editingText) return;
+
+  var action = commands.find(command => shortcutFor(command) === binding);
+  if (action){
+    if (binding === 'Space' && !canRunSpaceShortcut(active)) return;
+    if (binding === 'Enter' && active.matches('button, summary, select, input, a[href]')) return;
+    e.preventDefault();
+    if (!e.repeat && action.available?.() !== false) action.run();
+    return;
+  }
+
+  if (e.altKey) return;
   var command = e.ctrlKey !== e.metaKey;
   var plain = !e.ctrlKey && !e.metaKey;
   var key = e.key.toLowerCase();
-  if (command && key === 'z'){
-    e.preventDefault();
-    if (!e.repeat) $(e.shiftKey ? 'btnRedo' : 'btnUndo').click();
-  } else if (command && !e.shiftKey && key === 's'){
-    e.preventDefault();
-    if (!e.repeat) $('btnSave').click();
-  } else if (plain && e.key === '?'){
+  if (binding === '?' || binding === 'Shift+?'){
     e.preventDefault();
     if (!e.repeat) $('btnShortcutHelp').click();
-  } else if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit')){
     return;
-  } else if (plain && !e.shiftKey && ['j', 'k', 'l'].includes(key) && !active.matches('select, input')){
+  }
+  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit')) return;
+  if (plain && !e.shiftKey && ['j', 'k', 'l'].includes(key) && !active.matches('select, input')){
     e.preventDefault();
     if (!e.repeat){
       if (key === 'l') toggleSectionLoop();
@@ -9872,11 +10223,6 @@ function handleShortcut(e){
       selectAllEvents = true;
       paintSelection();
     } else editSelectedEvents(key === 'd');
-  } else if (plain && !e.shiftKey && e.code === 'Space'){
-    if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return;
-    if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return;
-    e.preventDefault();
-    if (!e.repeat) $('btnPlay').click();
   }
 }
 
@@ -10371,7 +10717,7 @@ function bind(){
     }
   };
 
-  $('btnShortcutHelp').onclick = function(){ $('shortcutHelp').showModal(); };
+  bindCommandPalette();
   document.addEventListener('keydown', handleShortcut);
 }
 
