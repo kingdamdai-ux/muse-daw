@@ -487,14 +487,21 @@
     </select>
     <button id="btnAddTrack">トラックを追加</button>
   </section>
-  <section aria-label="サンプル取り込み／録音">
-    <h2>サンプル取り込み／録音</h2>
+  <section aria-label="オーディオ取り込み／録音">
+    <h2>オーディオ取り込み／録音</h2>
     <div class="row">
+      <label>取り込み方法
+        <select id="audioImportMode">
+          <option value="sample">サンプルトラック</option>
+          <option value="midi">オーディオ→MIDI変換</option>
+        </select>
+      </label>
       <button id="btnSampleImport">音声ファイルを選択</button>
       <input type="file" id="sampleFile" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm" hidden>
       <button id="btnRecordStart">マイク録音を開始</button>
       <button id="btnRecordStop" disabled>録音を停止</button>
     </div>
+    <p id="audioToMidiHelp" hidden>歌声や楽器の単音メロディを解析し、曲頭から新しいシンセトラックに配置します。</p>
     <div class="status" id="sampleStatus" role="status"></div>
   </section>
   <section aria-label="コード進行・スケール支援">
@@ -3246,17 +3253,21 @@ async function decodeSample(sample){
   if (sampleBuffers.has(sample)) return;
   var bytes = Uint8Array.from(atob(sample.data), function(byte){ return byte.charCodeAt(0); });
   if (bytes.length > MAX_SAMPLE_BYTES) throw new Error('音声ファイルは12 MiB以内にしてください。');
-  var decoder = new OfflineAudioContext(1, 1, 44100);
+  sampleBuffers.set(sample, await decodeImportedAudio(bytes.buffer, 44100));
+}
+
+async function decodeImportedAudio(bytes, sampleRate){
+  var decoder = new OfflineAudioContext(1, 1, sampleRate);
   var buffer;
   try {
-    buffer = await decoder.decodeAudioData(bytes.buffer);
+    buffer = await decoder.decodeAudioData(bytes);
   } catch (err){
     throw new Error('音声形式に対応していないか、ファイルが壊れています。');
   }
   if (buffer.duration > MAX_SAMPLE_SECONDS || buffer.numberOfChannels > 2){
     throw new Error('サンプルは60秒以内のモノラルまたはステレオにしてください。');
   }
-  sampleBuffers.set(sample, buffer);
+  return buffer;
 }
 
 function makeSample(blob){
@@ -3273,6 +3284,7 @@ function makeSample(blob){
 
 function syncSampleControls(){
   var full = state.tracks.length >= MAX_TRACKS;
+  $('audioImportMode').disabled = !!sampleCapture;
   $('btnSampleImport').disabled = full || !!sampleCapture;
   $('btnRecordStart').disabled = full || !!sampleCapture;
   $('btnRecordStop').disabled = sampleCapture?.recorder?.state !== 'recording';
@@ -3308,6 +3320,163 @@ async function addSample(capture, blob, name){
   }
 }
 
+function importCapturedAudio(capture, blob, name){
+  if (capture.mode === 'midi') void addAudioMidiTrack(capture, blob, name);
+  else void addSample(capture, blob, name);
+}
+
+// Normalized autocorrelation. The first strong peak gives the fundamental period.
+function audioPitchFrame(samples, center, rate, correlations){
+  var halfWindow = Math.round(rate * 0.02);
+  var first = Math.max(0, center - halfWindow);
+  var end = Math.min(samples.length, center + halfWindow);
+  var sum = 0, energy = 0;
+  for (var i = first; i < end; i++){
+    sum += samples[i];
+    energy += samples[i] * samples[i];
+  }
+  var mean = sum / (end - first);
+  var rms = Math.sqrt(Math.max(0, energy / (end - first) - mean * mean));
+  if (rms < 0.003 || end - first < correlations.length * 1.5) return null;
+
+  correlations[0] = 1;
+  for (var lag = 1; lag < correlations.length; lag++){
+    var product = 0, power = 0;
+    for (var i = first; i + lag < end; i++){
+      var a = samples[i] - mean, b = samples[i + lag] - mean;
+      product += a * b;
+      power += a * a + b * b;
+    }
+    correlations[lag] = power ? 2 * product / power : 0;
+  }
+
+  var peaks = [], best = 0;
+  var firstNegative = correlations.findIndex(value => value <= 0);
+  if (firstNegative < 0) return null;
+  // Lag 4 limits the high end to about 2 kHz at the analysis sample rate.
+  for (var lag = Math.max(4, firstNegative + 1); lag + 1 < correlations.length; lag++){
+    var value = correlations[lag];
+    if (value > correlations[lag - 1] && value >= correlations[lag + 1]){
+      peaks.push(lag);
+      best = Math.max(best, value);
+    }
+  }
+  var peak = peaks.find(lag => correlations[lag] >= Math.max(0.85 * best, 0.8));
+  if (peak === undefined) return null;
+  var left = correlations[peak - 1], middle = correlations[peak], right = correlations[peak + 1];
+  var period = peak + 0.5 * (left - right) / (left - 2 * middle + right);
+  var midi = Math.round(69 + 12 * Math.log2(rate / period / 440));
+  return { midi, rms };
+}
+
+async function transcribeAudio(buffer, capture){
+  var rate = buffer.sampleRate;
+  var hop = Math.round(rate * 0.01);
+  var correlations = new Float32Array(Math.ceil(rate / 45) + 2);
+  var channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
+  // Pick the louder channel as a whole so stereo phase cancellation cannot erase a note.
+  function channelPower(samples){
+    var power = 0;
+    for (var i = 0; i < samples.length; i += 7) power += samples[i] ** 2;
+    return power;
+  }
+  var samples = channels.length === 2 && channelPower(channels[1]) > channelPower(channels[0]) ?
+    channels[1] : channels[0];
+  var frames = [];
+  for (var center = 0; center < samples.length; center += hop){
+    frames.push(audioPitchFrame(samples, center, rate, correlations));
+    if (frames.length % 24 === 0){
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (sampleCapture !== capture) return [];
+    }
+  }
+
+  // Bridge a single unstable frame without smoothing across a sustained pitch change.
+  var stable = frames.map(function(frame, i){
+    var before = frames[i - 1], after = frames[i + 1];
+    return before && before.midi === after?.midi && frame?.midi !== before.midi ? before : frame;
+  });
+  var notes = [];
+  for (var start = 0; start < stable.length;){
+    var frame = stable[start], end = start + 1;
+    if (frame){
+      var rms = frame.rms;
+      while (stable[end]?.midi === frame.midi){
+        rms += stable[end++].rms;
+      }
+      if (end - start >= 6){
+        notes.push({
+          midi: frame.midi,
+          start: Math.max(0, (start - 0.5) * hop / rate),
+          end: Math.min(buffer.duration, (end - 0.5) * hop / rate),
+          velocity: Math.round(Math.min(1, Math.sqrt(rms / (end - start))) * 126) + 1
+        });
+      }
+    }
+    start = end;
+  }
+  return notes;
+}
+
+function addTranscribedNotes(notes, name){
+  if (!notes.length) throw new Error('ノートを検出できませんでした。単音のメロディを入力してください。');
+  if (state.tracks.length >= MAX_TRACKS) throw new Error('トラック数が上限に達しました。');
+
+  var timeline = Array.from({ length: MAX_TICKS + 1 }, (_, tick) => secondsBetweenTicks(state, 0, tick));
+  function nearestTick(seconds){
+    var lo = 0, hi = MAX_TICKS;
+    while (lo < hi){
+      var mid = (lo + hi) >>> 1;
+      if (timeline[mid] < seconds) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo > 0 && seconds - timeline[lo - 1] <= timeline[lo] - seconds ? lo - 1 : lo;
+  }
+
+  var track = createTrack('synth');
+  track.name = ('MIDI: ' + name).slice(0, MAX_TRACK_NAME);
+  track.swing = 0;
+  track.noteLengths = {};
+  var lastTick = 0;
+  notes.forEach(function(note){
+    if (note.end > timeline[MAX_TICKS]) throw new Error('検出したノートが256ステップを超えます。音声を短くしてください。');
+    var tick = Math.min(MAX_TICKS - 1, nearestTick(note.start));
+    var end = Math.max(tick + 1, nearestTick(note.end));
+    var key = note.midi + ':' + tick;
+    track.notes[key] = Math.max(track.notes[key] ?? 0, note.velocity);
+    track.noteLengths[key] = Math.max(track.noteLengths[key] ?? 0, end - tick);
+    lastTick = Math.max(lastTick, end);
+  });
+
+  stopPlay();
+  ++projectLoadRequest;
+  editProject(function(){
+    var previousSteps = state.stepCount;
+    state.stepCount = Math.max(previousSteps, Math.ceil(lastTick / TICKS_PER_STEP));
+    if (state.stepCount !== previousSteps) resizeArrangement();
+    appendTrack(track);
+    refreshSequence();
+  });
+  return Object.keys(track.notes).length;
+}
+
+async function addAudioMidiTrack(capture, blob, name){
+  $('sampleStatus').textContent = 'オーディオからノートを検出しています…';
+  try {
+    if (!blob.size || blob.size > MAX_SAMPLE_BYTES){
+      throw new Error('空の音声、または12 MiBを超える音声は変換できません。');
+    }
+    var buffer = await decodeImportedAudio(await blob.arrayBuffer(), 8000);
+    if (sampleCapture !== capture) return;
+    var notes = await transcribeAudio(buffer, capture);
+    if (sampleCapture !== capture) return;
+    var count = addTranscribedNotes(notes, name);
+    finishSampleCapture(capture, count + '個のノートを新しいシンセトラックに追加しました。');
+  } catch (err){
+    finishSampleCapture(capture, 'オーディオ→MIDI変換に失敗しました。' + err.message);
+  }
+}
+
 function stopRecording(capture){
   if (capture.recorder?.state !== 'recording') return;
   clearTimeout(capture.timer);
@@ -3321,7 +3490,7 @@ async function startRecording(){
     $('sampleStatus').textContent = '録音にはマイク対応ブラウザと HTTPS または localhost が必要です。';
     return;
   }
-  var capture = sampleCapture = {};
+  var capture = sampleCapture = { mode: $('audioImportMode').value };
   syncSampleControls();
   $('sampleStatus').textContent = 'マイクの許可を待っています…';
   try {
@@ -3340,7 +3509,7 @@ async function startRecording(){
       capture.stream.getTracks().forEach(function(track){ track.stop(); });
       if (sampleCapture === capture){
         syncSampleControls();
-        addSample(capture, new Blob(chunks, { type: recorder.mimeType }), 'マイク録音');
+        importCapturedAudio(capture, new Blob(chunks, { type: recorder.mimeType }), 'マイク録音');
       }
     };
     recorder.onerror = function(){
@@ -3356,15 +3525,19 @@ async function startRecording(){
 }
 
 function bindSampleCapture(){
+  $('audioImportMode').onchange = function(){
+    $('audioToMidiHelp').hidden = this.value !== 'midi';
+    $('sampleStatus').textContent = '';
+  };
   $('btnSampleImport').onclick = function(){ $('sampleFile').click(); };
   $('sampleFile').onchange = function(){
     var file = this.files[0];
     this.value = '';
     if (!file || sampleCapture) return;
-    var capture = sampleCapture = {};
+    var capture = sampleCapture = { mode: $('audioImportMode').value };
     syncSampleControls();
     $('sampleStatus').textContent = '音声ファイルを取り込んでいます…';
-    addSample(capture, file, file.name);
+    importCapturedAudio(capture, file, file.name);
   };
   $('btnRecordStart').onclick = startRecording;
   $('btnRecordStop').onclick = function(){ if (sampleCapture) stopRecording(sampleCapture); };
@@ -6494,7 +6667,7 @@ function applyProject(p){
   releaseMidiNotes();
   state.midiEnabled = p.midiEnabled === true;
   stopSamples();
-  if (sampleCapture) finishSampleCapture(sampleCapture, 'サンプル取り込みをキャンセルしました。');
+  if (sampleCapture) finishSampleCapture(sampleCapture, 'オーディオ取り込みをキャンセルしました。');
   automationWriting = false;
   automationWriteValues = new WeakMap();
   state.harmony = { ...(p.harmony ?? DEFAULT_HARMONY) };
