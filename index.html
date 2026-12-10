@@ -129,6 +129,8 @@
   .sample-editor input[type=checkbox]{width:auto}
   .sample-editor canvas{display:block;width:100%;height:80px;border-radius:4px;background:var(--bg)}
   .velocity-editor,.velocity-expression{margin-bottom:10px;gap:8px 16px}
+  .track-folder{border-color:var(--accent2)}
+  .track-folder-members{padding-inline-start:12px}
   #tracks .current-track{border-color:var(--accent2)}
   .cell.shortcut-selected::after{content:"";position:absolute;inset:2px;border:2px solid var(--accent2);
     border-radius:2px;pointer-events:none}
@@ -590,6 +592,7 @@
       <option value="sampler">サンプラー楽器</option>
     </select>
     <button id="btnAddTrack">トラックを追加</button>
+    <button id="btnAddFolder" type="button">フォルダを作成</button>
   </section>
   <section aria-label="オーディオ取り込み／録音">
     <h2>オーディオ取り込み／録音</h2>
@@ -877,7 +880,24 @@
       <button type="button" class="freeze-track">フリーズ</button>
       <button class="rename-track">名前を変更</button>
       <button class="delete-track">削除</button>
+      <label>フォルダ <select class="track-folder-select"></select></label>
     </div>
+  </template>
+
+  <template id="trackFolder">
+    <section class="track-folder">
+      <h2></h2>
+      <div class="row">
+        <button type="button" class="folder-collapse"></button>
+        <button type="button" class="folder-rename">名前を変更</button>
+        <button type="button" class="folder-delete">フォルダを解除</button>
+        <button type="button" class="ms folder-mute" aria-label="フォルダをミュート">M</button>
+        <button type="button" class="ms folder-solo" aria-label="フォルダをソロ">S</button>
+        <label>音量 <output></output> <input class="folder-vol" type="range" min="0" max="100"></label>
+        <label>パン <output></output> <input class="folder-pan" type="range" min="-100" max="100"></label>
+      </div>
+      <div class="track-folder-members"></div>
+    </section>
   </template>
 
   <template id="trackEffects">
@@ -1457,6 +1477,9 @@ function emptyDrums(){
 
 var TRACK_NAMES = { drum: 'ドラム', synth: 'シンセ', bass: 'ベース', sample: 'サンプル', sampler: 'サンプラー楽器' };
 var MAX_TRACKS = 128;
+var MAX_TRACK_FOLDERS = MAX_TRACKS;
+
+/** @typedef {{ id: number, name: string, collapsed: boolean, mute: boolean, solo: boolean, vol: number, pan: number }} TrackFolder */
 var MAX_TRACK_NAME = 80;
 
 var LEGACY_EQ_BANDS = [
@@ -1665,6 +1688,7 @@ function validTrackCompressor(settings){
 
 function createTrack(type){
   var track = { type: type, name: TRACK_NAMES[type], mute: false, solo: false,
+                folderId: /** @type {number | undefined} */ (undefined),
                 quality: { ...QUALITY_DEFAULTS }, eq: normalizeEq(), inserts: defaultTrackInserts(), reverbSend: 0, delaySend: 0,
                 trackCompressor: { ...DEFAULT_TRACK_COMPRESSOR }, vol: 1, pan: 0, automation: {} };
   if (type === 'drum') track.parts = emptyDrums();
@@ -1928,6 +1952,7 @@ function createEmptyProject(){
     automationEnabled: false,
     midiEnabled: false,
     plugins: [],
+    folders: /** @type {TrackFolder[]} */ ([]),
     tracks: ['drum', 'synth', 'bass'].map(createTrack),
   };
 }
@@ -1961,11 +1986,22 @@ function velocityFill(velocity){
 function hasPartSolo(track){
   return track.type === 'drum' && track.parts.some(function(part){ return part.solo; });
 }
-function anySolo(tracks = state.tracks){
-  return tracks.some(function(track){ return track.solo || hasPartSolo(track); });
+/** @param {{ folderId?: number }} track
+ *  @param {{ folders?: TrackFolder[] }} project */
+function trackFolder(track, project = state){
+  return track.folderId === undefined ? undefined : project.folders?.find(folder => folder.id === track.folderId);
 }
-function trackAudible(track, soloActive){
-  return !track.mute && (!soloActive || track.solo || hasPartSolo(track));
+function anySolo(project = state){
+  return project.tracks.some(function(track){
+    return track.solo || hasPartSolo(track) || trackFolder(track, project)?.solo;
+  });
+}
+function trackMuted(track, project){
+  return track.mute || trackFolder(track, project)?.mute === true;
+}
+function trackAudible(track, soloActive, project = state){
+  return !trackMuted(track, project) &&
+    (!soloActive || track.solo || hasPartSolo(track) || trackFolder(track, project)?.solo === true);
 }
 function partAudible(part, partSolo){
   return !part.mute && (!partSolo || part.solo);
@@ -3029,6 +3065,9 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
 
   var inputs = new Map();
   var channels = new Map();
+  var folderBuses = new Map();
+  var folderRouting = routing === 'mix' || routing === 'stem';
+  var outputDestinations = { dry: mix, reverbSend: verb, delaySend: delayInput };
   var duckSources = new Set();
   var spectrum = withMeters ? c.createAnalyser() : null;
   var spectrumSource = null;
@@ -3043,7 +3082,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     return spectrum;
   }
 
-  function trackInput(source, destination){
+  function trackInput(source, destination, meter = withMeters){
     var gain = c.createGain();
     gain.gain.value = source.vol;
     var pan = c.createStereoPanner ? c.createStereoPanner() : null;
@@ -3053,10 +3092,53 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     }
     var output = pan || gain;
     output.connect(destination);
-    return { gain: gain, pan: pan, output: output, meter: withMeters ? stereoMeter(c, output) : null };
+    return { gain: gain, pan: pan, output: output, meter: meter ? stereoMeter(c, output) : null };
   }
 
-  function duckControl(input, output){
+  function syncFolderMix(){
+    if (!folderRouting) return;
+    // センドは既存の共有エフェクトへ送り、フォルダの音量・パンを各経路にも反映する。
+    var active = new Set(project.folders ?? []);
+    for (var folder of active){
+      var buses = folderBuses.get(folder);
+      if (!buses){
+        buses = Object.fromEntries(Object.entries(outputDestinations).map(function([key, destination]){
+          return [key, trackInput(folder, destination, false)];
+        }));
+        folderBuses.set(folder, buses);
+      }
+      Object.values(buses).forEach(function(bus){
+        var volume = folder.mute ? 0 : folder.vol;
+        if (withMeters){
+          bus.gain.gain.setTargetAtTime(volume, c.currentTime, 0.005);
+          bus.pan?.pan.setTargetAtTime(folder.pan, c.currentTime, 0.005);
+        } else {
+          bus.gain.gain.value = volume;
+          if (bus.pan) bus.pan.pan.value = folder.pan;
+        }
+      });
+    }
+    channels.forEach(function(channel, track){
+      var buses = folderBuses.get(trackFolder(track, project));
+      function route(key, source){
+        var destination = buses?.[key].gain ?? outputDestinations[key];
+        var previous = channel.destinations[key];
+        if (previous === destination) return;
+        if (previous) source.disconnect(previous);
+        source.connect(destination);
+        channel.destinations[key] = destination;
+      }
+      route('dry', channel.output);
+      if (channel.sends) SEND_KEYS.forEach(key => route(key, channel.sends[key]));
+    });
+    folderBuses.forEach(function(buses, folder){
+      if (active.has(folder)) return;
+      Object.values(buses).forEach(bus => bus.output.disconnect());
+      folderBuses.delete(folder);
+    });
+  }
+
+  function duckControl(input){
     var gain = c.createGain();
     var clamp = c.createWaveShaper();
     // ヒットが重なっても減衰量を深さの設定以内に収める。
@@ -3065,7 +3147,6 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     depth.gain.value = 0;
     clamp.connect(depth).connect(gain.gain);
     input.connect(gain);
-    gain.connect(output);
     return { gain: gain, clamp: clamp, depth: depth };
   }
 
@@ -3101,10 +3182,11 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
       var trim = c.createGain();
       trim.gain.value = routing === 'analysis' ? 1 : frozenFaderGain(track);
       playback.connect(trim);
-      var frozenDuck = duckControl(trim, mix);
+      var frozenDuck = duckControl(trim);
+      if (!folderRouting) frozenDuck.gain.connect(mix);
       inputs.set(track, { meter: withMeters ? stereoMeter(c, frozenDuck.gain) : null });
       channels.set(track, { frozen: track.frozen, playback: playback, trim: trim,
-                            duck: frozenDuck, output: frozenDuck.gain });
+                            duck: frozenDuck, output: frozenDuck.gain, destinations: {} });
       return;
     }
     var sources = track.type === 'drum' ? track.parts : [track];
@@ -3113,7 +3195,8 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     var pluginOutput = c.createGain();
     var quality = createQualityChain(c);
     var dynamics = c.createGain();
-    var duck = duckControl(dynamics, mix);
+    var duck = duckControl(dynamics);
+    if (!folderRouting) duck.gain.connect(mix);
     var output = duck.gain;
     if (track.type === 'drum'){
       // パートごとのミックスを維持したまま、ドラム全体を操作する。
@@ -3128,7 +3211,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
       var send = sends[key] = c.createGain();
       send.gain.value = track[key];
       output.connect(send);
-      if (routing !== 'analysis') send.connect(key === 'reverbSend' ? verb : delayInput);
+      if (!folderRouting && routing !== 'analysis') send.connect(outputDestinations[key]);
     });
     var midi;
     if (supportsMidiLanes(track)){
@@ -3156,7 +3239,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     });
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
                           output: output, duck: duck, quality: quality, dynamics: dynamics,
-                          sends: sends, midi: midi, bands: [], filters: [], pluginOutput, pluginNodes: [] });
+                          sends: sends, destinations: {}, midi: midi, bands: [], filters: [], pluginOutput, pluginNodes: [] });
     applyTrackFx(track);
   }
 
@@ -3319,6 +3402,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     project.tracks.forEach(function(track){
       if (!channels.has(track)) addChannel(track);
     });
+    syncFolderMix();
   }
 
   function applyFx(){
@@ -3374,7 +3458,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
   }
   syncTracks();
   applyFx();
-  return { inputs: inputs, getPlugin, onPluginError, syncTracks: syncTracks, applyFx: applyFx,
+  return { inputs: inputs, getPlugin, onPluginError, syncTracks: syncTracks, syncFolderMix: syncFolderMix, applyFx: applyFx,
            setInsertErrorHandler(handler){ onInsertError = handler; },
            enableTrackInserts(){
              insertsReady = true;
@@ -3609,9 +3693,9 @@ function validateTrackTakes(track){
       }))) throw new Error('コンピングの小節範囲またはテイクの指定が不正です。');
 }
 
-function audibleTracks(tracks){
-  var soloActive = anySolo(tracks);
-  return tracks.filter(function(track){ return trackAudible(track, soloActive); });
+function audibleTracks(project){
+  var soloActive = anySolo(project);
+  return project.tracks.filter(function(track){ return trackAudible(track, soloActive, project); });
 }
 // Trigger times share the same fractional positions and groove as sequenced audio.
 function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick, endTick, pass = 0){
@@ -3620,7 +3704,7 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
     var settings = target.sidechain;
     if (!settings?.enabled || !settings.depth) return;
     var trigger = project.tracks[settings.trigger];
-    if (!sources.has(trigger) || (trigger.frozen && tick >= trigger.frozen.stepCount * TICKS_PER_STEP)) return;
+    if (!sources.has(trigger) || trackFolder(trigger, project)?.vol === 0 || (trigger.frozen && tick >= trigger.frozen.stepCount * TICKS_PER_STEP)) return;
     if (!hits.has(trigger)){
       var volumePoints = !trigger.frozen && project.automationEnabled && trigger.automation.vol;
       var volume = volumePoints ? automationValue(volumePoints, tick) : trigger.vol;
@@ -3741,7 +3825,7 @@ function scheduleMidiEffects(track, effects, notes, pattern, tick, first, end, p
   });
 }
 
-function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project.tracks),
+function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project),
                       firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null, pass = 0, clipPlayback = null){
   var tempoOffset = clipPlayback?.tempoOffset ?? 0;
   function elapsed(first, end){ return secondsBetweenTicks(project, first + tempoOffset, end + tempoOffset); }
@@ -6420,7 +6504,7 @@ function schedulerTick(){
     scheduleAutomation(graph, currentTick, nextTime);
     scheduleMidiAutomation(graph, currentTick, nextTime, state);
     scheduleFrozenTick(currentTick, nextTime, start, end);
-    var tracks = audibleTracks(state.tracks);
+    var tracks = audibleTracks(state);
     scheduleDucking(ctx, graph, currentTick, nextTime, state, tracks, new Set(tracks), start, end, drumLoopPass);
     scheduleTick(ctx, graph, currentTick, nextTime, state, tracks, start, end,
       aiComparison?.playB ? aiComparison : null, drumLoopPass);
@@ -8803,6 +8887,7 @@ function projectSnapshot(project = state){
     ...(project.comments.length && { comments: project.comments.slice() }),
     ...(project.videoReference && { videoReference: copyVideoReference(project.videoReference) }),
     ...(project.videoMarkers?.length && { videoMarkers: project.videoMarkers.map(({ name, seconds }) => ({ name, seconds })) }),
+    ...(project.folders?.length && { folders: project.folders.map(folder => ({ ...folder })) }),
     scenes: project.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
     sectionLoop: project.sectionLoop,
     mixSnapshots: structuredClone(project.mixSnapshots),
@@ -8834,6 +8919,7 @@ function projectSnapshot(project = state){
                    quality: { ...track.quality }, eq: structuredClone(track.eq), inserts: structuredClone(track.inserts), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    trackCompressor: { ...track.trackCompressor }, vol: track.vol, pan: track.pan,
                    automation: structuredClone(track.automation) };
+      if (track.folderId !== undefined) data.folderId = track.folderId;
       if (track.pluginEffects?.length) data.pluginEffects = track.pluginEffects.slice();
       if (track.pluginInstrument) data.pluginInstrument = track.pluginInstrument;
       if (track.midiEffects) data.midiEffects = structuredClone(track.midiEffects);
@@ -8981,9 +9067,11 @@ function applyProject(p, definitions = loadedPlugins){
     Object.assign({}, p.synth, { type: 'synth' }),
     Object.assign({}, p.bass, { type: 'bass' }),
   ];
+  state.folders = (p.folders ?? []).map(folder => ({ ...folder }));
   state.tracks = savedTracks.map(function(saved){
     var track = createTrack(saved.type);
     track.name = saved.name ?? track.name;
+    track.folderId = saved.folderId;
     track.mute = !!saved.mute;
     track.solo = !!saved.solo;
     track.eq = normalizeEq(saved.eq);
@@ -9395,7 +9483,7 @@ function restoreHistory(from, to, message){
   var eqTrack = state.tracks[eqIndex];
   if (eqTrack) trackViews.get(eqTrack).section.querySelector('.track-eq').open = true;
   var track = state.tracks[trackIndex];
-  if (track && track.type === trackType){
+  if (track && track.type === trackType && !trackFolder(track)?.collapsed){
     setShortcutTrack(track);
     if (focusGrid && cursor){
       selectionAnchor = selectionCursor = cursor;
@@ -9695,6 +9783,24 @@ function validateChordTrack(project, steps){
   });
 }
 
+/** @param {{ folders?: unknown, tracks?: unknown }} project */
+function validateTrackFolders(project){
+  var folders = project.folders === undefined ? [] : project.folders;
+  var ids = new Set();
+  if (!Array.isArray(folders) || folders.length > MAX_TRACK_FOLDERS || !folders.every(function(folder){
+    if (!folder || !Number.isSafeInteger(folder.id) || folder.id < 1 || ids.has(folder.id) ||
+        typeof folder.name !== 'string' || !folder.name.trim() || folder.name.length > MAX_TRACK_NAME ||
+        typeof folder.collapsed !== 'boolean' || typeof folder.mute !== 'boolean' || typeof folder.solo !== 'boolean' ||
+        !inRange(folder.vol, 0, 1) || !inRange(folder.pan, -1, 1)) return false;
+    ids.add(folder.id);
+    return true;
+  })) throw new Error('トラックフォルダの設定が不正です。');
+  if (Array.isArray(project.tracks) && project.tracks.some(track =>
+    track?.folderId !== undefined && !ids.has(track.folderId))){
+    throw new Error('トラックの所属フォルダが不正です。');
+  }
+}
+
 function parseProject(json){
   return validateProject(JSON.parse(json));
 }
@@ -9709,6 +9815,7 @@ function validateProject(project){
   if (project.aiPhrase !== undefined && !validAiPhraseSettings(project.aiPhrase)){
     throw new Error('AIフレーズ生成の設定が不正です。');
   }
+  validateTrackFolders(project);
   validateLyrics(project.lyrics);
   validateProjectComments(project.comments);
   validateVideoProject(project);
@@ -11464,8 +11571,16 @@ var frozenBuffers = new WeakMap();
 var freezePending = new WeakSet();
 var liveFrozenPlayback = new Map();
 
-function copyRenderTrack({ sample, keymap, frozen, drumKit, ...track }){
-  return Object.assign(structuredClone(track), { sample, keymap, frozen, drumKit });
+function snapshotRenderProject(){
+  return { ...state, folders: state.folders.map(folder => ({ ...folder })), tracks: state.tracks.map(copyRenderTrack) };
+}
+
+/** @template T
+ *  @param {T & { sample?: any, keymap?: any, frozen?: any, drumKit?: any }} source
+ *  @returns {T} */
+function copyRenderTrack(source){
+  var { sample, keymap, frozen, drumKit, ...track } = source;
+  return /** @type {T} */ (Object.assign(structuredClone(track), { sample, keymap, frozen, drumKit }));
 }
 
 async function freezeWav(buffer){
@@ -11626,7 +11741,7 @@ function syncFreezeControls(track){
   trackViews.get(track).midiLane?.sync();
   trackViews.get(track).automationLane?.sync();
   trackViews.get(track).takeEditor?.sync();
-  section.querySelectorAll('input[type=range], select:not(.eq-type, .sampler-map select, .drum-kit select), [id$=samplePreview]').forEach(function(control){
+  section.querySelectorAll('input[type=range], select:not(.eq-type, .sampler-map select, .drum-kit select, .track-folder-select), [id$=samplePreview]').forEach(function(control){
     if (!control.closest('.scroll, .velocity-editor, .midi-lane, .midi-effects')) control.disabled = frozen;
   });
   trackViews.get(track).syncPlugins();
@@ -11671,7 +11786,7 @@ async function toggleTrackFreeze(track){
   try {
     var renderedTrack = copyRenderTrack(track);
     var project = Object.assign({}, state, { tracks: [renderedTrack] });
-    var signature = JSON.stringify({ ...track, sample: undefined, keymap: undefined, drumKit: undefined });
+    var signature = JSON.stringify({ ...track, sample: undefined, keymap: undefined, drumKit: undefined, folderId: undefined });
     var settings = freezeSettings(project, renderedTrack);
     var renderPlugins = snapshotRenderPlugins(project);
     var fullRender = renderWav(project, project.tracks, wavDuration(project, project.tracks), 'freeze', null,
@@ -11684,7 +11799,7 @@ async function toggleTrackFreeze(track){
       ...(project.tempoMap.length && { tempoMap: project.tempoMap }), wav: await freezeWav(full) };
     if (loop) frozen.loop = { ...loop, wav: await freezeWav(region) };
     if (!state.tracks.includes(track)) return;
-    if (settings !== freezeSettings(state, track) || signature !== JSON.stringify({ ...track, sample: undefined, keymap: undefined, drumKit: undefined }) ||
+    if (settings !== freezeSettings(state, track) || signature !== JSON.stringify({ ...track, sample: undefined, keymap: undefined, drumKit: undefined, folderId: undefined }) ||
         renderedTrack.sample !== track.sample || renderedTrack.keymap !== track.keymap || renderedTrack.drumKit !== track.drumKit){
       setStatus('レンダリング中に設定が変わりました。もう一度フリーズしてください。');
       return;
@@ -11994,10 +12109,10 @@ async function exportMaster(section = null, format = state.audioFormat){
   if (!section) $('btnExport').disabled = true;
   setStatus(label + 'を書き出しています…');
   try {
-    var project = { ...state, tracks: state.tracks.map(copyRenderTrack) };
+    var project = snapshotRenderProject();
     if (format !== 'wav') project.wavFormat = 'legacy';
     var renderPlugins = snapshotRenderPlugins(project);
-    var tracks = audibleTracks(project.tracks);
+    var tracks = audibleTracks(project);
     var range = section ? sectionRange(section, project.stepCount) : null;
     var totalSec = wavDuration(project, tracks, range);
     var wavFormat = project.wavFormat === 'pcm24' ? 'pcm24' : 'pcm16';
@@ -12182,9 +12297,9 @@ function bindVideoExport(){
       progress.removeAttribute('value');
       status.textContent = '動画の書き出しを準備しています…';
       finishTakeRecording();
-      var project = { ...state, wavFormat: 'pcm24', tracks: state.tracks.map(copyRenderTrack) };
+      var project = { ...snapshotRenderProject(), wavFormat: 'pcm24' };
       var plugins = snapshotRenderPlugins(project);
-      var tracks = audibleTracks(project.tracks);
+      var tracks = audibleTracks(project);
       var offset = custom ? secondsBetweenTicks(project, 0, (firstStep - 1) * TICKS_PER_STEP) : 0;
       var total = custom ? secondsBetweenTicks(project, 0, lastStep * TICKS_PER_STEP) : wavDuration(project, tracks);
       var basename = safeExportName(audioExportName());
@@ -12275,20 +12390,19 @@ function finishZip(files, directory, offset){
 async function exportStems(){
   finishTakeRecording();
   var button = $('btnExportStems');
-  var tracks = state.tracks.filter(function(track){ return !track.mute; });
+  var tracks = state.tracks.filter(track => !trackMuted(track, state));
   if (!tracks.length){
     setStatus('書き出せるトラックがありません。');
     return;
   }
   button.disabled = true;
   try {
-    var project = { ...state, quality: { ...state.quality } };
+    var project = { ...snapshotRenderProject(), quality: { ...state.quality } };
     var format = project.audioFormat;
     if (format !== 'wav') project.wavFormat = 'legacy';
     var wavFormat = project.wavFormat === 'pcm24' ? 'pcm24' : 'float32';
     // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
-    project.tracks = state.tracks.map(copyRenderTrack);
-    tracks = project.tracks.filter(function(track){ return !track.mute; });
+    tracks = project.tracks.filter(track => !trackMuted(track, project));
     var triggers = tracks;
     var renderPlugins = snapshotRenderPlugins(project);
     var projectName = safeExportName(audioExportName());
@@ -13098,6 +13212,13 @@ function syncTrackName(track, view){
 
 var mixToggleControls = new WeakMap();
 
+function syncTrackAudibility(){
+  var soloActive = anySolo();
+  stopSamples(sampleTrack => !trackAudible(sampleTrack, soloActive));
+  if (midiTrack() && !trackAudible(midiTrack(), soloActive)) releaseMidiNotes();
+  syncPerformanceGates();
+}
+
 function bindTrackToggle(button, track, key, className){
   if (!mixToggleControls.has(track)) mixToggleControls.set(track, {});
   mixToggleControls.get(track)[key] = sync;
@@ -13107,10 +13228,7 @@ function bindTrackToggle(button, track, key, className){
   }
   button.onclick = trackEdit(function(){
     track[key] = !track[key];
-    var soloActive = anySolo();
-    stopSamples(function(sampleTrack){ return !trackAudible(sampleTrack, soloActive); });
-    if (midiTrack() && !trackAudible(midiTrack(), soloActive)) releaseMidiNotes();
-    syncPerformanceGates();
+    syncTrackAudibility();
     sync();
   });
   sync();
@@ -14347,6 +14465,16 @@ function mountTrack(track){
   mountTrackEffects(track, section);
   if (supportsMidiEffects(track)) mountMidiEffects(track, section);
   section.querySelector('.freeze-track').onclick = function(){ toggleTrackFreeze(track); };
+  view.folderSelect = /** @type {HTMLSelectElement} */ (section.querySelector('.track-folder-select'));
+  view.folderSelect.onchange = trackEdit(function(){
+    var id = Number(this.value);
+    track.folderId = id || undefined;
+    syncTrackFolders();
+    syncFolderAudio();
+    var folder = trackFolder(track);
+    if (folder?.collapsed) folderViews.get(folder).collapse.focus();
+    else this.focus();
+  });
   var rename = section.querySelector('.rename-track');
   var remove = section.querySelector('.delete-track');
   rename.onclick = function(){
@@ -14454,6 +14582,141 @@ function mountVelocityExpression(track, controls){
   if (track.type === 'synth') mountWindControls(track, controls, syncVelocityExpression);
 }
 
+var folderViews = new WeakMap();
+
+/** @param {TrackFolder} folder */
+function mountTrackFolder(folder){
+  var template = /** @type {HTMLTemplateElement} */ ($('trackFolder'));
+  var section = /** @type {HTMLElement} */ (template.content.firstElementChild.cloneNode(true));
+  var heading = section.querySelector('h2');
+  var members = /** @type {HTMLElement} */ (section.querySelector('.track-folder-members'));
+  var collapse = /** @type {HTMLButtonElement} */ (section.querySelector('.folder-collapse'));
+  members.id = 'folder-members-' + folder.id;
+  collapse.setAttribute('aria-controls', members.id);
+  collapse.onclick = trackEdit(function(){
+    folder.collapsed = !folder.collapsed;
+    syncTrackFolders();
+  });
+  section.querySelector('.folder-rename').addEventListener('click', function(){
+    var name = askFolderName(folder.name);
+    if (!name) return;
+    editProject(function(){
+      folder.name = name;
+      syncTrackFolders();
+    });
+  });
+  section.querySelector('.folder-delete').addEventListener('click', trackEdit(function(){
+    state.tracks.forEach(function(track){
+      if (track.folderId === folder.id) delete track.folderId;
+    });
+    state.folders = state.folders.filter(item => item !== folder);
+    syncTrackFolders();
+    syncFolderAudio();
+    $('btnAddFolder').focus();
+  }));
+  var toggles = { mute: section.querySelector('.folder-mute'), solo: section.querySelector('.folder-solo') };
+  for (const key of /** @type {const} */ (['mute', 'solo'])){
+    toggles[key].addEventListener('click', trackEdit(function(){
+      folder[key] = !folder[key];
+      sync();
+      syncFolderAudio();
+    }));
+  }
+  for (const key of /** @type {const} */ (['vol', 'pan'])){
+    var slider = /** @type {HTMLInputElement} */ (section.querySelector('.folder-' + key));
+    slider.value = String(Math.round(folder[key] * 100));
+    bindRange(slider, function(){
+      folder[key] = Number(this.value) / 100;
+      syncFolderValue(this, key);
+      graph?.syncFolderMix();
+    });
+    syncFolderValue(slider, key);
+  }
+  function sync(){
+    heading.textContent = folder.name;
+    section.setAttribute('aria-label', folder.name);
+    collapse.textContent = folder.collapsed ? '展開' : '折りたたむ';
+    collapse.setAttribute('aria-expanded', String(!folder.collapsed));
+    members.hidden = folder.collapsed;
+    for (var key of /** @type {const} */ (['mute', 'solo'])){
+      toggles[key].setAttribute('aria-pressed', String(folder[key]));
+      toggles[key].classList.toggle(key === 'mute' ? 'on-m' : 'on-s', folder[key]);
+    }
+  }
+  var view = { section, members, collapse, sync };
+  folderViews.set(folder, view);
+  return view;
+}
+
+/** @param {HTMLInputElement} slider
+ *  @param {'vol' | 'pan'} key */
+function syncFolderValue(slider, key){
+  slider.parentElement.querySelector('output').textContent =
+    key === 'vol' ? slider.value + '%' : panLabel(Number(slider.value));
+}
+
+function askFolderName(current){
+  var name = prompt('フォルダ名（' + MAX_TRACK_NAME + '文字まで）', current)?.trim();
+  if (name && name.length > MAX_TRACK_NAME){
+    setStatus('フォルダ名は' + MAX_TRACK_NAME + '文字以内で入力してください。');
+    return;
+  }
+  return name;
+}
+
+function syncFolderAudio(){
+  graph?.syncFolderMix();
+  syncTrackAudibility();
+}
+
+function syncTrackFolders(){
+  var root = $('tracks');
+  var folders = new Map();
+  var order = new Map([[root, []]]);
+  var options = [new Option('所属なし', '')];
+  state.folders.forEach(function(folder){
+    var view = folderViews.get(folder) ?? mountTrackFolder(folder);
+    view.sync();
+    folders.set(folder.id, view);
+    order.get(root).push(view.section);
+    order.set(view.members, []);
+    options.push(new Option(folder.name, String(folder.id)));
+  });
+  state.tracks.forEach(function(track){
+    var view = trackViews.get(track);
+    var select = view.folderSelect;
+    if (select.options.length !== options.length || options.some((option, index) =>
+      option.value !== select.options[index].value || option.text !== select.options[index].text)){
+      select.replaceChildren(...options.map(option => option.cloneNode(true)));
+    }
+    select.value = track.folderId === undefined ? '' : String(track.folderId);
+    select.disabled = !state.folders.length;
+    order.get(folders.get(track.folderId)?.members ?? root).push(view.section);
+  });
+  // 移動が必要な要素だけを差し替え、編集コントロールのフォーカスを維持する。
+  order.forEach(function(sections, parent){
+    sections.forEach(function(section){
+      if (section.parentElement !== parent) parent.appendChild(section);
+    });
+  });
+  order.forEach(function(sections, parent){
+    var next = parent.firstElementChild;
+    sections.forEach(function(section){
+      if (section === next) next = next.nextElementSibling;
+      else parent.insertBefore(section, next);
+    });
+  });
+  var activeSections = new Set(order.get(root));
+  Array.from(root.children).forEach(function(section){
+    if (!activeSections.has(section)) section.remove();
+  });
+  if (!shortcutTrack || trackFolder(shortcutTrack)?.collapsed){
+    setShortcutTrack(state.tracks.find(track => !trackFolder(track)?.collapsed) ?? null);
+  }
+  var add = /** @type {HTMLButtonElement} */ ($('btnAddFolder'));
+  add.disabled = state.folders.length >= MAX_TRACK_FOLDERS;
+}
+
 function appendTrack(track){
   state.mixSnapshots.forEach(function(snapshot){ snapshot.tracks.push(null); });
   state.tracks.push(track);
@@ -14463,6 +14726,7 @@ function appendTrack(track){
 }
 
 function syncTrackList(){
+  syncTrackFolders();
   if (graph) graph.syncTracks();
   refreshLauncher();
   syncMixerChannels();
@@ -14934,7 +15198,7 @@ function bindCommandPalette(){
 }
 
 function canRunSpaceShortcut(active){
-  if (active.closest('#launcher, #lyricsTrack, #tempoPanel, #projectSharing, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
+  if (active.closest('#btnAddFolder, .track-folder > .row, #launcher, #lyricsTrack, #tempoPanel, #projectSharing, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
   if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnVideoExport, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
@@ -15469,6 +15733,20 @@ function bind(){
     });
   });
 
+  $('btnAddFolder').onclick = function(){
+    if (state.folders.length >= MAX_TRACK_FOLDERS) return;
+    var name = askFolderName('フォルダ ' + (state.folders.length + 1));
+    if (!name) return;
+    editProject(function(){
+      var ids = new Set(state.folders.map(folder => folder.id));
+      var id = 1;
+      while (ids.has(id)) id++;
+      var folder = { id, name, collapsed: false, mute: false, solo: false, vol: 1, pan: 0 };
+      state.folders.push(folder);
+      syncTrackFolders();
+      folderViews.get(folder).collapse.focus();
+    });
+  };
   $('btnAddTrack').onclick = trackEdit(function(){
     if (state.tracks.length >= MAX_TRACKS) return;
     var track = createTrack($('trackType').value);
