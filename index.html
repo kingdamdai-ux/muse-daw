@@ -5558,7 +5558,16 @@ async function librarySampleWav(item){
     oscillator.start(0);
     oscillator.stop(seconds);
   }
-  return encodeWav(await c.startRendering());
+  var buffer = await c.startRendering();
+  var frames = buffer.getChannelData(0);
+  var peak = 0;
+  for (var frame of frames) peak = Math.max(peak, Math.abs(frame));
+  // 重なったアタックが PCM 変換でクリップしないようにする。
+  if (peak > 0.85){
+    var gain = 0.85 / peak;
+    for (var i = 0; i < frames.length; i++) frames[i] *= gain;
+  }
+  return encodeWav(buffer);
 }
 
 async function previewLibraryLoop(item, step){
