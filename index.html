@@ -14,10 +14,13 @@
   body{margin:0;background:var(--bg);color:var(--text);
     font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;
     font-size:14px;line-height:1.5}
-  header{padding:18px 20px 8px}
+  .daw-header{padding:18px 20px 8px}
+  .section-nav{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:12px}
+  .section-nav a{color:var(--accent2);padding:4px 0}
+  .section-nav a:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
   h1{margin:0;font-size:22px}
   h1 span{color:var(--accent)}
-  header p{margin:4px 0 0;color:var(--muted);font-size:13px}
+  .daw-header p{margin:4px 0 0;color:var(--muted);font-size:13px}
   main{padding:8px 20px 32px;max-width:1100px}
   section{background:var(--panel);border:1px solid var(--line);border-radius:10px;
     padding:14px 16px;margin:12px 0}
@@ -293,9 +296,22 @@
 </style>
 </head>
 <body>
-<header>
+<header class="daw-header">
   <h1>muse-daw <span>ブラウザDAW</span></h1>
   <p>インストール不要・ビルド不要のブラウザDAW。ドラムマシン＋シンセサイザー＋エフェクト。音はすべてWeb Audio APIで合成しています。</p>
+  <nav class="section-nav" id="sectionNav" aria-label="DAWセクション">
+    <a href="#projectSettings">プロジェクト設定・共有</a>
+    <a href="#lyricsTrack">歌詞トラック</a>
+    <a href="#launcher">クリップランチャー</a>
+    <a href="#chordScale">コード進行・スケール支援</a>
+    <a href="#audioImport">オーディオ取り込み</a>
+    <a href="#midiKeyboardPanel">MIDIキーボード</a>
+    <a href="#plugins">プラグイン</a>
+    <a href="#aiPattern">AI打ち込み</a>
+    <a href="#arrangement">アレンジメント</a>
+    <a href="#chordTrack">コードトラック</a>
+    <a href="#tracks">トラック</a>
+  </nav>
 </header>
 <main>
 
@@ -430,7 +446,7 @@
     <div class="status" id="status" role="status"></div>
   </section>
 
-  <section id="lyricsTrack" aria-labelledby="lyricsTitle">
+  <section id="lyricsTrack" tabindex="-1" aria-labelledby="lyricsTitle">
     <h2 id="lyricsTitle">歌詞トラック <small>ボーカルガイド</small></h2>
     <p id="lyricsEmpty" class="small">歌詞行がありません。</p>
     <ol id="lyricsGuide" aria-label="歌詞行（選択して編集）"></ol>
@@ -458,7 +474,7 @@
     <output id="lyricsStatus" role="status"></output>
   </section>
 
-  <section id="launcher" aria-labelledby="launcherTitle">
+  <section id="launcher" tabindex="-1" aria-labelledby="launcherTitle">
     <h2 id="launcherTitle">クリップランチャー</h2>
     <div class="row">
       <label><input id="performanceMode" type="checkbox"> パフォーマンスモード</label>
@@ -471,7 +487,7 @@
     <output id="launcherStatus" class="status" aria-live="polite"></output>
   </section>
 
-  <section aria-labelledby="midiHeading">
+  <section id="midiKeyboardPanel" tabindex="-1" aria-labelledby="midiHeading">
     <h2 id="midiHeading">MIDIキーボード</h2>
     <div class="row">
       <label><input id="midiEnabled" type="checkbox"> MIDI入力</label>
@@ -648,7 +664,7 @@
     <button id="btnAddTrack">トラックを追加</button>
     <button id="btnAddFolder" type="button">フォルダを作成</button>
   </section>
-  <section aria-label="オーディオ取り込み／録音">
+  <section id="audioImport" tabindex="-1" aria-label="オーディオ取り込み／録音">
     <h2>オーディオ取り込み／録音</h2>
     <div class="row">
       <label>取り込み方法
@@ -697,7 +713,7 @@
     <p id="audioToMidiHelp" hidden>歌声や楽器の単音メロディを解析し、曲頭から新しいシンセトラックに配置します。</p>
     <div class="status" id="sampleStatus" role="status"></div>
   </section>
-  <section aria-label="コード進行・スケール支援">
+  <section id="chordScale" tabindex="-1" aria-label="コード進行・スケール支援">
     <h2>コード進行・スケール支援</h2>
     <div class="row">
       <label for="harmonyRoot">主音</label>
@@ -712,7 +728,7 @@
       <select id="harmonyProgression"></select>
     </div>
   </section>
-  <section id="chordTrack" aria-labelledby="chordTrackTitle">
+  <section id="chordTrack" tabindex="-1" aria-labelledby="chordTrackTitle">
     <details id="chordTrackPanel" open>
       <summary><h2 id="chordTrackTitle">コードトラック</h2></summary>
       <div id="chordLane" class="chord-lane" role="group" aria-label="小節ごとのコード"></div>
@@ -741,7 +757,7 @@
       <span role="status"></span>
     </div>
   </template>
-  <section id="arrangement" aria-labelledby="arrangementTitle">
+  <section id="arrangement" tabindex="-1" aria-labelledby="arrangementTitle">
     <h2 id="arrangementTitle">アレンジメント</h2>
     <details id="videoSync">
       <summary>動画同期</summary>
@@ -786,7 +802,7 @@
       <button id="btnSectionWav" disabled>セクションをWAV出力</button>
     </div>
   </section>
-  <div id="tracks"></div>
+  <div id="tracks" tabindex="-1"></div>
 
   <template id="sampleTrackTemplate">
     <section>
@@ -1093,7 +1109,7 @@
   </section>
 
   <!-- プロジェクト -->
-  <section aria-label="プロジェクト">
+  <section id="projectSettings" tabindex="-1" aria-label="プロジェクト">
     <h2>プロジェクト <small>— 名前を付けてブラウザに保存</small></h2>
     <div class="row">
       <button id="btnNewProject" aria-haspopup="dialog">新規プロジェクト</button>
@@ -1130,7 +1146,7 @@
     </div>
   </section>
 
-  <section id="plugins" aria-labelledby="pluginsTitle">
+  <section id="plugins" tabindex="-1" aria-labelledby="pluginsTitle">
     <details id="pluginManager">
       <summary id="pluginsTitle">プラグイン</summary>
       <p>信頼できる提供元のJavaScriptだけを読み込んでください。プラグインはDAWと同じページで実行されます。</p>
@@ -1149,7 +1165,7 @@
     </details>
   </section>
 
-  <section id="aiPattern" aria-labelledby="aiPatternTitle">
+  <section id="aiPattern" tabindex="-1" aria-labelledby="aiPatternTitle">
     <h2 id="aiPatternTitle">AI打ち込み</h2>
     <div class="row">
       <button id="btnAiComposition" aria-haspopup="dialog">AI作曲アシスタント</button>
@@ -12076,6 +12092,20 @@ async function loadSharedProject(){
   }
 }
 
+function bindSectionNavigation(){
+  $('sectionNav').addEventListener('click', function(event){
+    // 共有プロジェクトの読み込みと再読み込みに使うURLフラグメントを保持する。
+    if (!location.hash.startsWith(PROJECT_SHARE_HASH) || event.defaultPrevented ||
+        event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    var link = event.target.closest('a[href^="#"]');
+    if (!link) return;
+    var target = $(link.hash.slice(1));
+    event.preventDefault();
+    target.focus({ preventScroll: true });
+    target.scrollIntoView();
+  });
+}
+
 function bindProjectSharing(){
   $('btnProjectShare').onclick = issueProjectShareLink;
   $('btnProjectShareCopy').onclick = copyProjectShareLink;
@@ -17702,6 +17732,7 @@ function bind(){
   };
 
   bindPlugins();
+  bindSectionNavigation();
   bindProjectSharing();
   bindCommandPalette();
   bindSpaceShortcutControls();
