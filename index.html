@@ -73,6 +73,12 @@
   .arrangement-bar{color:var(--muted);text-align:center;border-bottom:1px solid var(--line)}
   .arrangement-marker{min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;
     white-space:nowrap;border-left:5px solid var(--marker-color)}
+  #videoPreview{width:min(100%, 480px);max-height:270px;background:#000;margin:8px 0}
+  #videoSync input[type=number]{width:10ch}
+  #videoMarkerLane[hidden]{display:none}
+  .video-marker-slot{position:relative;min-height:28px}
+  .video-marker{position:absolute;top:0;padding:2px 5px;color:var(--accent2)}
+  #videoMarkerList{max-width:100%}
   #sectionDialog{width:min(460px, calc(100% - 48px))}
   #sectionDialog .row{gap:8px 12px;margin-top:10px}
   /* ステップ表示 */
@@ -589,8 +595,41 @@
   </template>
   <section id="arrangement" aria-labelledby="arrangementTitle">
     <h2 id="arrangementTitle">アレンジメント</h2>
+    <details id="videoSync">
+      <summary>動画同期</summary>
+      <div class="row">
+        <button id="btnVideoFile" type="button">動画ファイルを選択</button>
+        <input id="videoFile" type="file" accept="video/*,.mp4,.webm,.mov,.m4v" hidden>
+        <button id="btnVideoClear" type="button" disabled>動画参照を解除</button>
+        <span id="videoReference"></span>
+      </div>
+      <video id="videoPreview" aria-label="動画プレビュー（消音）" preload="auto" muted playsinline hidden></video>
+      <div class="row">
+        <button id="btnVideoFitBars" type="button" disabled>動画の長さに小節数を合わせる</button>
+        <button id="btnVideoFitTempo" type="button" disabled>動画の長さに曲頭テンポを合わせる</button>
+      </div>
+      <form id="videoSeekForm" class="row">
+        <label for="videoSeekSeconds">動画の時刻（秒）</label>
+        <input id="videoSeekSeconds" type="number" min="0" step="any" value="0" required>
+        <button id="btnVideoUsePosition" type="button" disabled>プレビューの時刻を入力</button>
+        <button type="submit">指定時刻に移動</button>
+      </form>
+      <form id="videoMarkerForm" class="row">
+        <label for="videoMarkerName">動画マーカー名</label>
+        <input id="videoMarkerName" type="text" maxlength="80" required>
+        <button type="submit">指定時刻にマーカーを追加</button>
+      </form>
+      <div class="row">
+        <label for="videoMarkerList">動画マーカー</label>
+        <select id="videoMarkerList"></select>
+        <button id="btnVideoMarkerJump" type="button" disabled>移動</button>
+        <button id="btnVideoMarkerDelete" type="button" disabled>削除</button>
+      </div>
+      <div id="videoStatus" class="status" role="status"></div>
+    </details>
     <div class="arrangement-scroll">
       <div id="markerRow" class="arrangement-grid" role="group" aria-label="小節とセクションマーカー"></div>
+      <div id="videoMarkerLane" class="arrangement-grid" role="group" aria-label="動画マーカーの位置" hidden></div>
     </div>
     <div class="row">
       <button id="btnSectionAdd">セクションを追加</button>
@@ -1666,6 +1705,7 @@ function createEmptyProject(){
     aiPhrase: /** @type {AiPhraseSettings | undefined} */ (undefined),
     gridSnap: TICKS_PER_STEP,
     sections: [],
+    videoMarkers: [],
     mixSnapshots: [],
     mixAB: { A: null, B: null },
     scenes: [],
@@ -5273,6 +5313,313 @@ function bindReferenceControls(){
   $('referenceMatch').onchange = updateReferenceLevel;
 }
 
+/* ---------- 動画同期 ---------- */
+var MAX_VIDEO_MARKERS = 128;
+var videoSource = null, pendingVideo = null;
+
+function validVideoReference(ref){
+  return !!ref && typeof ref.name === 'string' && ref.name.length > 0 && ref.name.length <= 1024 &&
+    Number.isSafeInteger(ref.size) && ref.size > 0 && Number.isSafeInteger(ref.lastModified) &&
+    Number.isFinite(ref.duration) && ref.duration > 0;
+}
+
+function validateVideoProject(project){
+  if (project.videoReference !== undefined && !validVideoReference(project.videoReference)){
+    throw new Error('動画ファイルの参照が不正です。');
+  }
+  if (project.videoMarkers !== undefined && (!Array.isArray(project.videoMarkers) ||
+      project.videoMarkers.length > MAX_VIDEO_MARKERS || !project.videoMarkers.every(function(marker){
+        return marker && Number.isFinite(marker.seconds) && marker.seconds >= 0 &&
+          typeof marker.name === 'string' && !!marker.name.trim() && marker.name.length <= 80;
+      }))){
+    throw new Error('動画マーカーの設定が不正です。');
+  }
+}
+
+function copyVideoReference({ name, size, lastModified, duration }){
+  return { name, size, lastModified, duration };
+}
+
+function sameVideoReference(a, b){
+  return a && b && a.name === b.name && a.size === b.size && a.lastModified === b.lastModified &&
+    a.duration === b.duration;
+}
+
+function disposeVideo(source){
+  if (!source) return;
+  var video = source.element;
+  video.onloadedmetadata = video.onerror = null;
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  URL.revokeObjectURL(source.url);
+}
+
+function restoreVideoProject(project){
+  disposeVideo(pendingVideo);
+  pendingVideo = null;
+  state.videoReference = project.videoReference && copyVideoReference(project.videoReference);
+  state.videoMarkers = (project.videoMarkers ?? []).map(({ name, seconds }) => ({ name, seconds }));
+  if (!sameVideoReference(state.videoReference, videoSource?.reference)){
+    disposeVideo(videoSource);
+    videoSource = null;
+  }
+  if (state.videoReference || state.videoMarkers.length) $('videoSync').open = true;
+  refreshVideoControls();
+}
+
+function loadVideo(file){
+  disposeVideo(pendingVideo);
+  var element = $('videoPreview').cloneNode(false);
+  var source = { element, url: URL.createObjectURL(file), playFailed: false };
+  pendingVideo = source;
+  $('btnVideoClear').disabled = false;
+  $('videoStatus').textContent = '動画を読み込んでいます…';
+  element.onerror = function(){
+    if (source !== pendingVideo && source !== videoSource) return;
+    if (source === pendingVideo) pendingVideo = null;
+    else videoSource = null;
+    disposeVideo(source);
+    refreshVideoControls();
+    $('videoStatus').textContent = '動画を再生できません。このブラウザで再生できる動画ファイルを選んでください。';
+  };
+  element.onloadedmetadata = function(){
+    if (source !== pendingVideo) return;
+    var reference = copyVideoReference({ name: file.name, size: file.size,
+      lastModified: file.lastModified, duration: element.duration });
+    if (!validVideoReference(reference) || !element.videoWidth){
+      element.onerror();
+      return;
+    }
+    pendingVideo = null;
+    element.onloadedmetadata = null;
+    editProject(function(){
+      disposeVideo(videoSource);
+      source.reference = reference;
+      videoSource = source;
+      $('videoPreview').replaceWith(element);
+      state.videoReference = reference;
+      refreshVideoControls();
+      syncVideo(true);
+    });
+  };
+  element.muted = true;
+  element.src = source.url;
+}
+
+function videoTransportSeconds(){
+  var now = ctx?.currentTime ?? 0;
+  var position;
+  if (playing && !countingIn){
+    if (performanceMode){
+      var bar = performanceBars.findLast(entry => entry.time <= now);
+      position = bar?.ticks.findLast(entry => entry.time <= now);
+    } else {
+      position = audiblePosition(now);
+    }
+  }
+  var tick = position?.tick ?? pendingSeek ?? 0;
+  var elapsed = position ? Math.min(now - position.time, secondsBetweenTicks(state, tick, tick + 1)) : 0;
+  return { seconds: secondsBetweenTicks(state, 0, tick) + elapsed, running: !!position, pass: position?.pass };
+}
+
+function syncVideo(force = false, seekTick = null){
+  var source = videoSource;
+  if (!source) return;
+  var video = source.element;
+  var position = videoTransportSeconds();
+  var seconds = seekTick === null ? position.seconds : secondsBetweenTicks(state, 0, seekTick);
+  if (playing && !position.running && seekTick === null) return;
+  var target = Math.min(seconds, video.duration);
+  var running = seekTick === null && position.running && target < video.duration;
+  if (!running && !video.paused) video.pause();
+  var looped = position.pass !== source.pass;
+  source.pass = position.pass;
+  if (force || looped || Math.abs(video.currentTime - target) > 0.08) video.currentTime = target;
+  if (running && video.paused && !source.playFailed){
+    video.play().catch(function(error){
+      if (source !== videoSource || error.name === 'AbortError') return;
+      source.playFailed = true;
+      $('videoStatus').textContent = '動画の再生を開始できませんでした。停止してから再生し直してください。';
+    });
+  }
+}
+
+function videoTimeLabel(seconds){
+  return seconds.toFixed(3) + '秒';
+}
+
+function refreshVideoControls(){
+  var ref = state.videoReference;
+  $('videoPreview').hidden = !videoSource;
+  $('btnVideoFile').textContent = ref ? '動画ファイルを再選択' : '動画ファイルを選択';
+  $('btnVideoClear').disabled = !ref && !pendingVideo;
+  $('btnVideoFitBars').disabled = $('btnVideoFitTempo').disabled = !ref;
+  $('btnVideoUsePosition').disabled = !videoSource;
+  $('videoReference').textContent = ref ? ref.name + '（' + videoTimeLabel(ref.duration) + '）' : '';
+  $('videoStatus').textContent = ref && !videoSource ?
+    'プレビューを表示するには元の動画ファイルを再選択してください。' : '';
+}
+
+function videoTickAt(seconds, end){
+  var low = 0, high = end;
+  // MIDIテンポと直線カーブにも対応するため、既存の時間換算を逆引きする。
+  for (var i = 0; i < 24; i++){
+    var mid = (low + high) / 2;
+    if (secondsBetweenTicks(state, 0, mid) < seconds) low = mid;
+    else high = mid;
+  }
+  return (low + high) / 2;
+}
+
+function seekVideoTime(seconds){
+  var end = state.stepCount * TICKS_PER_STEP;
+  if (performanceMode){
+    $('videoStatus').textContent = 'シークするにはパフォーマンスモードをオフにしてください。';
+    return;
+  }
+  if (seconds >= secondsBetweenTicks(state, 0, end)){
+    $('videoStatus').textContent = '指定した時刻はプロジェクトの範囲外です。小節数やテンポを調整してください。';
+    return;
+  }
+  var tick = Math.min(end - 1, Math.round(videoTickAt(seconds, end)));
+  if (state.loop && (tick < loopStartTick() || tick >= loopEndTick())){
+    editProject(clearSectionLoop);
+    refreshLoopControls();
+  }
+  seekToTick(tick);
+  if (!pendingVideo && (videoSource || !state.videoReference)) $('videoStatus').textContent = '';
+}
+
+function refreshVideoMarkers(){
+  var lane = $('videoMarkerLane'), select = $('videoMarkerList');
+  var selected = select.value;
+  var end = state.stepCount * TICKS_PER_STEP;
+  var bars = barCount(state.stepCount), duration = secondsBetweenTicks(state, 0, end);
+  lane.replaceChildren();
+  lane.hidden = !state.videoMarkers.length;
+  lane.style.gridTemplateColumns = 'repeat(' + bars + ', minmax(64px, 1fr))';
+  select.replaceChildren();
+  state.videoMarkers.map((marker, index) => ({ marker, index })).sort((a, b) =>
+    a.marker.seconds - b.marker.seconds || a.index - b.index).forEach(function({ marker, index }){
+    var outside = marker.seconds >= duration;
+    var label = marker.name + '（' + videoTimeLabel(marker.seconds) + (outside ? '・範囲外' : '') + '）';
+    select.add(new Option(label, index));
+    if (outside) return;
+    var position = videoTickAt(marker.seconds, end) / TICKS_PER_BAR;
+    var bar = Math.floor(position);
+    var slot = document.createElement('div');
+    slot.className = 'video-marker-slot';
+    slot.style.gridColumn = bar + 1;
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'video-marker';
+    button.style.left = (position - bar) * 100 + '%';
+    button.textContent = '◆';
+    button.title = label;
+    button.setAttribute('aria-label', label + 'へ移動');
+    button.onclick = function(){
+      select.value = index;
+      seekVideoTime(marker.seconds);
+    };
+    slot.append(button);
+    lane.append(slot);
+  });
+  if ([...select.options].some(option => option.value === selected)) select.value = selected;
+  $('btnVideoMarkerJump').disabled = $('btnVideoMarkerDelete').disabled = !select.options.length;
+}
+
+function fitVideoBars(){
+  var duration = state.videoReference?.duration;
+  if (!duration) return;
+  var bars = Math.max(1, state.tempoMap.at(-1)?.bar ?? 1);
+  var limit = MAX_STEPS / DEFAULT_STEPS;
+  while (bars < limit && secondsBetweenTicks(state, 0, bars * TICKS_PER_BAR) < duration) bars++;
+  if (playing) stopPlay();
+  editProject(function(){ setSequenceLength(bars * DEFAULT_STEPS); });
+  var seconds = secondsBetweenTicks(state, 0, bars * TICKS_PER_BAR);
+  $('videoStatus').textContent = bars + '小節（' + videoTimeLabel(seconds) + '）に設定しました。' +
+    (seconds < duration ? '動画全体を収めるにはテンポも調整してください。' : '');
+}
+
+function fitVideoTempo(){
+  var duration = state.videoReference?.duration;
+  if (!duration) return;
+  var end = state.stepCount * TICKS_PER_STEP;
+  var candidate = { bpm: state.bpm, tempoMap: structuredClone(state.tempoMap),
+    midiTempos: structuredClone(state.midiTempos) };
+  function lengthAt(bpm){
+    setOpeningTempo(candidate, bpm);
+    return secondsBetweenTicks(candidate, 0, end);
+  }
+  // 途中の変更点を残したまま、動画に最も近い長さになる曲頭の整数BPMを探す。
+  var low = 4, high = 1000;
+  while (low < high){
+    var mid = Math.floor((low + high) / 2);
+    if (lengthAt(mid) > duration) low = mid + 1;
+    else high = mid;
+  }
+  var bpm = low;
+  var difference = Math.abs(lengthAt(bpm) - duration);
+  if (bpm > 4 && Math.abs(lengthAt(bpm - 1) - duration) < difference) bpm--;
+  if (playing) stopPlay();
+  editProject(function(){
+    setOpeningTempo(state, bpm);
+    syncMidiTimingControls();
+    refreshTempoLane();
+    syncSpatialFxControls();
+    syncVideo(true);
+  });
+  var actual = lengthAt(bpm);
+  $('videoStatus').textContent = '曲頭を' + bpm + ' BPMに設定しました。プロジェクト ' +
+    videoTimeLabel(actual) + '、動画との差 ' + videoTimeLabel(Math.abs(actual - duration)) + '。';
+}
+
+function bindVideoControls(){
+  $('btnVideoFile').onclick = function(){ $('videoFile').click(); };
+  $('videoFile').onchange = function(){
+    var file = this.files[0];
+    this.value = '';
+    if (file) loadVideo(file);
+  };
+  $('btnVideoClear').onclick = trackEdit(function(){
+    restoreVideoProject({ videoMarkers: state.videoMarkers });
+  });
+  $('btnVideoFitBars').onclick = fitVideoBars;
+  $('btnVideoFitTempo').onclick = fitVideoTempo;
+  $('btnVideoUsePosition').onclick = function(){
+    $('videoSeekSeconds').value = $('videoPreview').currentTime.toFixed(3);
+  };
+  $('videoSeekForm').onsubmit = function(event){
+    event.preventDefault();
+    seekVideoTime($('videoSeekSeconds').valueAsNumber);
+  };
+  $('videoMarkerForm').onsubmit = function(event){
+    event.preventDefault();
+    var input = $('videoMarkerName'), name = input.value.trim();
+    var time = $('videoSeekSeconds');
+    if (!name || !time.reportValidity()) return;
+    if (state.videoMarkers.length >= MAX_VIDEO_MARKERS){
+      $('videoStatus').textContent = '動画マーカーは最大' + MAX_VIDEO_MARKERS + '件です。';
+      return;
+    }
+    editProject(function(){
+      state.videoMarkers.push({ name, seconds: time.valueAsNumber });
+      refreshVideoMarkers();
+      $('videoMarkerList').value = state.videoMarkers.length - 1;
+      input.value = '';
+    });
+  };
+  $('btnVideoMarkerJump').onclick = function(){
+    var marker = state.videoMarkers[$('videoMarkerList').value];
+    if (marker) seekVideoTime(marker.seconds);
+  };
+  $('btnVideoMarkerDelete').onclick = trackEdit(function(){
+    state.videoMarkers.splice(Number($('videoMarkerList').value), 1);
+    refreshVideoMarkers();
+  });
+}
+
 /* ---------- スケジューラ ---------- */
 var playing = false, currentTick = 0, nextTime = 0, timer = null;
 var countingIn = false;
@@ -5296,13 +5643,17 @@ function disconnectSequenceBuses(){
 }
 
 function seekToStep(step){
+  seekToTick(step * TICKS_PER_STEP);
+}
+
+function seekToTick(tick){
   if (playing && performanceMode) return;
   if (takeRecording && playing) finishTakeRecording();
-  var tick = step * TICKS_PER_STEP;
   clearStepMarks();
   markPosition(tick);
   if (!playing){
     pendingSeek = tick;
+    syncVideo(true);
     updateScorePlayhead();
     return;
   }
@@ -5330,6 +5681,7 @@ function seekToStep(step){
     $('btnPlay').textContent = '▶ 再生中…';
   }
   schedulerTick();
+  syncVideo(true, tick);
 }
 
 function connectMetronome(){
@@ -5450,7 +5802,11 @@ async function startPlay(){
   setLoudnessSession(nextTime);
   startReference(nextTime);
   if (reference) syncReferenceMonitor();
-  timer = setInterval(schedulerTick, 25);
+  syncVideo(true, performanceMode ? 0 : currentTick);
+  timer = setInterval(function(){
+    schedulerTick();
+    syncVideo();
+  }, 25);
   syncMidiStatus();
   syncAutomationControls();
   $('btnPlay').textContent = countingIn ? '▶ カウントイン中…' : '▶ 再生中…';
@@ -5463,6 +5819,8 @@ function stopPlay(){
   playing = false;
   clearPerformancePlayback();
   pendingSeek = null;
+  if (videoSource) videoSource.playFailed = false;
+  syncVideo(true);
   disconnectSequenceBuses();
   referenceStartTime = null;
   stopReference();
@@ -7347,6 +7705,16 @@ function syncRepeatRange(){
   });
 }
 
+function setSequenceLength(steps){
+  state.stepCount = steps;
+  resizeChordTrack();
+  resizeArrangement();
+  if (!validLoop(state.loop, steps)) state.loop = null;
+  if (pendingSeek >= steps * TICKS_PER_STEP) pendingSeek = null;
+  refreshSequence();
+  syncVideo(true);
+}
+
 function refreshSequence(){
   syncTakeEditors();
   var select = $('stepCount');
@@ -7391,6 +7759,7 @@ function validateTempoMap(points, steps){
 }
 
 function refreshTempoLane(){
+  refreshVideoMarkers();
   var lane = $('tempoLane');
   var restoreFocus = lane.contains(document.activeElement);
   var bars = barCount(state.stepCount);
@@ -7434,6 +7803,7 @@ function updateTempoMap(points, bar, message){
     tempoSelectedBar = bar;
     syncMidiTimingControls();
     refreshTempoLane();
+    syncVideo(true);
   });
   $('tempoStatus').textContent = message;
 }
@@ -7754,6 +8124,8 @@ function projectSnapshot(project = state){
     gridSnap: project.gridSnap,
     loop: project.loop ? Object.assign({}, project.loop) : null,
     sections: project.sections.map(function(section){ return { ...section }; }),
+    ...(project.videoReference && { videoReference: copyVideoReference(project.videoReference) }),
+    ...(project.videoMarkers?.length && { videoMarkers: project.videoMarkers.map(({ name, seconds }) => ({ name, seconds })) }),
     scenes: project.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
     sectionLoop: project.sectionLoop,
     mixSnapshots: structuredClone(project.mixSnapshots),
@@ -7869,6 +8241,7 @@ function applyProject(p){
   state.gridSnap = GRID_SNAP_OPTIONS.includes(p.gridSnap) ? p.gridSnap : TICKS_PER_STEP;
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
   state.sections = (p.sections ?? []).map(function(section){ return { ...section }; });
+  restoreVideoProject(p);
   state.scenes = structuredClone(p.scenes ?? []);
   state.mixSnapshots = structuredClone(p.mixSnapshots ?? []);
   state.mixAB = { A: null, B: null, ...p.mixAB };
@@ -7986,6 +8359,7 @@ function applyProject(p){
   refreshAutomation();
   syncControls();
   refreshSequence();
+  syncVideo(true);
 }
 /* ---------- ミックススナップショット ---------- */
 var MAX_MIX_SNAPSHOTS = 64;
@@ -8361,6 +8735,7 @@ async function renderProjectList(){
       try {
         var record = await projectStorage('readonly', function(store){ return store.get(name); });
         if (!record) throw new Error('保存データが見つかりません。');
+        validateVideoProject(record.project);
         validateProjectShortcuts(record.project.shortcuts);
         validateMixSnapshots(record.project);
         validateChordTrack(record.project, record.project.stepCount ?? DEFAULT_STEPS);
@@ -8617,6 +8992,7 @@ function parseProject(json){
   if (project.aiPhrase !== undefined && !validAiPhraseSettings(project.aiPhrase)){
     throw new Error('AIフレーズ生成の設定が不正です。');
   }
+  validateVideoProject(project);
   validateProjectShortcuts(project.shortcuts);
   validateMasterMix(project);
   if (!validMidiTimeline(project.midiTempos, point => Number.isInteger(point.us) && inRange(point.us, 60000, 0xffffff)) ||
@@ -13156,6 +13532,7 @@ function bind(){
   bindSampleCapture();
   bindSampleBrowser();
   bindReferenceControls();
+  bindVideoControls();
   bindMidiInput();
   bindMidiFileImport();
   $('btnPlay').onclick = function(){ playing ? stopPlay() : startPlay(); };
@@ -13227,12 +13604,7 @@ function bind(){
       setStatus('範囲外になるテンポ変更点を削除または移動してから、ステップ数を変更してください。');
       return;
     }
-    state.stepCount = next;
-    resizeChordTrack();
-    resizeArrangement();
-    if (!validLoop(state.loop, state.stepCount)) state.loop = null;
-    if (pendingSeek >= state.stepCount * TICKS_PER_STEP) pendingSeek = null;
-    refreshSequence();
+    setSequenceLength(next);
   });
   $('gridSnap').onchange = trackEdit(function(){
     state.gridSnap = +this.value;
@@ -13287,6 +13659,7 @@ function bind(){
     syncMidiTimingControls();
     refreshTempoLane();
     syncSpatialFxControls();
+    syncVideo(true);
   });
   $('grooveTrack').onchange = function(){
     finishRangeEdit();
