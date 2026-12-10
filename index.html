@@ -155,6 +155,10 @@
   #sampleBrowser::backdrop{background:#0009}
   #sampleBrowserList{display:block;width:100%;margin:4px 0 8px}
   #sampleBrowserStep{width:8ch}
+  #chordDetectionDialog{max-width:min(42rem,90vw);max-height:85vh}
+  #chordDetectionDialog::backdrop{background:#0009}
+  #chordDetectionDialog select{max-width:100%}
+  #chordDetectionResults{max-height:40vh;overflow:auto}
   #midiImportDialog{max-width:min(42rem,90vw);max-height:85vh}
   #midiImportDialog::backdrop{background:#0009}
   #midiImportMapping{display:grid;gap:.6rem;max-height:50vh;overflow:auto}
@@ -734,6 +738,7 @@
       <div class="row">
         <label for="chordTarget">コードトラックの対象</label>
         <select id="chordTarget"></select>
+        <button id="btnChordDetection" type="button">コード進行を検出</button>
         <button id="btnPlaceTrackChords" type="button" hidden>ピアノロールに三和音を配置</button>
       </div>
       <div id="chordLane" class="chord-lane" role="group" aria-label="小節ごとのコード"></div>
@@ -1239,6 +1244,23 @@
     <form method="dialog"><button>閉じる</button></form>
   </div>
   <div class="status" id="sampleBrowserStatus" role="status"></div>
+</dialog>
+
+<dialog id="chordDetectionDialog" aria-labelledby="chordDetectionTitle">
+  <h2 id="chordDetectionTitle">コード進行の検出</h2>
+  <div class="row">
+    <label for="chordDetectionSource">解析元</label>
+    <select id="chordDetectionSource"></select>
+    <button id="btnAnalyzeChords" type="button">解析する</button>
+  </div>
+  <p id="chordDetectionStatus" role="status"></p>
+  <ul id="chordDetectionResults" aria-label="小節ごとの検出結果"></ul>
+  <div class="row">
+    <label for="chordDetectionTarget">適用先</label>
+    <select id="chordDetectionTarget"></select>
+    <button id="btnApplyDetectedChords" type="button" disabled>コードトラックに適用</button>
+    <button id="btnCancelChordDetection" type="button">閉じる</button>
+  </div>
 </dialog>
 
 <dialog id="midiImportDialog" aria-labelledby="midiImportTitle">
@@ -8558,7 +8580,314 @@ function syncAccompanimentTargets(){
   $('btnAccompaniment').disabled = select.selectedIndex === -1;
 }
 
+// 小節ごとのピッチクラス分布をコードタイプの構成音と照合する。
+function detectChord(chroma, bass = []){
+  var total = chroma.reduce((sum, weight) => sum + weight, 0);
+  var peak = Math.max(...chroma);
+  if (!total) return null;
+  var best = null, bestScore = -Infinity, nextScore = -Infinity;
+  for (var root = 0; root < NOTE_NAMES.length; root++){
+    for (var [type, { intervals }] of Object.entries(CHORD_TYPES)){
+      var weights = intervals.map(interval => chroma[(root + interval) % 12]);
+      var covered = weights.reduce((sum, weight) => sum + weight, 0);
+      if (Math.min(...weights) < peak * 0.17 || covered < total * 0.70) continue;
+      var score = covered / total - 0.055 * (intervals.length - 3) + 0.045 * (bass[root] ?? 0);
+      if (score > bestScore){
+        nextScore = bestScore;
+        bestScore = score;
+        best = { root, type };
+      } else nextScore = Math.max(nextScore, score);
+    }
+  }
+  return bestScore - nextScore > 0.025 ? best : null;
+}
+
+function detectMidiChords(tracks, end){
+  var profiles = Array.from({ length: Math.ceil(end / TICKS_PER_BAR) }, () => ({
+    chroma: Array(12).fill(0), lowest: Infinity
+  }));
+  tracks.forEach(function(track){
+    forEachCompNote(track, function(midi, tick, velocity, length){
+      var limit = compNoteEnd(track, tick, end);
+      var release = soundingNoteEnd(track, Math.min(limit, tick + (length ?? TICKS_PER_STEP * 0.95)), limit);
+      for (var index = Math.floor(tick / TICKS_PER_BAR); index < profiles.length && index * TICKS_PER_BAR < release; index++){
+        var overlap = Math.min(release, (index + 1) * TICKS_PER_BAR) - Math.max(tick, index * TICKS_PER_BAR);
+        if (overlap <= 0) continue;
+        var profile = profiles[index];
+        profile.chroma[midi % 12] += overlap * (0.5 + velocity / 254);
+        profile.lowest = Math.min(profile.lowest, midi);
+      }
+    });
+  });
+  return profiles.map(function({ chroma, lowest }, index){
+    var bass = [];
+    if (Number.isFinite(lowest)) bass[lowest % 12] = 1;
+    return { bar: index + 1, chord: detectChord(chroma, bass) };
+  });
+}
+
+// 実数音声のスペクトルを求める。窓と回転因子は解析中の全フレームで共有する。
+function chordSpectrum(size){
+  var real = new Float64Array(size), imaginary = new Float64Array(size);
+  var power = new Float64Array(size / 2), reversed = new Uint16Array(size);
+  var window = real.map((_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / size));
+  var cos = power.map((_, i) => Math.cos(2 * Math.PI * i / size));
+  var sin = power.map((_, i) => -Math.sin(2 * Math.PI * i / size));
+  for (var i = 1; i < size; i++) reversed[i] = (reversed[i >> 1] >> 1) | ((i & 1) * size / 2);
+  return function(channels, origin, first, last, stride){
+    power.fill(0);
+    var energy = 0;
+    channels.forEach(function(samples){
+      imaginary.fill(0);
+      for (var i = 0; i < size; i++){
+        var start = origin + i * stride, value = 0;
+        for (var j = 0; j < stride; j++){
+          var sample = start + j;
+          if (sample >= first && sample < last) value += samples[sample];
+        }
+        value = value * window[i] / stride;
+        real[reversed[i]] = value;
+        energy += value * value;
+      }
+      for (var width = 2; width <= size; width *= 2){
+        var half = width / 2, spacing = size / width;
+        for (var base = 0; base < size; base += width){
+          for (var k = 0; k < half; k++){
+            var a = base + k, b = a + half, angle = k * spacing;
+            var re = real[b] * cos[angle] - imaginary[b] * sin[angle];
+            var im = real[b] * sin[angle] + imaginary[b] * cos[angle];
+            real[b] = real[a] - re;
+            imaginary[b] = imaginary[a] - im;
+            real[a] += re;
+            imaginary[a] += im;
+          }
+        }
+      }
+      for (var bin = 0; bin < power.length; bin++) power[bin] += real[bin] ** 2 + imaginary[bin] ** 2;
+    });
+    return energy / (size * channels.length) >= 1e-6 ? power : null;
+  };
+}
+
+function addChordSpectrum(chroma, spectrum, binHz){
+  var first = Math.max(1, Math.floor(50 / binHz));
+  var last = Math.min(spectrum.length - 2, Math.ceil(2200 / binHz));
+  var peaks = [], maximum = 0, sum = 0;
+  for (var bin = first; bin <= last; bin++){
+    var amplitude = spectrum[bin];
+    sum += amplitude;
+    if (amplitude <= spectrum[bin - 1] || amplitude < spectrum[bin + 1]) continue;
+    var left = Math.log(spectrum[bin - 1] + 1e-20), center = Math.log(amplitude), right = Math.log(spectrum[bin + 1] + 1e-20);
+    var frequency = (bin + 0.5 * (left - right) / (left - 2 * center + right)) * binHz;
+    maximum = Math.max(maximum, amplitude);
+    peaks.push({ frequency, amplitude });
+  }
+  if (!maximum || maximum < sum * 0.02) return;
+  peaks = peaks.filter(peak => peak.amplitude >= maximum * 0.012);
+  var weights = Array(12).fill(0);
+  peaks.forEach(function(peak, index){
+    var pitch = 69 + 12 * Math.log2(peak.frequency / 440), note = Math.round(pitch);
+    if (Math.abs(pitch - note) > 0.43) return;
+    // より低い強いピークの倍音は、独立した構成音としての重みを下げる。
+    var harmonic = peaks.slice(0, index).some(function(lower){
+      var ratio = peak.frequency / lower.frequency, multiple = Math.round(ratio);
+      return multiple >= 2 && multiple <= 6 && Math.abs(ratio / multiple - 1) < 0.014 &&
+        lower.amplitude > peak.amplitude * 2;
+    });
+    weights[note % 12] += Math.sqrt(peak.amplitude) * (harmonic ? 0.2 : 1);
+  });
+  var total = weights.reduce((sum, weight) => sum + weight, 0);
+  if (total) weights.forEach((weight, pitch) => { chroma[pitch] += weight / total; });
+}
+
+async function detectAudioChords(buffer, start, duration, boundaries, isCurrent){
+  var size = 4096, rate = buffer.sampleRate;
+  var stride = Math.max(1, Math.floor(rate / 10000));
+  var spectrum = chordSpectrum(size);
+  var channels = Array.from({ length: buffer.numberOfChannels }, (_, ch) => buffer.getChannelData(ch));
+  var results = [];
+  for (var i = 0; i + 1 < boundaries.length; i++){
+    var from = Math.max(0, boundaries[i] - start), to = Math.min(duration, boundaries[i + 1] - start);
+    if (to <= from) continue;
+    var first = Math.round(from * rate), last = Math.min(buffer.length, Math.round(to * rate));
+    if (last <= first) continue;
+    var chroma = Array(12).fill(0);
+    var span = size * stride;
+    var frames = Math.min(16, Math.max(1, Math.ceil((last - first) / (span / 2))));
+    for (var frame = 0; frame < frames; frame++){
+      var center = first + (frame + 0.5) * (last - first) / frames;
+      var origin = Math.round(center - span / 2);
+      if (last - first >= span) origin = Math.max(first, Math.min(last - span, origin));
+      var power = spectrum(channels, origin, first, last, stride);
+      if (power) addChordSpectrum(chroma, power, rate / span);
+    }
+    results.push({ bar: i + 1, chord: detectChord(chroma) });
+    // 次の小節までに進捗表示やキャンセルを処理できるようにする。
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!isCurrent()) return [];
+  }
+  return results;
+}
+
+function bindChordDetection(){
+  var dialog = $('chordDetectionDialog');
+  var source = $('chordDetectionSource'), destination = $('chordDetectionTarget');
+  var analyze = $('btnAnalyzeChords'), apply = $('btnApplyDetectedChords');
+  var list = $('chordDetectionResults'), status = $('chordDetectionStatus');
+  var results, steps, requiredSteps, request = 0;
+  var projectTracks;
+
+  function reset(){
+    request++;
+    results = null;
+    apply.disabled = true;
+    analyze.disabled = !source.selectedOptions[0]?.source;
+    list.replaceChildren();
+    status.textContent = '';
+  }
+
+  $('btnChordDetection').onclick = function(){
+    projectTracks = state.tracks;
+    source.replaceChildren();
+    destination.replaceChildren();
+    var midi = state.tracks.filter(supportsMidiLanes);
+    function addSource(label, descriptor){
+      var option = new Option(label);
+      option.source = descriptor;
+      source.add(option);
+    }
+    if (midi.length > 1) addSource('MIDI：すべてのピアノロール', { midi });
+    state.tracks.forEach(function(track, index){
+      var name = (index + 1) + '. ' + track.name;
+      if (supportsMidiLanes(track)) addSource('MIDI：' + name, { midi: [track] });
+      if (track.type !== 'sample') return;
+      var hits = Object.keys(track.hits).map(Number).sort((a, b) => a - b);
+      if (!hits.length && !track.audioLayers?.length) hits.push(0);
+      hits.forEach(function(tick){
+        var bar = Math.floor(tick / TICKS_PER_BAR) + 1;
+        var beat = 1 + (tick % TICKS_PER_BAR) / TICKS_PER_BEAT;
+        addSource('オーディオ：' + name + '（' + bar + '小節 ' + Number(beat.toFixed(3)) + '拍）', { track, tick });
+      });
+      track.audioLayers?.forEach(function(layer, layerIndex){
+        addSource('録音：' + name + '（録音区間 ' + (layerIndex + 1) + '、選択中のテイク）', { layer });
+      });
+    });
+    for (var targetOption of $('chordTarget').options){
+      var option = new Option(targetOption.text, targetOption.value);
+      option.track = targetOption.track;
+      option.disabled = !!option.track && !chordEditable(option.track);
+      destination.add(option);
+    }
+    var current = $('chordTarget').value;
+    if ([...destination.options].some(option => option.value === current && !option.disabled)) destination.value = current;
+    reset();
+    if (analyze.disabled) status.textContent = '解析できるオーディオや MIDI トラックがありません。';
+    dialog.showModal();
+  };
+
+  source.onchange = reset;
+  dialog.onclose = function(){ if (!dialog.open) reset(); };
+  $('btnCancelChordDetection').onclick = function(){ dialog.close(); };
+
+  analyze.onclick = async function(){
+    reset();
+    var current = request;
+    var selected = source.selectedOptions[0]?.source;
+    if (!selected) return;
+    analyze.disabled = true;
+    status.textContent = '解析しています…';
+    steps = requiredSteps = state.stepCount;
+    var truncated = false;
+    try {
+      var detected;
+      if (selected.midi){
+        detected = detectMidiChords(selected.midi, steps * TICKS_PER_STEP);
+      } else {
+        var start, buffer, duration;
+        if (selected.layer){
+          var take = selected.layer.takes[selected.layer.active];
+          buffer = correctedSampleBuffer(sampleBuffers.get(take.sample), undefined, take.pitchEdits);
+          start = selected.layer.start;
+          duration = Math.min(take.duration, buffer.duration);
+        } else {
+          var { track, tick } = selected;
+          buffer = sampleClipBuffer(track.sample, track.sampleEdit, track.pitchCorrection, track.pitchEdits);
+          start = secondsBetweenTicks(state, 0, tick);
+          duration = buffer.duration;
+        }
+        var boundaries = Array.from({ length: barCount(MAX_STEPS) + 1 }, (_, index) =>
+          secondsBetweenTicks(state, 0, index * TICKS_PER_BAR));
+        truncated = start + duration > boundaries.at(-1) + 1e-6;
+        detected = await detectAudioChords(buffer, start, duration, boundaries, () => dialog.open && current === request);
+        if (!dialog.open || current !== request) return;
+        if (start + duration > secondsBetweenTicks(state, 0, steps * TICKS_PER_STEP) + 1e-6){
+          requiredSteps = Math.max(steps, (detected.at(-1)?.bar ?? 0) * DEFAULT_STEPS);
+        }
+      }
+      results = detected;
+      detected.forEach(function({ bar, chord }){
+        var item = document.createElement('li');
+        var name = chord ? NOTE_NAMES[chord.root] + CHORD_TYPES[chord.type].suffix : '不明';
+        item.textContent = bar + '小節　' + name;
+        list.appendChild(item);
+      });
+      var count = detected.filter(result => result.chord).length;
+      status.textContent = detected.length ? detected.length + '小節のうち ' + count + '小節でコードを検出しました。不明の小節は適用先で空欄になります。' :
+        'コードトラックの範囲内に解析できる音声がありません。';
+      if (requiredSteps > steps) status.textContent += '適用時に ' + barCount(requiredSteps) + '小節まで延長します。';
+      if (truncated) status.textContent += '最大小節数を超える音声は解析範囲外です。';
+      apply.disabled = !detected.length;
+    } catch (err){
+      if (dialog.open && current === request) status.textContent = 'コードの検出に失敗しました。' + err.message;
+    } finally {
+      if (dialog.open && current === request) analyze.disabled = false;
+    }
+  };
+
+  apply.onclick = function(){
+    if (!results?.length) return;
+    var target = destination.selectedOptions[0]?.track;
+    if (projectTracks !== state.tracks || steps !== state.stepCount ||
+        (target && (!state.tracks.includes(target) || !chordEditable(target)))){
+      status.textContent = 'プロジェクトまたは適用先が変わりました。画面を開き直して解析してください。';
+      apply.disabled = true;
+      return;
+    }
+    var existing = target ? target.chordTrack : state.chordTrack;
+    var changes = results.filter(function({ bar, chord }){
+      var previous = existing?.[bar];
+      return previous?.root !== chord?.root || previous?.type !== chord?.type;
+    });
+    if (changes.some(({ bar }) => existing?.[bar]) &&
+        !window.confirm('適用先に設定済みのコードがあります。検出結果で上書きしますか？')){
+      return;
+    }
+    var affected = changes.map(({ bar }) => bar);
+    if (changes.length || requiredSteps > state.stepCount){
+      editProject(function(){
+        var partial = state.stepCount % DEFAULT_STEPS ? barCount(state.stepCount) : null;
+        var extended = requiredSteps > state.stepCount;
+        if (extended){
+          state.stepCount = requiredSteps;
+          resizeArrangement();
+        }
+        changes.forEach(({ bar, chord }) => setBarChord(target, bar, chord));
+        if (extended && partial){
+          state.tracks.forEach(track => refreshAccompaniment(track, [partial]));
+          affected = affected.filter(bar => bar !== partial);
+        }
+        refreshChordAccompaniment(target, affected);
+        if (extended) refreshSequence();
+      });
+    }
+    dialog.close();
+    selectChordTarget(target);
+    chordStatus(changes.length ? changes.length + '小節を更新しました。' : 'コードに変更はありません。');
+  };
+}
+
 function bindChordTrack(){
+  bindChordDetection();
   $('chordTarget').onchange = function(){ selectChordTarget(chordTarget()); };
   $('btnPlaceTrackChords').onclick = trackEdit(function(){
     var track = chordTarget();
