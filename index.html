@@ -210,8 +210,8 @@
   .key:hover{color:var(--text)}
   .key.white{background:#22272f;border-radius:3px}
   .pianorow.in-scale .key{color:#b3f4de;background:#1d403c}
-  .pianorow.in-scale .cell:not(.synth-on){background:#253735}
-  .pianorow.in-scale .cell.beatcol:not(.synth-on){background:#2c4542}
+  .pianorow .cell.in-scale:not(.synth-on){background:#253735}
+  .pianorow .cell.in-scale.beatcol:not(.synth-on){background:#2c4542}
   .chord-controls{margin-bottom:8px}
   .chord-lane{display:flex;gap:8px;margin:8px 0;padding-bottom:8px;overflow-x:auto}
   .chord-bar{flex:none;display:grid;gap:4px}
@@ -222,6 +222,8 @@
   #tempoForm input{width:7em}
   #tempoStatus{min-height:1.5em}
   #chordTrack input{width:5em}
+  #modulationRows th,#modulationRows td{text-align:left;padding:4px 8px}
+  #modulationRows td:last-child button + button{margin-left:6px}
   .chord-controls [role=status]{color:var(--muted);font-size:13px}
   .scroll{overflow-x:auto}
   .piano-touch-tools{display:none;margin:8px 0}
@@ -345,6 +347,7 @@
     <a href="#projectSettings">プロジェクト設定・共有</a>
     <a href="#lyricsTrack">歌詞トラック</a>
     <a href="#launcher">クリップランチャー</a>
+    <a href="#modulationTrack">転調トラック</a>
     <a href="#chordScale">コード進行・スケール支援</a>
     <a href="#audioImport">オーディオ取り込み</a>
     <a href="#midiKeyboardPanel">MIDIキーボード</a>
@@ -774,6 +777,26 @@
       <select id="harmonyProgression"></select>
     </div>
   </section>
+  <section id="modulationTrack" tabindex="-1" aria-labelledby="modulationTitle">
+    <h2 id="modulationTitle">転調トラック</h2>
+    <p>転調は指定した小節から次の指定まで有効です。曲のキーに戻すには「元のキーに戻す」を選んでください。</p>
+    <form id="modulationForm" class="row">
+      <label>小節 <select id="modulationBar"></select></label>
+      <label>主音 <select id="modulationRoot"></select></label>
+      <label>調 <select id="modulationScale">
+        <option value="major">長調</option>
+        <option value="minor">短調</option>
+        <option value="base">元のキーに戻す</option>
+      </select></label>
+      <button type="submit">転調を設定</button>
+    </form>
+    <div id="modulationStatus" class="status" role="status"></div>
+    <table aria-label="小節ごとの転調">
+      <thead><tr><th scope="col">小節</th><th scope="col">有効なキー</th><th scope="col">設定</th></tr></thead>
+      <tbody id="modulationRows"></tbody>
+    </table>
+  </section>
+
   <section id="chordTrack" tabindex="-1" aria-labelledby="chordTrackTitle">
     <details id="chordTrackPanel" open>
       <summary><h2 id="chordTrackTitle">コードトラック</h2></summary>
@@ -1356,6 +1379,7 @@
       <label>メロディの音色 <select id="aiCompositionMelodyTone"></select></label>
     </div>
     <p id="aiCompositionKey"></p>
+    <p>転調トラックで指定した区間では、そのキーで生成します。</p>
     <div class="row">
       <button id="aiCompositionGenerate" type="submit">生成</button>
       <button id="aiCompositionPreview" type="button" disabled>試聴</button>
@@ -1381,7 +1405,7 @@
       <label>テンポ（BPM） <input id="aiPhraseBpm" type="number" min="4" max="1000" required></label>
       <label>小節数 <input id="aiPhraseBars" type="number" min="1" required></label>
     </div>
-    <p>選んだ案を曲頭から新規メロディ・コードトラックに配置し、曲頭のテンポを設定します。</p>
+    <p>選んだ案を曲頭から新規メロディ・コードトラックに配置し、曲頭のテンポを設定します。転調トラックで指定した区間では、そのキーで生成します。</p>
     <div class="row">
       <button type="submit" class="primary">3案を生成</button>
       <button type="button" id="btnAiPhraseCancel">閉じる</button>
@@ -2263,6 +2287,7 @@ function createEmptyProject(){
     sectionLoop: null,
     loop: null,
     harmony: Object.assign({}, DEFAULT_HARMONY),
+    modulationTrack: {},
     chordTrack: {},
     savedChordProgressions: [],
     bpm: 120, swing: DEFAULT_SWING, humanize: DEFAULT_HUMANIZE, master: 0.8,
@@ -8535,8 +8560,135 @@ function buildSampleGrid(track, controls){
   }
 }
 
-function harmonyIntervals(){
-  return state.harmony.scale === 'minor' ? SCALES.minor : SCALES.major;
+// 小節の区切りはコードトラックと共通にする。
+function modulationAtBar(bar){
+  while (bar > 0){
+    var point = state.modulationTrack[bar--];
+    if (point) return point;
+  }
+}
+
+function harmonyAtBar(bar, base = state.harmony){
+  var point = modulationAtBar(bar);
+  return point?.scale === 'base' ? state.harmony : point ?? base;
+}
+
+function harmonyAtTick(tick){
+  return harmonyAtBar(Math.floor(tick / TICKS_PER_BAR) + 1);
+}
+
+function harmonyIntervals(harmony = state.harmony){
+  return harmony.scale === 'minor' ? SCALES.minor : SCALES.major;
+}
+
+function scaleContains(harmony, midi){
+  return harmonyIntervals(harmony).includes((midi - harmony.root + 12) % 12);
+}
+
+function allowsScaleNote(tick, midi, original){
+  var harmony = harmonyAtTick(tick);
+  if (midi === original?.midi){
+    var previous = harmonyAtTick(original.tick);
+    if (harmony.root === previous.root && harmony.scale === previous.scale) return true;
+  }
+  return harmony.scale === 'off' || scaleContains(harmony, midi);
+}
+
+function harmonyLabel(harmony){
+  return NOTE_NAMES[harmony.root] + (harmony.scale === 'minor' ? '短調' :
+    harmony.scale === 'major' ? '長調' : '（スケール支援なし）');
+}
+
+function validModulation(point){
+  if (!point || typeof point !== 'object' || Array.isArray(point)) return false;
+  return point.scale === 'base' ||
+    (['major', 'minor'].includes(point.scale) && Number.isInteger(point.root) &&
+      inRange(point.root, 0, NOTE_NAMES.length - 1));
+}
+
+function refreshModulationTrack(){
+  var select = $('modulationBar');
+  var selected = Number(select.value) || 1;
+  var bars = barCount(state.stepCount);
+  select.replaceChildren(...Array.from({ length: bars }, (_, index) => new Option((index + 1) + '小節', index + 1)));
+  select.value = Math.min(selected, bars);
+  var rows = $('modulationRows');
+  rows.replaceChildren();
+  for (let bar = 1; bar <= bars; bar++){
+    var row = rows.insertRow();
+    row.insertCell().textContent = bar + '小節';
+    row.insertCell().textContent = harmonyLabel(harmonyAtBar(bar));
+    var controls = row.insertCell();
+    var point = state.modulationTrack[bar];
+    if (point){
+      controls.append((point.scale === 'base' ? '元のキーに戻す' : '転調') + ' ');
+    }
+    var edit = document.createElement('button');
+    edit.type = 'button';
+    edit.textContent = point ? '編集' : '追加';
+    edit.setAttribute('aria-label', bar + '小節の転調を' + edit.textContent);
+    edit.onclick = function(){
+      select.value = bar;
+      select.onchange();
+      $('modulationScale').focus();
+    };
+    controls.append(edit);
+    if (point){
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '削除';
+      remove.setAttribute('aria-label', bar + '小節の転調を削除');
+      remove.onclick = function(){
+        changeModulation(bar);
+        select.focus();
+      };
+      controls.append(remove);
+    }
+  }
+  select.onchange();
+}
+
+function changeModulation(bar, point){
+  editProject(function(){
+    var previous = Array.from({ length: barCount(state.stepCount) }, (_, index) => harmonyAtBar(index + 1));
+    if (point) state.modulationTrack[bar] = point;
+    else delete state.modulationTrack[bar];
+    var affected = previous.flatMap((key, index) => {
+      var next = harmonyAtBar(index + 1);
+      return key.root !== next.root || key.scale !== next.scale ? [index + 1] : [];
+    });
+    if (state.aiComposition?.result && affected.some(index => index <= state.aiComposition.settings.bars)){
+      delete state.aiComposition.result;
+    }
+    state.tracks.forEach(function(track){
+      if (!track.notes) return;
+      refreshAccompaniment(track, affected, false);
+      refreshTrackGrid(track);
+    });
+    refreshChordLane();
+    refreshModulationTrack();
+  });
+  $('modulationStatus').textContent = bar + '小節の転調を' + (point ? '設定しました。' : '削除しました。');
+}
+
+function bindModulationTrack(){
+  var bar = $('modulationBar'), root = $('modulationRoot'), scale = $('modulationScale');
+  NOTE_NAMES.forEach((name, index) => root.add(new Option(name, index)));
+  scale.onchange = function(){ root.disabled = scale.value === 'base'; };
+  bar.onchange = function(){
+    var point = state.modulationTrack[bar.value];
+    var key = harmonyAtBar(Number(bar.value));
+    root.value = key.root;
+    scale.value = point?.scale ?? (key.scale === 'minor' ? 'minor' : 'major');
+    scale.onchange();
+  };
+  $('modulationForm').onsubmit = function(event){
+    event.preventDefault();
+    var point = scale.value === 'base' ? { scale: 'base' } : { root: Number(root.value), scale: scale.value };
+    if (validChordBar(Number(bar.value), state.stepCount) && validModulation(point)){
+      changeModulation(Number(bar.value), point);
+    }
+  };
 }
 
 function chordIntervals(scale, degree){
@@ -8566,15 +8718,27 @@ function syncHarmonyControls(){
   select.value = state.harmony.progression;
 }
 
+function diatonicChord(degree, harmony){
+  var [root, third, fifth] = chordIntervals(harmonyIntervals(harmony), degree);
+  return {
+    root: (harmony.root + root) % NOTE_NAMES.length,
+    type: fifth - root === 6 ? 'diminished' : third - root === 3 ? 'minor' : 'major',
+  };
+}
+
 function presetChords(preset){
-  var scale = harmonyIntervals();
-  return preset.degrees.map(function(degree){
-    var [root, third, fifth] = chordIntervals(scale, degree);
-    return {
-      root: (state.harmony.root + root) % NOTE_NAMES.length,
-      type: fifth - root === 6 ? 'diminished' : third - root === 3 ? 'minor' : 'major',
-    };
-  });
+  return preset.degrees.map(degree => diatonicChord(degree, state.harmony));
+}
+
+function resolveTrackChord(chord, bar){
+  if (chord?.degree === undefined) return chord;
+  var key = modulationAtBar(bar);
+  return key && key.scale !== 'base' ? diatonicChord(chord.degree, key) : { root: chord.root, type: chord.type };
+}
+
+function validTrackChord(chord){
+  return validChord(chord) && (chord.degree === undefined ||
+    Number.isInteger(chord.degree) && inRange(chord.degree, 0, SCALES.major.length - 1));
 }
 
 function validChord(chord){
@@ -8595,7 +8759,7 @@ function chordEditable(track){
 }
 
 function effectiveChord(track, bar){
-  return track?.chordTrack?.[bar] ?? state.chordTrack[bar];
+  return resolveTrackChord(track?.chordTrack?.[bar] ?? state.chordTrack[bar], bar);
 }
 
 function accompanimentNotes(track, bar, chord, style){
@@ -8642,11 +8806,11 @@ function updateAccompaniment(track, bar, style, regenerate = false){
   (track.accompaniment ??= {})[bar] = { style, notes: next };
 }
 
-function refreshAccompaniment(track, bars){
+function refreshAccompaniment(track, bars, refreshGrid = true){
   if (!chordEditable(track) || !track.accompaniment) return;
   var affected = bars.filter(bar => track.accompaniment[bar]);
   affected.forEach(bar => updateAccompaniment(track, bar, track.accompaniment[bar].style));
-  if (affected.length) refreshTrackGrid(track);
+  if (affected.length && refreshGrid) refreshTrackGrid(track);
 }
 
 function setBarChord(track, bar, chord){
@@ -8715,8 +8879,10 @@ function refreshChordLane(){
     type.setAttribute('aria-label', bar + '小節のコードタイプ');
     Object.entries(CHORD_TYPES).forEach(([key, value]) => type.add(new Option(value.label, key)));
     function sync(){
-      var chord = (target ? target.chordTrack : state.chordTrack)?.[bar];
-      var shared = state.chordTrack[bar];
+      var entry = (target ? target.chordTrack : state.chordTrack)?.[bar];
+      var chord = resolveTrackChord(entry, bar);
+      var shared = effectiveChord(null, bar);
+      cell.title = harmonyLabel(harmonyAtBar(bar)) + (entry?.degree === undefined ? '' : '（プリセットの度数に従う）');
       root.options[0].textContent = !target ? 'コードなし' : shared ?
         '共通（' + NOTE_NAMES[shared.root] + CHORD_TYPES[shared.type].suffix + '）' : '共通（コードなし）';
       root.value = chord?.root ?? '';
@@ -9206,7 +9372,7 @@ function bindChordTrack(){
       chordStatus('プリセットを配置する小節範囲が不正です。');
       return;
     }
-    var chords = presetChords(preset);
+    var chords = presetChords(preset).map((chord, index) => ({ ...chord, degree: preset.degrees[index] }));
     applyChordSequence(target, start, chords);
     chordStatus(start + '〜' + (start + chords.length - 1) + '小節にプリセットを設定しました。');
   };
@@ -9247,6 +9413,7 @@ function resizeChordTrack(){
     });
   }
   trim(state.chordTrack);
+  trim(state.modulationTrack);
   state.tracks.forEach(function(track){
     if (track.chordTrack) trim(track.chordTrack);
     if (!track.accompaniment) return;
@@ -9280,13 +9447,13 @@ function placeTrackChords(track, status){
 
 function placeChordProgression(track, status){
   var preset = PROGRESSIONS.find(function(preset){ return preset.id === state.harmony.progression; });
-  var scale = harmonyIntervals();
   var beats = state.stepCount * TICKS_PER_STEP / TICKS_PER_BEAT;
   var added = 0;
   preset.degrees.forEach(function(degree, index){
     var tick = Math.floor(index * beats / preset.degrees.length) * TICKS_PER_BEAT;
-    var chord = chordIntervals(scale, degree);
-    var root = baseMidi(track) + (state.harmony.root + chord[0]) % 12;
+    var key = harmonyAtTick(tick);
+    var chord = chordIntervals(harmonyIntervals(key), degree);
+    var root = baseMidi(track) + (key.root + chord[0]) % 12;
     chord.forEach(function(interval){
       var key = (root + interval - chord[0]) + ':' + tick;
       if (Object.hasOwn(track.notes, key)) return;
@@ -9306,6 +9473,8 @@ function bindHarmony(){
       state.harmony[key] = key === 'root' ? Number(this.value) : this.value;
       if (key === 'progression') return;
       syncHarmonyControls();
+      refreshModulationTrack();
+      refreshChordLane();
       state.tracks.forEach(function(track){
         if (track.notes) refreshTrackGrid(track);
       });
@@ -9434,8 +9603,7 @@ function mountPianoTouch(track, view){
       status.textContent = '移動先にはすでにノートがあります。';
       return false;
     }
-    if (note.midi !== original?.midi && state.harmony.scale !== 'off' &&
-        !harmonyIntervals().includes((note.midi - state.harmony.root + 12) % 12)){
+    if (!allowsScaleNote(note.tick, note.midi, original)){
       status.textContent = midiName(note.midi) + ' はスケール外のため入力できません。';
       return false;
     }
@@ -9536,8 +9704,7 @@ function buildPianoRoll(track, controls){
   view.pianoRange = range;
   var rows = [];
   var repaintCell = new WeakMap();
-  var scaleEnabled = state.harmony.scale !== 'off';
-  var scale = harmonyIntervals();
+  var firstHarmony = harmonyAtBar(1);
   var status = controls.harmonyStatus;
   status.textContent = '';
   roll.innerHTML = '';
@@ -9551,7 +9718,7 @@ function buildPianoRoll(track, controls){
       status.textContent = '移動先の音が入力済みか、音域外です。';
       return;
     }
-    if (scaleEnabled && !scale.includes((target - state.harmony.root + 12) % 12)){
+    if (!allowsScaleNote(tick, target)){
       status.textContent = midiName(target) + ' はスケール外のため入力できません。';
       return;
     }
@@ -9584,12 +9751,12 @@ function buildPianoRoll(track, controls){
       function getVelocity(position){ return track.notes[midi + ':' + position]; }
       function setVelocity(position, velocity){ track.notes[midi + ':' + position] = velocity; }
       var row = document.createElement('div');
-      var inScale = scale.includes((midi - state.harmony.root + 12) % 12);
-      row.className = 'pianorow' + (scaleEnabled && inScale ? ' in-scale' : '');
+      var firstInScale = scaleContains(firstHarmony, midi);
+      row.className = 'pianorow' + (firstHarmony.scale !== 'off' && firstInScale ? ' in-scale' : '');
       var key = document.createElement('button');
       key.className = 'key' + (isBlack(midi) ? ' black' : ' white');
       key.textContent = midiName(midi);
-      key.title = 'クリックで試聴' + (scaleEnabled ? (inScale ? '（スケール内）' : '（スケール外）') : '');
+      key.title = 'クリックで試聴';
       key.onclick = function(){
         ensureCtx();
         playMidiEffectInput(track, midi, ctx.currentTime + 0.02, 0.3, DEFAULT_VELOCITY);
@@ -9603,10 +9770,18 @@ function buildPianoRoll(track, controls){
         c.dataset.tick = tick;
         c.dataset.voice = midiName(midi);
         c.dataset.midi = midi;
+        var harmony = harmonyAtTick(tick);
+        var scaleEnabled = harmony.scale !== 'off';
+        var inScale = scaleContains(harmony, midi);
+        c.classList.toggle('in-scale', scaleEnabled && inScale);
         var k = midi + ':' + tick;
         var positions;
         function repaint(){
           positions = renderCellHits(c, hits, tick, 'synth-on', getVelocity);
+          if (scaleEnabled) {
+            c.title += '、' + harmonyLabel(harmony) + (inScale ? 'のスケール内' : 'のスケール外');
+            c.setAttribute('aria-label', c.title);
+          }
           view.pianoTouch.decorate(c);
         }
         repaint();
@@ -9657,8 +9832,8 @@ var SCORE_DURATIONS = [48, 24, 12, 6, 3, 1.5, 0.75].flatMap((ticks, index) =>
   [1, 1.5, 2 / 3].map(ratio => ({ ticks: ticks * ratio, index, ratio })));
 
 // 五度圏から異名同音のうち調号の少ない方を選ぶ。
-function scoreKey(){
-  var { root, scale } = state.harmony;
+function scoreKey(harmony){
+  var { root, scale } = harmony;
   var fifths = scale === 'off' ? 0 : ((7 * (root + (scale === 'minor' ? 3 : 0)) + 5) % 12) - 5;
   var letters = (fifths < 0 ? [6, 2, 5, 1, 4, 0, 3] : [3, 0, 4, 1, 5, 2, 6]).slice(0, Math.abs(fifths));
   var alterations = SCORE_NATURALS.map((_, letter) => letters.includes(letter) ? Math.sign(fifths) : 0);
@@ -9802,7 +9977,7 @@ function mountScoreEditor(track, view){
   }
 
   function draw(){
-    key = scoreKey();
+    key = scoreKey(harmonyAtBar(1));
     origin = 100 + 12 * key.letters.length;
     end = state.stepCount * TICKS_PER_STEP;
     var range = pianoRange(track);
@@ -9868,12 +10043,13 @@ function mountScoreEditor(track, view){
     var position = tick ?? 0;
     var meter = meterAt(state, position);
     var label = '拍子 ' + meter.numerator + '/' + meter.denominator + ' ／ '
-      + key.label + ' ／ ♩ ' + Number(tempoAtTick(state, position).toFixed(1)) + ' BPM';
+      + scoreKey(harmonyAtTick(position)).label + ' ／ ♩ ' + Number(tempoAtTick(state, position).toFixed(1)) + ' BPM';
     if (label !== tickLabel) timing.textContent = tickLabel = label;
   }
 
-  function inputPitch(line){
-    var alteration = accidental.value === 'key' ? key.alterations[((line % 7) + 7) % 7] : +accidental.value;
+  function inputPitch(line, tick){
+    var alteration = accidental.value === 'key'
+      ? scoreKey(harmonyAtTick(tick)).alterations[((line % 7) + 7) % 7] : +accidental.value;
     return scoreNatural(line) + alteration;
   }
 
@@ -9917,8 +10093,7 @@ function mountScoreEditor(track, view){
       status.textContent = '移動先または入力位置に同じ音がすでにあります。';
       return;
     }
-    if (to && to.midi !== from?.midi && state.harmony.scale !== 'off' &&
-        !harmonyIntervals().includes((to.midi - state.harmony.root + 12) % 12)){
+    if (to && !allowsScaleNote(to.tick, to.midi, from)){
       status.textContent = midiName(to.midi) + ' はスケール外のため入力できません。';
       return;
     }
@@ -9970,12 +10145,12 @@ function mountScoreEditor(track, view){
       } else if (target.inside){
         var source = touchNote?.note;
         touchNote = null;
-        var midi = source && target.line === source.pitch.line ? source.midi : inputPitch(target.line);
+        var midi = source && target.line === source.pitch.line ? source.midi : inputPitch(target.line, target.tick);
         change(source, { tick: target.tick, midi });
       }
     } else if (target.inside && (!note || moved)){
       touchNote = null;
-      var midi = note && target.line === note.pitch.line ? note.midi : inputPitch(target.line);
+      var midi = note && target.line === note.pitch.line ? note.midi : inputPitch(target.line, target.tick);
       change(note, { tick: target.tick, midi });
     }
   };
@@ -10000,7 +10175,7 @@ function mountScoreEditor(track, view){
         keyboard.tick + offsets[1] * state.gridSnap));
       keyboard.line = Math.max(low, Math.min(high, keyboard.line - offsets[0]));
     } else if (!event.repeat){
-      var midi = inputPitch(keyboard.line);
+      var midi = inputPitch(keyboard.line, keyboard.tick);
       if (event.key === 'Enter') change(null, { tick: keyboard.tick, midi });
       else {
         var note = notes.find(note => note.tick === keyboard.tick && note.midi === midi)
@@ -10014,7 +10189,7 @@ function mountScoreEditor(track, view){
     if (x(keyboard.tick) < scroll.scrollLeft || x(keyboard.tick) > scroll.scrollLeft + scroll.clientWidth - 20){
       scroll.scrollLeft = Math.max(0, x(keyboard.tick) - 40);
     }
-    var pitch = inputPitch(keyboard.line);
+    var pitch = inputPitch(keyboard.line, keyboard.tick);
     if (offsets) status.textContent = '位置 ' + (keyboard.tick / TICKS_PER_STEP + 1).toFixed(2)
       + ' ／ ' + (inRange(pitch, 0, 127) ? midiName(pitch) : '音域外');
   };
@@ -10534,6 +10709,7 @@ function refreshSequence(){
   syncRepeatActions();
   refreshArrangement();
   refreshChordLane();
+  refreshModulationTrack();
   refreshTempoLane();
   refreshLoopControls();
   refreshGridControls();
@@ -10946,6 +11122,7 @@ function projectSnapshot(project = state, clone = structuredClone){
     ...(recordingTrack >= 0 && { audioRecordingTrack: recordingTrack }),
     ticksPerStep: TICKS_PER_STEP,
     harmony: Object.assign({}, project.harmony),
+    ...(Object.keys(project.modulationTrack ?? {}).length && { modulationTrack: clone(project.modulationTrack) }),
     ...(project.savedChordProgressions?.length && { savedChordProgressions: clone(project.savedChordProgressions) }),
     ...(Object.keys(project.chordTrack).length && { chordTrack: clone(project.chordTrack) }),
     automationEnabled: project.automationEnabled,
@@ -11089,6 +11266,8 @@ function applyProject(p, definitions = loadedPlugins){
   automationWriting = false;
   automationWriteValues = new WeakMap();
   state.harmony = { ...(p.harmony ?? DEFAULT_HARMONY) };
+  state.modulationTrack = structuredClone(p.modulationTrack ?? {});
+  $('modulationStatus').textContent = '';
   state.chordTrack = structuredClone(p.chordTrack ?? {});
   state.savedChordProgressions = (p.savedChordProgressions ?? []).map(({ name, chords }) => ({
     name, chords: chords.map(chord => chord && { root: chord.root, type: chord.type }),
@@ -12477,13 +12656,16 @@ function validateChordTrack(project, steps){
       Object.entries(entries).every(([bar, entry]) =>
         String(Number(bar)) === bar && validChordBar(Number(bar), steps) && validEntry(entry, Number(bar)));
   }
-  if (project.chordTrack !== undefined && !validBars(project.chordTrack, validChord)){
+  if (project.modulationTrack !== undefined && !validBars(project.modulationTrack, validModulation)){
+    throw new Error('転調トラックのキーまたは小節範囲が不正です。');
+  }
+  if (project.chordTrack !== undefined && !validBars(project.chordTrack, validTrackChord)){
     throw new Error('コードトラックのコードまたは小節範囲が不正です。');
   }
   if (!Array.isArray(project.tracks)) return;
   project.tracks.forEach(function(track){
     if (track?.chordTrack !== undefined &&
-        (!supportsChordTrack(track) || !validBars(track.chordTrack, validChord))){
+        (!supportsChordTrack(track) || !validBars(track.chordTrack, validTrackChord))){
       throw new Error('楽器別コードトラックのコードまたは小節範囲が不正です。');
     }
     if (track?.accompaniment === undefined) return;
@@ -13511,7 +13693,7 @@ function aiProjectContext(){
   var ticksPerBar = BEATS_PER_BAR * TICKS_PER_BEAT;
   var end = state.stepCount * TICKS_PER_STEP;
   var bars = Array.from({ length: Math.ceil(end / ticksPerBar) }, function(_, index){
-    return { bar: index + 1, tracks: [], chords: [] };
+    return { bar: index + 1, key: harmonyLabel(harmonyAtBar(index + 1)), tracks: [], chords: [] };
   });
   var tracks = state.tracks.map(function(track, index){
     var id = index + 1;
@@ -13579,7 +13761,7 @@ function formatAiContext(context){
     bar.chords.forEach(function(chord){
       summaries.push('#' + chord.track + ' tick ' + chord.tick + ' [' + chord.notes.join(' ') + ']');
     });
-    lines.push(bar.bar + '小節目　' + (summaries.join(' / ') || '発音なし'));
+    lines.push(bar.bar + '小節目　' + bar.key + ' ／ ' + (summaries.join(' / ') || '発音なし'));
   });
   lines.push('インポート例（stepは0始まりの16分音符位置）', JSON.stringify(context.importExample));
   return lines.join('\n');
@@ -13934,7 +14116,6 @@ function validAiPhraseSettings(settings){
 /** @param {AiPhraseSettings} settings */
 function generateAiPhrases(settings){
   var mood = AI_PHRASE_MOODS[settings.mood], genre = AI_PHRASE_GENRES[settings.genre];
-  var scale = SCALES[settings.scale];
   return mood.progressions.map(function(progression, variant){
     var melody = makeTrack('AIメロディ', 'triangle', 0, 0.55);
     var chords = makeTrack('AIコード', 'sine', -1, 0.32);
@@ -13965,15 +14146,17 @@ function generateAiPhrases(settings){
       track.noteLengths[key] = length;
     }
     for (var bar = 0; bar < settings.bars; bar++){
+      var key = harmonyAtBar(bar + 1, settings);
+      var scale = harmonyIntervals(key);
       var degree = progression[bar % progression.length];
       var chord = chordIntervals(scale, degree);
       var tones = [degree, (degree + 2) % 7, (degree + 4) % 7];
       var start = bar * TICKS_PER_BAR;
       const type = chord[1] - chord[0] === 4 ? 'major' : chord[2] - chord[0] === 6 ? 'diminished' : 'minor';
-      var root = (settings.root + chord[0]) % 12;
+      var root = (key.root + chord[0]) % 12;
       progressionChords.push({ root, type });
       labels.push(NOTE_NAMES[root] + (type === 'diminished' ? 'dim' : CHORD_TYPES[type].suffix));
-      chord.forEach(interval => add(chords, BASE_MIDI - 12 + settings.root + interval, start, TICKS_PER_BAR, 72));
+      chord.forEach(interval => add(chords, BASE_MIDI - 12 + key.root + interval, start, TICKS_PER_BAR, 72));
       var rhythm = genre.rhythm[variant];
       rhythm.forEach(function(step, index){
         // 主要な音をコードトーンに置き、間の音は前の音から近いスケール音を選ぶ。
@@ -13987,7 +14170,7 @@ function generateAiPhrases(settings){
         var next = degrees[scores.indexOf(Math.max(...scores))];
         var gap = ((rhythm[index + 1] ?? DEFAULT_STEPS) - step) * TICKS_PER_STEP;
         var velocity = mood.velocity + (strong ? 6 : 0) + Math.floor(Math.random() * 9) - 4;
-        add(melody, BASE_MIDI + settings.root + scale[next], start + step * TICKS_PER_STEP,
+        add(melody, BASE_MIDI + key.root + scale[next], start + step * TICKS_PER_STEP,
             Math.max(1, Math.round(gap * genre.gate)), velocity);
         previous = next;
       });
@@ -18076,7 +18259,7 @@ function bindSpaceShortcutControls(){
     '#btnAddFolder', '#launcher', '#lyricsTrack', '#tempoPanel', '#projectSharing', '#btnUndo', '#btnRedo',
     '#btnShortcutHelp', '#btnCommandPalette', '#chordTrackPanel summary', '#btnNewProject', '#newProjectDialog button',
     '#btnVideoExport', '#btnProjectExport', '#btnProjectImport', '#btnImportMidi', '#aiPattern button', '#btnQuantize',
-    '#btnHumanize', '#btnGroove', '#btnExtractGroove', '#btnAiMix', '#patternRepeat button', '#chordTrack button',
+    '#btnHumanize', '#btnGroove', '#btnExtractGroove', '#btnAiMix', '#patternRepeat button', '#chordTrack button', '#modulationTrack button',
     '#btnSetLoop', '#btnClearLoop', '#arrangement', '#btnAddTrack', '#btnSampleBrowser', '#btnSampleImport',
     '#loudnessControls button', '#mixSnapshots', '#genrePresets', '#btnRecordStart', '#btnRecordStop',
     '#audioRecordTakes', '#btnMidiRecord', '#presetLibrary',
@@ -18412,6 +18595,7 @@ function bind(){
   bindGenrePresets();
   bindAiMix();
   bindHarmony();
+  bindModulationTrack();
   bindAiComposition();
   bindAiPhrase();
   bindChordTrack();
