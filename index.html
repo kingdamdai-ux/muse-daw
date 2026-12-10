@@ -1125,6 +1125,8 @@
       <label>ムード <select id="aiCompositionMood"></select></label>
       <label>テンポ（BPM） <input id="aiCompositionBpm" type="number" min="4" max="1000" required></label>
       <label>小節数 <input id="aiCompositionBars" type="number" min="1" required></label>
+      <label>コードの音色 <select id="aiCompositionChordTone"></select></label>
+      <label>メロディの音色 <select id="aiCompositionMelodyTone"></select></label>
     </div>
     <p id="aiCompositionKey"></p>
     <div class="row">
@@ -1642,6 +1644,42 @@ var INSTRUMENT_PRESETS = {
     tone: { cutoff: 4300, resonance: 1.1, attack: 5, release: 155 },
   },
 };
+
+/** @param {any} track @param {string} id */
+function applySynthPreset(track, id){
+  var wind = WIND_PRESETS[id];
+  var instrument = INSTRUMENT_PRESETS[id];
+  var preset = wind ?? instrument;
+  delete track.windTone;
+  delete track.instrumentTone;
+  if (wind) track.windTone = { ...WIND_DEFAULTS, ...wind.tone, preset: id };
+  if (instrument) track.instrumentTone = { ...INSTRUMENT_DEFAULTS, ...instrument.tone, preset: id };
+  track.waveform = wind?.waveform ?? 'sawtooth';
+  track.velocityCutoff = preset?.velocityCutoff ?? 0;
+  track.velocityAttack = 0;
+  track.reverbSend = preset?.reverbSend ?? 0;
+  Object.assign(track.quality, QUALITY_DEFAULTS, UNISON_DEFAULTS, preset?.quality);
+}
+
+/** @param {any} project */
+function enablePresetReverb(project){
+  if (project.reverbEnabled) return;
+  project.reverbEnabled = true;
+  project.reverbPreset = 'hall';
+  if (!project.reverbMix) project.reverbMix = 0.25;
+}
+
+/** @param {HTMLSelectElement} select */
+function addInstrumentPresetOptions(select){
+  Object.entries(INSTRUMENT_PACKS).forEach(function([pack, name]){
+    var group = document.createElement('optgroup');
+    group.label = name;
+    Object.entries(INSTRUMENT_PRESETS).forEach(function([id, preset]){
+      if (preset.pack === pack) group.append(new Option(preset.name, id));
+    });
+    select.append(group);
+  });
+}
 
 function validInstrumentTone(tone){
   return tone === undefined || (tone && Object.hasOwn(INSTRUMENT_PRESETS, tone.preset) &&
@@ -8262,15 +8300,13 @@ function demoProject(){
   ];
   var [drum, lead, bass] = project.tracks;
   var sax = createTrack('synth');
-  var preset = WIND_PRESETS['lead-saxophone'];
-  Object.assign(sax, {
-    name: preset.name, waveform: preset.waveform, reverbSend: preset.reverbSend,
-    velocityCutoff: preset.velocityCutoff, vol: 0.66,
-    windTone: { ...WIND_DEFAULTS, ...preset.tone, preset: 'lead-saxophone' },
-    quality: { ...sax.quality, ...preset.quality },
-  });
+  applySynthPreset(lead, 'grand-piano');
+  lead.name = INSTRUMENT_PRESETS['grand-piano'].name;
+  applySynthPreset(sax, 'lead-saxophone');
+  sax.name = WIND_PRESETS['lead-saxophone'].name;
+  sax.vol = 0.66;
   project.tracks.push(sax);
-  project.reverbEnabled = true;
+  enablePresetReverb(project);
 
   // 各セクションで Am–F–C–G を1周する。
   var chords = [
@@ -11487,8 +11523,12 @@ function generateAiComposition(settings, variant){
   };
 }
 
-/** @param {AiCompositionResult} result */
-function aiCompositionTracks(result){
+/**
+ * @param {AiCompositionResult} result
+ * @param {string} chordTone
+ * @param {string} melodyTone
+ */
+function aiCompositionTracks(result, chordTone, melodyTone){
   /**
    * @param {string} type @param {string} name @param {CompositionNote[]} notes
    * @param {number} vol
@@ -11509,12 +11549,11 @@ function aiCompositionTracks(result){
     part.steps[hit.tick] = true;
     part.velocities[hit.tick] = hit.velocity;
   }
-  return [
-    { ...pitched('synth', 'AIコード', result.chords, 0.32), waveform: 'sine', octave: -1 },
-    { ...pitched('synth', 'AIメロディ', result.melody, 0.55), waveform: 'triangle', octave: 0 },
-    pitched('bass', 'AIベース', result.bass, 0.5),
-    drums,
-  ];
+  var chords = { ...pitched('synth', 'AIコード', result.chords, 0.32), waveform: 'sine', octave: -1 };
+  var melody = { ...pitched('synth', 'AIメロディ', result.melody, 0.55), waveform: 'triangle', octave: 0 };
+  if (chordTone) applySynthPreset(chords, chordTone);
+  if (melodyTone) applySynthPreset(melody, melodyTone);
+  return [chords, melody, pitched('bass', 'AIベース', result.bass, 0.5), drums];
 }
 
 /** @type {AudioContext | null} */
@@ -11540,6 +11579,16 @@ function bindAiComposition(){
   var place = /** @type {HTMLButtonElement} */ ($('aiCompositionPlace'));
   var open = /** @type {HTMLButtonElement} */ ($('btnAiComposition'));
   var status = /** @type {HTMLElement} */ ($('aiCompositionStatus'));
+  var chordTone = /** @type {HTMLSelectElement} */ ($('aiCompositionChordTone'));
+  var melodyTone = /** @type {HTMLSelectElement} */ ($('aiCompositionMelodyTone'));
+  [chordTone, melodyTone].forEach(function(select){
+    select.add(new Option('標準シンセ', ''));
+    addInstrumentPresetOptions(select);
+    select.addEventListener('change', function(){
+      stopAiCompositionPreview();
+      status.textContent = '';
+    });
+  });
   var fallback = 'スケール未設定時はメジャーで生成します。';
   Object.entries(AI_COMPOSITION_STYLES).forEach(([key, style]) => genre.add(new Option(style.label, key)));
   Object.entries(AI_PHRASE_MOODS).forEach(([key, style]) => mood.add(new Option(style.label, key)));
@@ -11584,7 +11633,8 @@ function bindAiComposition(){
     if (!dialog.open) stopAiCompositionPreview();
   };
 
-  form.onchange = function(){
+  form.onchange = function(event){
+    if (event.target === chordTone || event.target === melodyTone) return;
     var settings = settingsFromForm();
     if (!settings) return;
     var previous = state.aiComposition?.settings;
@@ -11627,7 +11677,13 @@ function bindAiComposition(){
       var project = createEmptyProject();
       project.bpm = composition.settings.bpm;
       project.stepCount = composition.settings.bars * DEFAULT_STEPS;
-      project.tracks = aiCompositionTracks(composition.result);
+      project.tracks = aiCompositionTracks(composition.result, chordTone.value, melodyTone.value);
+      if (chordTone.value || melodyTone.value){
+        project.reverbEnabled = state.reverbEnabled;
+        project.reverbPreset = state.reverbPreset;
+        project.reverbMix = state.reverbMix;
+        enablePresetReverb(project);
+      }
       var previewGraph = buildGraph(audio, false, project);
       var end = project.stepCount * TICKS_PER_STEP;
       var ticks = new Set(composition.result.drums.map(hit => hit.tick));
@@ -11641,7 +11697,8 @@ function bindAiComposition(){
       aiCompositionPreviewTimer = window.setTimeout(function(){
         stopAiCompositionPreview();
         status.textContent = '';
-      }, (start - audio.currentTime + secondsBetweenTicks(project, 0, end) + 0.3) * 1000);
+      }, (start - audio.currentTime + secondsBetweenTicks(project, 0, end) +
+        (project.reverbEnabled ? REVERB_PRESETS[project.reverbPreset].duration : 0.3)) * 1000);
       status.textContent = '試聴中です。';
     } catch (error){
       if (!dialog.open || (audio && aiCompositionPreviewAudio !== audio)) return;
@@ -11656,7 +11713,8 @@ function bindAiComposition(){
     var project = projectSnapshot();
     project.stepCount = Math.max(project.stepCount, composition.settings.bars * DEFAULT_STEPS);
     setOpeningTempo(project, composition.settings.bpm);
-    for (var track of aiCompositionTracks(composition.result)){
+    if (chordTone.value || melodyTone.value) enablePresetReverb(project);
+    for (var track of aiCompositionTracks(composition.result, chordTone.value, melodyTone.value)){
       project.tracks.push(track.type === 'drum' ? track : { ...track, ...pitchedSnapshot(track) });
       for (var snapshot of project.mixSnapshots) snapshot.tracks.push(null);
       for (var scene of project.scenes) scene.clips.push(null);
@@ -13653,16 +13711,13 @@ function mountInstrumentPresets(track, controls, syncExpression){
   var select = document.createElement('select');
   select.setAttribute('aria-label', '楽器プリセット');
   select.add(new Option('標準シンセ', ''));
-  function addPack(name, presets){
-    var group = document.createElement('optgroup');
-    group.label = name;
-    presets.forEach(function([key, preset]){ group.append(new Option(preset.name, key)); });
-    select.append(group);
-  }
-  addPack('管楽器プリセット', Object.entries(WIND_PRESETS));
-  Object.entries(INSTRUMENT_PACKS).forEach(function([pack, name]){
-    addPack(name, Object.entries(INSTRUMENT_PRESETS).filter(function([, preset]){ return preset.pack === pack; }));
+  var windGroup = document.createElement('optgroup');
+  windGroup.label = '管楽器プリセット';
+  Object.entries(WIND_PRESETS).forEach(function([id, preset]){
+    windGroup.append(new Option(preset.name, id));
   });
+  select.append(windGroup);
+  addInstrumentPresetOptions(select);
   label.append(select);
   row.append(label);
 
@@ -13685,24 +13740,11 @@ function mountInstrumentPresets(track, controls, syncExpression){
   }
   select.onchange = trackEdit(function(){
     var id = select.value;
-    var windPreset = WIND_PRESETS[id];
-    var instrumentPreset = INSTRUMENT_PRESETS[id];
-    var preset = windPreset ?? instrumentPreset;
-    delete track.windTone;
-    delete track.instrumentTone;
-    if (windPreset) track.windTone = { ...WIND_DEFAULTS, ...windPreset.tone, preset: id };
-    if (instrumentPreset) track.instrumentTone = { ...INSTRUMENT_DEFAULTS, ...instrumentPreset.tone, preset: id };
-    track.waveform = windPreset?.waveform ?? 'sawtooth';
-    track.velocityCutoff = preset?.velocityCutoff ?? 0;
-    track.velocityAttack = 0;
-    track.reverbSend = preset?.reverbSend ?? 0;
-    Object.assign(track.quality, QUALITY_DEFAULTS, UNISON_DEFAULTS, preset?.quality);
-    if (preset && !state.reverbEnabled){
-      state.reverbEnabled = true;
-      state.reverbPreset = 'hall';
-      if (!state.reverbMix) state.reverbMix = 0.25;
+    applySynthPreset(track, id);
+    if (id){
+      enablePresetReverb(state);
+      syncSpatialFxControls();
     }
-    if (preset) syncSpatialFxControls();
     controls.waveform.value = track.waveform;
     syncExpression();
     trackViews.get(track).syncQuality(true);
