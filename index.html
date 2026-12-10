@@ -155,6 +155,7 @@
   #sampleBrowser::backdrop{background:#0009}
   #sampleBrowserList{display:block;width:100%;margin:4px 0 8px}
   #sampleBrowserStep{width:8ch}
+  #sampleBrowserUrl{min-width:0;flex:1 1 16rem}
   #chordDetectionDialog{max-width:min(42rem,90vw);max-height:85vh}
   #chordDetectionDialog::backdrop{background:#0009}
   #chordDetectionDialog select{max-width:100%}
@@ -1273,7 +1274,13 @@
 
 <dialog id="sampleBrowser" aria-labelledby="sampleBrowserTitle">
   <h2 id="sampleBrowserTitle">サンプル＆ループ</h2>
-  <label for="sampleBrowserList">付属音源</label>
+  <form id="sampleBrowserExternal" class="row" novalidate>
+    <label for="sampleBrowserUrl">外部音源のURL</label>
+    <input id="sampleBrowserUrl" type="url" aria-describedby="sampleBrowserSourceHelp" spellcheck="false" autocomplete="off">
+    <button id="sampleBrowserLoad" type="submit">読み込む</button>
+  </form>
+  <p id="sampleBrowserSourceHelp">GitHub Releases または CDN の音声ファイルの HTTPS リンクを入力してください。</p>
+  <label for="sampleBrowserList">音源一覧</label>
   <select id="sampleBrowserList" size="10" aria-describedby="sampleBrowserInfo" autofocus></select>
   <p id="sampleBrowserInfo"></p>
   <div class="row">
@@ -5741,6 +5748,52 @@ async function previewLibraryLoop(item, step){
   return encodeWav(buffer);
 }
 
+function externalSampleUrl(value){
+  var url;
+  try { url = new URL(value.trim()); } catch {}
+  if (!url || url.protocol !== 'https:' || url.username || url.password){
+    throw new Error('音声ファイルの HTTPS リンクを入力してください。');
+  }
+  return url;
+}
+
+async function downloadExternalSample(url, signal){
+  var response;
+  try {
+    response = await fetch(url, { signal: signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+  } catch {
+    throw new Error('配信元に接続できません。URLと配信元のアクセス許可（CORS）を確認してください。');
+  }
+  if (!response.ok) throw new Error('配信元からファイルを取得できませんでした（HTTP ' + response.status + '）。');
+  var tooLarge = '音声ファイルは12 MiB以内にしてください。';
+  if (Number(response.headers.get('Content-Length')) > MAX_SAMPLE_BYTES){
+    await response.body?.cancel();
+    throw new Error(tooLarge);
+  }
+  if (!response.body) throw new Error('音声ファイルが空です。');
+  var reader = response.body.getReader();
+  var chunks = [], size = 0;
+  try {
+    while (true){
+      var part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > MAX_SAMPLE_BYTES) throw new Error(tooLarge);
+      chunks.push(part.value);
+    }
+  } finally {
+    await reader.cancel().catch(function(){});
+    reader.releaseLock();
+  }
+  return new Blob(chunks);
+}
+
+function externalSampleName(url){
+  var name = url.pathname.split('/').pop();
+  try { name = decodeURIComponent(name); } catch {}
+  return name.replace(/\.[^.]+$/, '').trim().slice(0, MAX_TRACK_NAME) || '外部サンプル';
+}
+
 function bindSampleBrowser(){
   var dialog = $('sampleBrowser');
   var list = $('sampleBrowserList');
@@ -5749,6 +5802,10 @@ function bindSampleBrowser(){
   var step = $('sampleBrowserStep');
   var status = $('sampleBrowserStatus');
   var preview = $('sampleBrowserPreview');
+  var urlInput = $('sampleBrowserUrl');
+  var load = $('sampleBrowserLoad');
+  var download = null;
+  var externalIndex;
   var audio = new Audio();
   var previewUrl = null;
   var audition = null;
@@ -5763,6 +5820,8 @@ function bindSampleBrowser(){
     list.append(group);
   });
   list.selectedIndex = 0;
+  var externalGroup = document.createElement('optgroup');
+  externalGroup.label = '外部音源';
 
   function stopPreview(){
     audition = null;
@@ -5786,7 +5845,9 @@ function bindSampleBrowser(){
       info.textContent = '1小節 ／ 配置位置のテンポに同期（' + bpm + ' BPM）';
     } else {
       step.max = state.stepCount;
-      info.textContent = item.voice ? 'ワンショット・ドラム' : 'ワンショット・効果音';
+      info.textContent = item.sample
+        ? '外部サンプル ／ ' + sampleBuffers.get(item.sample).duration.toFixed(2) + '秒'
+        : item.voice ? 'ワンショット・ドラム' : 'ワンショット・効果音';
     }
   }
 
@@ -5805,8 +5866,55 @@ function bindSampleBrowser(){
   list.onchange = changeSelection;
   step.oninput = changeSelection;
   dialog.addEventListener('close', function(){
-    if (!dialog.open) stopPreview();
+    if (dialog.open) return;
+    stopPreview();
+    download?.abort();
+    download = null;
+    load.disabled = false;
   });
+  $('sampleBrowserExternal').onsubmit = async function(event){
+    event.preventDefault();
+    if (download) return;
+    var url;
+    try { url = externalSampleUrl(urlInput.value); }
+    catch (err){
+      status.textContent = err.message;
+      urlInput.focus();
+      return;
+    }
+    var request = download = new AbortController();
+    var timeout = setTimeout(function(){ request.abort(); }, 30000);
+    load.disabled = true;
+    status.textContent = '外部音源を読み込んでいます…';
+    try {
+      var blob = await downloadExternalSample(url, request.signal);
+      var sample = await makeSample(blob);
+      await decodeSample(sample);
+      if (request.signal.aborted) throw new Error();
+      if (download !== request || !dialog.open) return;
+      if (externalIndex === undefined){
+        externalIndex = items.length;
+        list.append(externalGroup);
+      }
+      var name = externalSampleName(url);
+      items[externalIndex] = { name: name, sample: sample };
+      externalGroup.replaceChildren(new Option(name, externalIndex));
+      list.value = String(externalIndex);
+      changeSelection();
+      status.textContent = '「' + name + '」を読み込みました。試聴または配置できます。';
+    } catch (err){
+      if (download !== request || !dialog.open) return;
+      var detail = request.signal.aborted ? '配信元からの応答が時間内に完了しませんでした。' :
+        err instanceof TypeError ? '通信が中断されました。' : err.message;
+      status.textContent = '外部音源を読み込めませんでした。' + detail;
+    } finally {
+      clearTimeout(timeout);
+      if (download === request){
+        download = null;
+        load.disabled = false;
+      }
+    }
+  };
   audio.onended = stopPreview;
   preview.onclick = async function(){
     if (audition){
@@ -5819,7 +5927,8 @@ function bindSampleBrowser(){
     preview.textContent = '試聴を停止';
     status.textContent = '';
     try {
-      var wav = await (item.type ? previewLibraryLoop(item, step.valueAsNumber - 1) : librarySampleWav(item));
+      var wav = item.sample ? encodeWav(sampleBuffers.get(item.sample)) :
+        await (item.type ? previewLibraryLoop(item, step.valueAsNumber - 1) : librarySampleWav(item));
       if (audition !== request || !dialog.open) return;
       audio.src = previewUrl = URL.createObjectURL(wav);
       await audio.play();
@@ -5850,8 +5959,11 @@ function bindSampleBrowser(){
           markedColumn = -1;
         });
       } else {
-        var sample = await makeSample(await librarySampleWav(item));
-        await decodeSample(sample);
+        var sample = item.sample;
+        if (!sample){
+          sample = await makeSample(await librarySampleWav(item));
+          await decodeSample(sample);
+        }
         if (tracks !== state.tracks) return;
         if (position > state.stepCount) throw new Error('配置先ステップを選び直してください。');
         placeSampleTrack(sample, item.name, position - 1);
