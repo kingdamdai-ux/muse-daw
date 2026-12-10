@@ -95,6 +95,7 @@
   .drum-kit output{overflow-wrap:anywhere}
   .drum-kit input[type=file]{max-width:100%}
   .sample-editor input{width:9ch;color:var(--text);background:var(--bg);border:1px solid var(--line);padding:4px}
+  .sample-editor input[type=checkbox]{width:auto}
   .sample-editor canvas{display:block;width:100%;height:80px;border-radius:4px;background:var(--bg)}
   .velocity-editor,.velocity-expression{margin-bottom:10px;gap:8px 16px}
   #tracks .current-track{border-color:var(--accent2)}
@@ -604,6 +605,16 @@
           <button type="button" class="sample-normalize">ノーマライズ</button>
           <button type="button" class="sample-normalize-reset">ノーマライズ解除</button>
           <output aria-live="polite"></output>
+        </div>
+        <div class="row" role="group" aria-label="ピッチ補正">
+          <label><input name="pitchEnabled" type="checkbox"> ピッチ補正（単音向け）</label>
+          <label>補正の強さ（%） <input name="pitchStrength" type="number" min="0" max="100" step="any" required></label>
+          <label>キー <select name="pitchKey"></select></label>
+          <label>スケール <select name="pitchScale">
+            <option value="chromatic">クロマチック</option>
+            <option value="major">メジャー</option>
+            <option value="minor">マイナー</option>
+          </select></label>
         </div>
       </fieldset>
       <div id="sampleVelocity" class="row velocity-editor"></div>
@@ -1358,7 +1369,10 @@ function createTrack(type){
                 quality: { ...QUALITY_DEFAULTS }, eq: normalizeEq(), inserts: defaultTrackInserts(), reverbSend: 0, delaySend: 0,
                 trackCompressor: { ...DEFAULT_TRACK_COMPRESSOR }, vol: 1, pan: 0, automation: {} };
   if (type === 'drum') track.parts = emptyDrums();
-  else if (type === 'sample') track.hits = {};
+  else if (type === 'sample'){
+    track.hits = {};
+    track.pitchCorrection = { ...DEFAULT_PITCH_CORRECTION };
+  }
   else if (type === 'sampler'){
     track.notes = {};
     track.keymap = [];
@@ -3246,6 +3260,9 @@ var SAMPLER_PITCH = { min: -24, max: 24, defaultValue: 0 };
 var MAX_RECORD_SECONDS = 30;
 var sampleBuffers = new WeakMap();
 var editedSampleBuffers = new WeakMap();
+var DEFAULT_PITCH_CORRECTION = { enabled: false, strength: 100, key: 0, scale: 'chromatic' };
+var samplePitchAnalyses = new WeakMap();
+var correctedSampleBuffers = new WeakMap();
 var samplerClipBuffers = new WeakMap();
 var sampleWaveforms = new WeakMap();
 var liveSampleSources = new Map();
@@ -3257,8 +3274,8 @@ function sampleFrameRange(buffer, edit){
   return { first: first, length: Math.max(1, end - first) };
 }
 
-function sampleClipBuffer(sample, edit){
-  var original = sampleBuffers.get(sample);
+function sampleClipBuffer(sample, edit, correction){
+  var original = correctedSampleBuffer(sampleBuffers.get(sample), correction);
   if (!edit) return original;
   var key = JSON.stringify(edit);
   var cached = editedSampleBuffers.get(original);
@@ -3323,7 +3340,7 @@ function mountSampleEditor(track, editor){
   var plot = canvas.getContext('2d');
   var { width, height } = canvas;
   var waveform = sampleWaveform(buffer, width);
-  var inputs = editor.querySelectorAll('input');
+  var inputs = editor.querySelectorAll('input:not([name^=pitch])');
   var target = editor.querySelector('[name=peakDb]');
   var reset = editor.querySelector('.sample-normalize-reset');
   var status = editor.querySelector('output');
@@ -3390,6 +3407,41 @@ function mountSampleEditor(track, editor){
   };
   reset.onclick = function(){ update('peakDb', null); };
   sync();
+  mountPitchCorrection(track, editor, buffer);
+}
+
+function mountPitchCorrection(track, editor, buffer){
+  var enabled = editor.querySelector('[name=pitchEnabled]');
+  var strength = editor.querySelector('[name=pitchStrength]');
+  var key = editor.querySelector('[name=pitchKey]');
+  var scale = editor.querySelector('[name=pitchScale]');
+  NOTE_NAMES.forEach((name, index) => key.add(new Option(name, index)));
+
+  function sync(){
+    var settings = track.pitchCorrection;
+    enabled.checked = settings.enabled;
+    strength.value = settings.strength;
+    key.value = settings.key;
+    scale.value = settings.scale;
+    key.disabled = settings.scale === 'chromatic';
+  }
+  [enabled, strength, key, scale].forEach(function(input){
+    input.onchange = function(){
+      if (editor.disabled || !strength.validity.valid){
+        sync();
+        return;
+      }
+      var settings = { enabled: enabled.checked, strength: strength.valueAsNumber, key: Number(key.value), scale: scale.value };
+      correctedSampleBuffer(buffer, settings);
+      editProject(function(){
+        track.pitchCorrection = settings;
+        stopSamples(sourceTrack => sourceTrack === track);
+      });
+      sync();
+    };
+  });
+  sync();
+  if (!track.frozen) correctedSampleBuffer(buffer, track.pitchCorrection);
 }
 
 function samplerZone(keymap, midi){
@@ -3517,7 +3569,7 @@ function renderSamplerClip(original, stretch, pitchRatio){
   return buffer;
 }
 
-function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain, duration = null, buffer = sampleClipBuffer(sample, track.sampleEdit)){
+function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain, duration = null, buffer = sampleClipBuffer(sample, track.sampleEdit, track.pitchCorrection)){
   var source = c.createBufferSource();
   source.buffer = buffer;
   var gain = c.createGain();
@@ -3678,23 +3730,136 @@ function audioPitchFrame(samples, center, rate, correlations){
   if (peak === undefined) return null;
   var left = correlations[peak - 1], middle = correlations[peak], right = correlations[peak + 1];
   var period = peak + 0.5 * (left - right) / (left - 2 * middle + right);
-  var midi = Math.round(69 + 12 * Math.log2(rate / period / 440));
-  return { midi, rms };
+  var frequency = rate / period;
+  var note = 69 + 12 * Math.log2(frequency / 440);
+  return { midi: Math.round(note), rms, note, frequency };
+}
+
+function closestCorrectionNote(note, settings){
+  if (settings.scale === 'chromatic') return Math.round(note);
+  var degrees = SCALES[settings.scale];
+  var below = Math.floor(note), above = Math.ceil(note);
+  function inScale(midi){
+    return degrees.includes(((midi - settings.key) % 12 + 12) % 12);
+  }
+  while (!inScale(below)) below--;
+  while (!inScale(above)) above++;
+  return note - below < above - note ? below : above;
+}
+
+function pitchAnalysisChannel(buffer){
+  var first = buffer.getChannelData(0);
+  if (buffer.numberOfChannels < 2) return first;
+  var second = buffer.getChannelData(1);
+  function power(input){
+    var sum = 0;
+    for (var i = 0; i < input.length; i += 7) sum += input[i] ** 2;
+    return sum;
+  }
+  // Pick one channel for the whole clip so stereo cancellation cannot erase a note.
+  return power(second) > power(first) ? second : first;
+}
+
+function analyzeSamplePitch(buffer){
+  if (samplePitchAnalyses.has(buffer)) return samplePitchAnalyses.get(buffer);
+  var input = pitchAnalysisChannel(buffer);
+  var stride = Math.max(1, Math.round(buffer.sampleRate / 8000));
+  var rate = buffer.sampleRate / stride;
+  var reduced = new Float32Array(Math.floor(input.length / stride));
+  for (var i = 0; i < reduced.length; i++){
+    for (var j = 0; j < stride; j++) reduced[i] += input[i * stride + j] / stride;
+  }
+  var hop = Math.round(rate * 0.01);
+  var correlations = new Float32Array(Math.ceil(rate / 65) + 2);
+  var frames = [];
+  for (var center = 0; center < reduced.length; center += hop){
+    frames.push(audioPitchFrame(reduced, center, rate, correlations));
+  }
+  var analysis = { hop: hop * stride, frames };
+  samplePitchAnalyses.set(buffer, analysis);
+  return analysis;
+}
+
+function correctedSampleBuffer(original, settings){
+  if (!settings?.enabled || !settings.strength) return original;
+  var cached = correctedSampleBuffers.get(original);
+  var key = JSON.stringify(settings);
+  if (cached?.key === key) return cached.buffer;
+  var { hop, frames } = analyzeSamplePitch(original);
+  var rate = original.sampleRate;
+  var output = new AudioBuffer({ length: original.length, sampleRate: rate, numberOfChannels: original.numberOfChannels });
+  var inputs = Array.from({ length: original.numberOfChannels }, (_, ch) => original.getChannelData(ch));
+  var outputs = inputs.map(function(input, ch){
+    var samples = output.getChannelData(ch);
+    samples.set(input);
+    return samples;
+  });
+
+  for (var first = 0; first < frames.length;){
+    if (!frames[first]) { first++; continue; }
+    var end = first + 1;
+    while (frames[end] && Math.abs(frames[end].note - frames[end - 1].note) < 3) end++;
+    if (end - first >= 3) renderVoicedRun(first, end);
+    first = end;
+  }
+  correctedSampleBuffers.set(original, { key, buffer: output });
+  return output;
+
+  function renderVoicedRun(first, end){
+    var start = Math.max(0, Math.round((first - 0.5) * hop));
+    var length = Math.min(original.length, Math.round((end - 0.5) * hop)) - start;
+    if (length <= 0) return;
+    var periods = [], ratios = [];
+    for (var frame = first; frame < end; frame++){
+      var { note, frequency } = frames[frame];
+      periods.push(rate / frequency);
+      ratios.push(2 ** ((closestCorrectionNote(note, settings) - note) * settings.strength / 1200));
+    }
+    function at(values, position){
+      var index = Math.max(0, Math.min(values.length - 1, (start + position) / hop - first));
+      return interpolatedSample(values, index);
+    }
+    var marks = [0];
+    while (marks[marks.length - 1] < length){
+      var previous = marks[marks.length - 1];
+      marks.push(previous + at(periods, previous));
+    }
+    var weights = new Float32Array(length);
+    var mixed = inputs.map(() => new Float32Array(length));
+    var mark = 0;
+    // Place overlapping source periods closer together or farther apart to tune
+    // the note while keeping the clip length and the stereo timing.
+    for (var target = 0; target < length; target += at(periods, target) / at(ratios, target)){
+      while (mark + 1 < marks.length && target - marks[mark] > marks[mark + 1] - target) mark++;
+      var source = marks[mark];
+      var radius = at(periods, source) * 1.15;
+      for (var i = Math.max(0, Math.ceil(target - radius)); i < Math.min(length, target + radius); i++){
+        var sourceIndex = start + source + i - target;
+        if (sourceIndex < 0 || sourceIndex >= original.length) continue;
+        var weight = 0.5 + 0.5 * Math.cos(Math.PI * (i - target) / radius);
+        weights[i] += weight;
+        for (var ch = 0; ch < inputs.length; ch++){
+          mixed[ch][i] += weight * interpolatedSample(inputs[ch], sourceIndex);
+        }
+      }
+    }
+    var fade = Math.min(hop, length / 2);
+    for (var i = 0; i < length; i++){
+      if (weights[i] < 0.001) continue;
+      var wet = Math.min(1, i / fade, (length - 1 - i) / fade);
+      for (var ch = 0; ch < outputs.length; ch++){
+        var dry = inputs[ch][start + i];
+        outputs[ch][start + i] = dry + wet * (mixed[ch][i] / weights[i] - dry);
+      }
+    }
+  }
 }
 
 async function transcribeAudio(buffer, capture){
   var rate = buffer.sampleRate;
   var hop = Math.round(rate * 0.01);
   var correlations = new Float32Array(Math.ceil(rate / 45) + 2);
-  var channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
-  // Pick the louder channel as a whole so stereo phase cancellation cannot erase a note.
-  function channelPower(samples){
-    var power = 0;
-    for (var i = 0; i < samples.length; i += 7) power += samples[i] ** 2;
-    return power;
-  }
-  var samples = channels.length === 2 && channelPower(channels[1]) > channelPower(channels[0]) ?
-    channels[1] : channels[0];
+  var samples = pitchAnalysisChannel(buffer);
   var frames = [];
   for (var center = 0; center < samples.length; center += hop){
     frames.push(audioPitchFrame(samples, center, rate, correlations));
@@ -7005,6 +7170,7 @@ function projectSnapshot(project = state){
         });
       } else if (track.type === 'sample'){
         data.sample = track.sample;
+        data.pitchCorrection = { ...track.pitchCorrection };
         if (track.sampleEdit) data.sampleEdit = { ...track.sampleEdit };
         data.hits = Object.assign({}, track.hits);
       } else {
@@ -7151,6 +7317,7 @@ function applyProject(p){
       });
     } else if (track.type === 'sample'){
       track.sample = saved.sample;
+      if (saved.pitchCorrection) track.pitchCorrection = { ...saved.pitchCorrection };
       if (saved.sampleEdit) track.sampleEdit = { ...saved.sampleEdit };
       track.hits = Object.assign({}, saved.hits);
     } else {
@@ -7549,6 +7716,7 @@ async function renderProjectList(){
         record.project.tracks?.forEach(function(track){
           validateMidiEffects(track);
           validateTrackInserts(track.inserts);
+          if (track.type === 'sample') validatePitchCorrection(track.pitchCorrection);
           validateTrackCompressor(track.trackCompressor);
           validateTrackTakes(track);
         });
@@ -7904,6 +8072,7 @@ function parseProject(json){
         }
         validateDrumParts(track.parts, storedPositions, tickFormat, allowLegacyDrumLength);
       } else if (track.type === 'sample'){
+        validatePitchCorrection(track.pitchCorrection);
         if (!validMixer(track) || !validSampleData(track.sample) ||
             (track.sampleEdit !== undefined && !validSampleEdit(track.sampleEdit)) ||
             !track.hits || typeof track.hits !== 'object' || Array.isArray(track.hits) ||
@@ -7974,6 +8143,16 @@ function validateDrumParts(parts, storedPositions, tickFormat, allowLegacyDrumLe
       }
     }
   });
+}
+
+function validatePitchCorrection(settings){
+  if (settings === undefined) return;
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings) ||
+      typeof settings.enabled !== 'boolean' || !inRange(settings.strength, 0, 100) ||
+      !Number.isInteger(settings.key) || !inRange(settings.key, 0, 11) ||
+      !['chromatic', 'major', 'minor'].includes(settings.scale)){
+    throw new Error('ピッチ補正の設定が不正です。補正の強さは0〜100%、キーはC〜B、スケールはクロマチック・メジャー・マイナーから指定してください。');
+  }
 }
 
 function validSampleEdit(edit){
