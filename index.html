@@ -89,8 +89,11 @@
     background:#fff;transform:translateX(-50%);pointer-events:none}
   .drum-grid .cell{border-radius:5px;font-size:10px;font-variant-numeric:tabular-nums}
   .drum-grid .step-expression{position:absolute;inset:auto 0 2px;pointer-events:none}
-  .drum-kit,.sample-editor{min-width:0;margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .drum-kit,.sample-editor,.drum-generator fieldset{min-width:0;margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
   .drum-kit .row,.sample-editor .row{gap:8px 12px;margin-top:8px}
+  .drum-generator summary{cursor:pointer}
+  .drum-generator input{width:6em}
+  .drum-generator li{margin-top:6px}
   .drum-kit summary{cursor:pointer;margin-top:8px}
   .drum-kit output{overflow-wrap:anywhere}
   .drum-kit input[type=file]{max-width:100%}
@@ -644,6 +647,23 @@
       <button id="drumMute" class="ms">ミュート</button>
       <button id="drumSolo" class="ms">ソロ</button>
     </div>
+    <details class="drum-generator">
+      <summary>ドラムパターンAI生成</summary>
+      <fieldset>
+        <legend>生成条件</legend>
+        <form>
+          <div class="row">
+            <label>ジャンル <select name="genre"></select></label>
+            <label>BPM <input name="bpm" type="number" min="4" max="1000" required></label>
+            <label>小節数 <input name="bars" type="number" min="1" required></label>
+            <button type="submit">3案を生成</button>
+          </div>
+          <p>採用すると、このトラックの曲頭から指定小節分を置き換え、曲頭のBPMを設定します。</p>
+          <div role="status"></div>
+          <ol></ol>
+        </form>
+      </fieldset>
+    </details>
     <fieldset class="drum-kit">
       <legend>ドラムキット</legend>
       <div class="row">
@@ -7763,6 +7783,7 @@ function projectSnapshot(project = state){
       }
       if (track.type === 'drum'){
         if (track.drumKit) data.drumKit = track.drumKit;
+        if (track.drumGeneration) data.drumGeneration = { ...track.drumGeneration };
         data.parts = track.parts.map(function(part){
           var saved = Object.assign({}, part, { steps: part.steps.slice(), velocities: Object.assign({}, part.velocities) });
           saved.fractionalHits = part.fractionalHits.slice();
@@ -7902,6 +7923,7 @@ function applyProject(p){
     }
     if (track.type === 'drum'){
       track.drumKit = saved.drumKit;
+      if (saved.drumGeneration) track.drumGeneration = { ...saved.drumGeneration };
       track.parts.forEach(function(part){
         var source = saved.parts.find(function(item){ return item.id === part.id; });
         if (!source) return;
@@ -8681,6 +8703,9 @@ function parseProject(json){
         if (track.drumKit !== undefined && !validDrumKit(track.drumKit)){
           throw new Error('ドラムキットの形式が不正です。');
         }
+        if (track.drumGeneration !== undefined && !validDrumGeneration(track.drumGeneration)){
+          throw new Error('ドラムパターンの生成条件が不正です。');
+        }
         validateDrumParts(track.parts, storedPositions, tickFormat, allowLegacyDrumLength);
       } else if (track.type === 'sample'){
         validatePitchCorrection(track.pitchCorrection);
@@ -9421,6 +9446,165 @@ async function copyAiContext(format){
   }
 }
 
+/**
+ * @param {{ bpm: number, tempoMap?: { bar: number, bpm: number }[], midiTempos?: { tick: number, us: number }[] }} project
+ * @param {number} bpm
+ */
+function setOpeningTempo(project, bpm){
+  project.bpm = bpm;
+  // 曲頭だけを合わせ、途中のテンポ変更は維持する。
+  if (project.tempoMap?.[0]?.bar === 1) project.tempoMap[0].bpm = bpm;
+  if (project.midiTempos){
+    var initial = { tick: 0, us: Math.round(60000000 / bpm) };
+    if (project.midiTempos[0]?.tick === 0) project.midiTempos[0] = initial;
+    else project.midiTempos.unshift(initial);
+  }
+}
+
+/* ---------- ドラムパターンAI生成 ---------- */
+var DRUM_GENERATION_GENRES = {
+  house: { label: 'ハウス', bpm: 124, kick: [0, 4, 8, 12], hihat: [2, 6, 10, 14], extraKick: 15, extraHat: 11, clap: true },
+  techno: { label: 'テクノ', bpm: 138, kick: [0, 4, 8, 12], hihat: [2, 5, 6, 10, 13, 14], extraKick: 10, extraHat: 15, clap: true },
+  hiphop: { label: 'ヒップホップ', bpm: 90, kick: [0, 3, 7, 10], hihat: [0, 2, 4, 6, 8, 10, 12, 14], extraKick: 14, extraHat: 13, clap: false },
+  rock: { label: 'ロック', bpm: 120, kick: [0, 8, 10], hihat: [0, 2, 4, 6, 8, 10, 12, 14], extraKick: 6, extraHat: 15, clap: false },
+};
+var DRUM_GENERATION_VARIANTS = ['基本', 'シンコペーション', 'フィル入り'];
+
+/** @typedef {{ genre: keyof typeof DRUM_GENERATION_GENRES, bpm: number, bars: number, variant: number }} DrumGeneration */
+/** @typedef {{ part: string, tick: number, velocity: number }} GeneratedDrumHit */
+/** @typedef {ReturnType<typeof createTrack> & { parts: ReturnType<typeof emptyDrums>, drumGeneration?: DrumGeneration, frozen?: object }} DrumGenerationTrack */
+
+/**
+ * @param {Partial<Record<keyof DrumGeneration, unknown>> | null} settings
+ * @returns {settings is DrumGeneration}
+ */
+function validDrumGeneration(settings){
+  return !!settings && typeof settings.genre === 'string' && Object.hasOwn(DRUM_GENERATION_GENRES, settings.genre) &&
+    typeof settings.bpm === 'number' && Number.isInteger(settings.bpm) && inRange(settings.bpm, 4, 1000) &&
+    typeof settings.bars === 'number' && Number.isInteger(settings.bars) && inRange(settings.bars, 1, MAX_STEPS / DEFAULT_STEPS) &&
+    typeof settings.variant === 'number' && Number.isInteger(settings.variant) &&
+    inRange(settings.variant, 0, DRUM_GENERATION_VARIANTS.length - 1);
+}
+
+/**
+ * @param {DrumGeneration} settings
+ * @returns {GeneratedDrumHit[]}
+ */
+function generateDrumPattern(settings){
+  var style = DRUM_GENERATION_GENRES[settings.genre];
+  var variant = settings.variant;
+  var fast = settings.bpm >= style.bpm + 15;
+  var slow = settings.bpm <= style.bpm - 15;
+  /** @type {GeneratedDrumHit[]} */
+  var hits = [];
+  for (let bar = 0; bar < settings.bars; bar++){
+    /** @param {string} part @param {number} step @param {number} velocity */
+    function add(part, step, velocity){
+      hits.push({ part, tick: bar * TICKS_PER_BAR + step * TICKS_PER_STEP, velocity });
+    }
+    style.kick.forEach(step => add('kick', step, step === 0 ? 116 : 104));
+    if (variant === 1) add('kick', style.extraKick, 91);
+    [4, 12].forEach(function(step){
+      add('snare', step, 108);
+      if (style.clap) add('clap', step, 78);
+    });
+    style.hihat.forEach(function(step){
+      if (!fast || step % 2 === 0) add('hihat', step, step % 4 === 0 ? 83 : 69);
+    });
+    if (slow || (variant === 1 && !fast)) add('hihat', style.extraHat, 60);
+    if (variant === 2 && ((bar + 1) % 4 === 0 || bar === settings.bars - 1)){
+      add('tom', 13, 86);
+      add('tom', 15, 101);
+    }
+  }
+  return hits;
+}
+
+/**
+ * @param {DrumGenerationTrack} track
+ * @param {DrumGeneration} settings
+ * @param {GeneratedDrumHit[]} hits
+ */
+function placeDrumPattern(track, settings, hits){
+  var steps = settings.bars * DEFAULT_STEPS;
+  var end = steps * TICKS_PER_STEP;
+  stopPlay();
+  ++projectLoadRequest;
+  editProject(function(){
+    track.parts.forEach(function(part){
+      part.steps.fill(false, 0, end);
+      part.fractionalHits = part.fractionalHits.filter(tick => tick >= end);
+      for (var tick of Object.keys(part.velocities)) if (Number(tick) < end) delete part.velocities[tick];
+      for (var tick of Object.keys(part.stepSettings)) if (Number(tick) < end) delete part.stepSettings[tick];
+      hits.forEach(function(hit){
+        if (hit.part !== part.id) return;
+        part.steps[hit.tick] = true;
+        part.velocities[hit.tick] = hit.velocity;
+      });
+    });
+    track.drumGeneration = { ...settings };
+    state.stepCount = Math.max(state.stepCount, steps);
+    setOpeningTempo(state, settings.bpm);
+    syncMidiTimingControls();
+    refreshSequence();
+  });
+}
+
+/**
+ * @param {DrumGenerationTrack} track
+ * @param {HTMLDetailsElement} editor
+ */
+function mountDrumGenerator(track, editor){
+  var form = editor.querySelector('form');
+  var genre = /** @type {HTMLSelectElement} */ (form.elements.namedItem('genre'));
+  var bpm = /** @type {HTMLInputElement} */ (form.elements.namedItem('bpm'));
+  var bars = /** @type {HTMLInputElement} */ (form.elements.namedItem('bars'));
+  var candidates = editor.querySelector('ol');
+  var status = editor.querySelector('[role=status]');
+  Object.entries(DRUM_GENERATION_GENRES).forEach(([key, style]) => genre.add(new Option(style.label, key)));
+  bars.max = String(MAX_STEPS / DEFAULT_STEPS);
+  function clear(){
+    candidates.replaceChildren();
+    status.textContent = '';
+  }
+  function restoreSettings(){
+    var settings = track.drumGeneration;
+    genre.value = settings?.genre ?? 'house';
+    bpm.value = String(settings?.bpm ?? Math.max(4, Math.round(tempoAtTick(state, 0))));
+    bars.value = String(settings?.bars ?? barCount(state.stepCount));
+    clear();
+  }
+  restoreSettings();
+  editor.ontoggle = function(){ if (editor.open) restoreSettings(); };
+  form.oninput = clear;
+  form.onsubmit = function(event){
+    event.preventDefault();
+    clear();
+    const settings = { genre: genre.value, bpm: bpm.valueAsNumber, bars: bars.valueAsNumber, variant: 0 };
+    if (!validDrumGeneration(settings)) return;
+    DRUM_GENERATION_VARIANTS.forEach(function(label, variant){
+      var choice = { ...settings, variant };
+      var hits = generateDrumPattern(choice);
+      var item = document.createElement('li');
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label + 'を配置';
+      button.onclick = function(){
+        if (!state.tracks.includes(track) || track.frozen || freezePending.has(track)) return;
+        placeDrumPattern(track, choice, hits);
+        status.textContent = label + 'を' + choice.bars + '小節に配置しました。';
+      };
+      var counts = DRUMS.map(function(part){
+        var count = hits.filter(hit => hit.part === part.id).length;
+        return count ? part.label + ' ' + count : '';
+      }).filter(Boolean);
+      item.append(button, ' ' + counts.join(' ／ '));
+      candidates.append(item);
+    });
+    status.textContent = '3案を生成しました。配置する案を選んでください。';
+  };
+}
+
 /* ---------- AIフレーズ生成 ---------- */
 var AI_PHRASE_MOODS = {
   bright: { label: '明るい', progressions: [[0, 4, 5, 3], [0, 3, 1, 4], [0, 5, 3, 4]], velocity: 94, motion: 2 },
@@ -9518,14 +9702,7 @@ function generateAiPhrases(settings){
 function placeAiPhrase(settings, phrase){
   var project = { ...projectSnapshot(), aiPhrase: settings };
   project.stepCount = Math.max(project.stepCount, settings.bars * DEFAULT_STEPS);
-  project.bpm = settings.bpm;
-  // 曲頭だけを合わせ、途中のテンポ変更は維持する。
-  if (project.tempoMap?.[0]?.bar === 1) project.tempoMap[0].bpm = settings.bpm;
-  if (project.midiTempos){
-    var initial = { tick: 0, us: Math.round(60000000 / settings.bpm) };
-    if (project.midiTempos[0]?.tick === 0) project.midiTempos[0] = initial;
-    else project.midiTempos.unshift(initial);
-  }
+  setOpeningTempo(project, settings.bpm);
   [phrase.melody, phrase.chords].forEach(function(track){
     project.tracks.push({ ...track, ...pitchedSnapshot(track) });
     for (var snapshot of project.mixSnapshots) snapshot.tracks.push(null);
@@ -9754,6 +9931,8 @@ function syncFreezeControls(track){
   section.querySelectorAll('.scroll, .velocity-editor, .chord-controls, .sampler-map').forEach(function(editor){
     editor.inert = frozen;
   });
+  var drumGenerator = /** @type {HTMLFieldSetElement | null} */ (section.querySelector('.drum-generator fieldset'));
+  if (drumGenerator) drumGenerator.disabled = frozen || pending;
   var drumKit = section.querySelector('.drum-kit');
   if (drumKit) drumKit.disabled = frozen || pending;
   var sampleEditor = section.querySelector('.sample-editor');
@@ -11935,6 +12114,7 @@ function mountTrack(track){
     };
   } else if (track.type === 'drum'){
     mountDrumKit(track, section.querySelector('.drum-kit'));
+    mountDrumGenerator(track, section.querySelector('.drum-generator'));
   } else {
     bindPitchedControls(track, controls);
     var chordControls = $('chordControls').content.firstElementChild.cloneNode(true);
@@ -12466,7 +12646,7 @@ function bindCommandPalette(){
 }
 
 function canRunSpaceShortcut(active){
-  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .score-controls')) return false;
+  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .drum-generator, .score-controls')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
   if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
@@ -12504,7 +12684,7 @@ function handleShortcut(e){
     if (!e.repeat) $('btnShortcutHelp').click();
     return;
   }
-  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit')) return;
+  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .drum-generator')) return;
   if (plain && !e.shiftKey && ['j', 'k', 'l'].includes(key) && !active.matches('select, input')){
     e.preventDefault();
     if (!e.repeat){
