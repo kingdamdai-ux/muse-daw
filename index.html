@@ -95,6 +95,13 @@
   .video-marker{position:absolute;top:0;padding:2px 5px;color:var(--accent2)}
   #videoMarkerList{max-width:100%}
   #sectionDialog{width:min(460px, calc(100% - 48px))}
+  #videoExportDialog{width:min(480px, calc(100% - 32px));background:var(--panel);
+    color:var(--text);border:1px solid var(--line);border-radius:10px;padding:18px}
+  #videoExportDialog::backdrop{background:#0009}
+  #videoExportFields{display:grid;gap:12px;padding:0;margin:0;border:0}
+  #videoExportSteps input{width:6em}
+  #videoExportProgress{width:100%;accent-color:var(--accent)}
+  #videoExportError{color:#ffb3ad;overflow-wrap:anywhere}
   #sectionDialog .row{gap:8px 12px;margin-top:10px}
   /* ステップ表示 */
   .steps{display:flex;gap:4px;margin-top:10px;overflow-x:auto}
@@ -315,6 +322,7 @@
       </label>
       <button id="btnExport">WAV書き出し</button>
       <button id="btnExportStems">ステム書き出し</button>
+      <button id="btnVideoExport" aria-haspopup="dialog">動画付き書き出し</button>
       <button id="btnImportMidi" aria-haspopup="dialog" title=".mid ファイルをドラッグ＆ドロップでも読み込めます">MIDI読み込み</button>
       <input type="file" id="midiFile" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
       <span id="midiImportStatus" role="status"></span>
@@ -1180,6 +1188,44 @@
       <button class="primary" type="submit">保存</button>
       <button id="btnSectionDelete" class="danger" type="button">削除</button>
       <button id="btnSectionCancel" type="button">キャンセル</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="videoExportDialog" aria-labelledby="videoExportTitle">
+  <h2 id="videoExportTitle">動画付き書き出し</h2>
+  <form id="videoExportForm" novalidate>
+    <fieldset id="videoExportFields" aria-label="動画の設定">
+      <label>動画サイズ
+        <select id="videoExportSize" autofocus>
+          <option value="landscape">横向き（1280 × 720）</option>
+          <option value="portrait">縦向き（720 × 1280）</option>
+          <option value="square">正方形（720 × 720）</option>
+        </select>
+      </label>
+      <label>書き出し範囲
+        <select id="videoExportRange">
+          <option value="full">プロジェクト全体（余韻を含む）</option>
+          <option value="steps">ステップ範囲を指定</option>
+        </select>
+      </label>
+      <div id="videoExportSteps" hidden>
+        <div class="row">
+          <label>開始ステップ <input id="videoExportStart" type="number" min="1" step="1" value="1" disabled required></label>
+          <label>終了ステップ（含む） <input id="videoExportEnd" type="number" min="1" step="1" disabled required></label>
+        </div>
+      </div>
+      <div class="row">
+        <label>波形の色 <input id="videoExportWave" type="color" value="#4cc2ff"></label>
+        <label>背景色 <input id="videoExportBackground" type="color" value="#12151a"></label>
+      </div>
+    </fieldset>
+    <p id="videoExportStatus" role="status"></p>
+    <progress id="videoExportProgress" max="100" aria-label="動画書き出しの進捗" hidden></progress>
+    <p id="videoExportError" role="alert" hidden></p>
+    <div class="row">
+      <button id="videoExportSubmit" class="primary" type="submit">動画をダウンロード</button>
+      <button id="videoExportClose" type="button">閉じる</button>
     </div>
   </form>
 </dialog>
@@ -11673,6 +11719,212 @@ async function exportMaster(section = null, format = state.audioFormat){
   }
 }
 
+/* ---------- 動画付き書き出し ---------- */
+var videoExportSizes = { landscape: [1280, 720], portrait: [720, 1280], square: [720, 720] };
+var videoExportSampleRate = 48000;
+var videoExportEncoder;
+
+function loadVideoExportEncoder(){
+  videoExportEncoder ??= new Promise(function(resolve, reject){
+    var script = document.createElement('script');
+    script.src = 'vendor/mediabunny.min.js';
+    script.onload = () => resolve(window.Mediabunny);
+    script.onerror = function(){
+      script.remove();
+      reject(new Error('動画エンコーダーを読み込めませんでした。'));
+    };
+    document.head.appendChild(script);
+  }).catch(function(err){
+    videoExportEncoder = undefined;
+    throw err;
+  });
+  return videoExportEncoder;
+}
+
+async function videoExportFormat(encoder, canvas){
+  var player = document.createElement('video');
+  var formats = [
+    { mime: 'video/mp4;codecs=avc1.42001f,mp4a.40.2', extension: 'mp4',
+      video: 'avc', audio: 'aac', container: encoder.Mp4OutputFormat },
+    { mime: 'video/webm;codecs=vp8,opus', extension: 'webm',
+      video: 'vp8', audio: 'opus', container: encoder.WebMOutputFormat },
+  ];
+  for (var format of formats){
+    if (player.canPlayType(format.mime) &&
+        await encoder.canEncodeVideo(format.video, { width: canvas.width, height: canvas.height }) &&
+        await encoder.canEncodeAudio(format.audio, { numberOfChannels: 2, sampleRate: videoExportSampleRate })){
+      return format;
+    }
+  }
+  throw new Error('このブラウザは音声付きの MP4 または WebM のエンコード・再生に対応していません。');
+}
+
+function createVideoWaveform(canvas, buffer, { waveColor, background }){
+  var ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) throw new Error('この環境では波形を描画できません。');
+  var { width, height } = canvas;
+  var left = buffer.getChannelData(0);
+  var right = buffer.getChannelData(1);
+  var bars = 120;
+  var spacing = width * 0.8 / bars;
+  var windowFrames = Math.ceil(buffer.sampleRate * 0.04);
+  return function(seconds){
+    var first = Math.floor(seconds * buffer.sampleRate) - Math.floor(windowFrames / 2);
+    ctx.fillStyle = background;
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = waveColor;
+    for (var bar = 0; bar < bars; bar++){
+      var start = Math.max(0, first + Math.floor(bar * windowFrames / bars));
+      var end = Math.min(buffer.length, first + Math.floor((bar + 1) * windowFrames / bars));
+      var peak = 0;
+      for (var frame = start; frame < end; frame++){
+        peak = Math.max(peak, Math.abs(left[frame]), Math.abs(right[frame]));
+      }
+      var amplitude = Math.max(2, Math.min(peak, 1) * height * 0.65);
+      ctx.fillRect(width * 0.1 + bar * spacing, (height - amplitude) / 2, spacing * 0.65, amplitude);
+    }
+  };
+}
+
+function clipVideoAudio(buffer, offset){
+  var firstFrame = Math.round(offset * buffer.sampleRate);
+  if (!firstFrame) return buffer;
+  var clip = new AudioBuffer({ numberOfChannels: buffer.numberOfChannels,
+    length: buffer.length - firstFrame, sampleRate: buffer.sampleRate });
+  for (var channel = 0; channel < buffer.numberOfChannels; channel++){
+    clip.copyToChannel(buffer.getChannelData(channel).subarray(firstFrame), channel);
+  }
+  return clip;
+}
+
+async function encodeWaveformVideo(encoder, canvas, buffer, settings, format, onProgress){
+  var draw = createVideoWaveform(canvas, buffer, settings);
+  var output = new encoder.Output({ format: new format.container(), target: new encoder.BufferTarget() });
+  var video = new encoder.CanvasSource(canvas, { codec: format.video, bitrate: 1800000, alpha: 'discard' });
+  var audio = new encoder.AudioBufferSource({ codec: format.audio, bitrate: 160000 });
+  output.addVideoTrack(video);
+  output.addAudioTrack(audio);
+  var fps = 30;
+  var frames = Math.ceil(buffer.duration * fps);
+
+  async function writeFrames(){
+    for (var frame = 0; frame < frames; frame++){
+      var time = frame / fps;
+      var duration = Math.min(1 / fps, buffer.duration - time);
+      draw(time + duration / 2);
+      await video.add(time, duration);
+      onProgress((frame + 1) / frames);
+    }
+    video.close();
+  }
+
+  try {
+    await output.start();
+    // 音声と同じ時刻を各映像フレームに付け、処理速度に関係なく同期させる。
+    await Promise.all([writeFrames(), audio.add(buffer).then(() => audio.close())]);
+    await output.finalize();
+    return new Blob([output.target.buffer], { type: 'video/' + format.extension });
+  } catch (err){
+    await output.cancel();
+    console.error(err);
+    throw new Error('動画のエンコードに失敗しました。ブラウザのエンコーダーが処理を完了できませんでした。');
+  }
+}
+
+function bindVideoExport(){
+  var dialog = $('videoExportDialog');
+  var range = $('videoExportRange');
+  var start = $('videoExportStart');
+  var end = $('videoExportEnd');
+  var fields = $('videoExportFields');
+  var submit = $('videoExportSubmit');
+  var close = $('videoExportClose');
+  var status = $('videoExportStatus');
+  var progress = $('videoExportProgress');
+  var error = $('videoExportError');
+  function syncRange(){
+    var custom = range.value === 'steps';
+    $('videoExportSteps').hidden = !custom;
+    start.disabled = end.disabled = !custom;
+  }
+  range.onchange = syncRange;
+  $('btnVideoExport').onclick = function(){
+    start.max = end.max = state.stepCount;
+    if (start.valueAsNumber > state.stepCount) start.value = 1;
+    if (!end.value || end.valueAsNumber > state.stepCount) end.value = state.stepCount;
+    syncRange();
+    error.hidden = progress.hidden = true;
+    status.textContent = '';
+    dialog.showModal();
+  };
+  close.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
+  $('videoExportForm').onsubmit = async function(event){
+    event.preventDefault();
+    if (submit.disabled) return;
+    error.hidden = true;
+    progress.hidden = true;
+    status.textContent = '';
+    var custom = range.value === 'steps';
+    var firstStep = start.valueAsNumber;
+    var lastStep = end.valueAsNumber;
+    if (custom && (!Number.isInteger(firstStep) || !Number.isInteger(lastStep) ||
+        firstStep < 1 || lastStep < firstStep || lastStep > state.stepCount)){
+      error.textContent = '開始・終了ステップを 1〜' + state.stepCount + ' の範囲で順に指定してください。';
+      error.hidden = false;
+      return;
+    }
+    var canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = videoExportSizes[$('videoExportSize').value];
+    var settings = { waveColor: $('videoExportWave').value, background: $('videoExportBackground').value };
+    fields.disabled = submit.disabled = close.disabled = true;
+    try {
+      if (!window.isSecureContext){
+        throw new Error('動画の書き出しには HTTPS または localhost で開いたページが必要です。');
+      }
+      if (!window.VideoEncoder || !window.AudioEncoder || !window.OfflineAudioContext){
+        throw new Error('このブラウザは動画と音声をエンコードする WebCodecs に対応していません。');
+      }
+      progress.hidden = false;
+      progress.removeAttribute('value');
+      status.textContent = '動画の書き出しを準備しています…';
+      finishTakeRecording();
+      var project = { ...state, wavFormat: 'pcm24', tracks: state.tracks.map(copyRenderTrack) };
+      var plugins = snapshotRenderPlugins(project);
+      var tracks = audibleTracks(project.tracks);
+      var offset = custom ? secondsBetweenTicks(project, 0, (firstStep - 1) * TICKS_PER_STEP) : 0;
+      var total = custom ? secondsBetweenTicks(project, 0, lastStep * TICKS_PER_STEP) : wavDuration(project, tracks);
+      var basename = safeExportName(audioExportName());
+      var encoder = await loadVideoExportEncoder();
+      var format = await videoExportFormat(encoder, canvas);
+      var name = basename + '.' + format.extension;
+      status.textContent = '音声をレンダリングしています…';
+      var buffer = await renderWav(project, tracks, total, 'mix', null, tracks, plugins);
+      status.textContent = '動画をエンコードしています…';
+      progress.value = 0;
+      var blob = await encodeWaveformVideo(encoder, canvas, clipVideoAudio(buffer, offset), settings, format, function(ratio){
+        var percent = Math.floor(ratio * 99);
+        if (progress.value !== percent) progress.value = percent;
+        if (ratio === 1) status.textContent = '動画ファイルを作成しています…';
+      });
+      progress.value = 100;
+      downloadAudioExport(blob, name);
+      var message = '動画を書き出しました（' + name + '）。' + pluginBypassStatus(plugins);
+      status.textContent = message;
+      setStatus(message);
+    } catch (err){
+      progress.hidden = true;
+      status.textContent = '';
+      var reason = err instanceof DOMException ? 'ブラウザの音声処理または動画のエンコードを開始・継続できませんでした。'
+        : err.message;
+      error.textContent = '動画の書き出しに失敗しました。' + reason;
+      error.hidden = false;
+    } finally {
+      fields.disabled = submit.disabled = close.disabled = false;
+    }
+  };
+}
+
 /* ステムを無圧縮のZIPにまとめ、ブラウザから一度にダウンロードする。 */
 var zipCrcTable = Uint32Array.from({ length: 256 }, function(_, byte){
   for (var bit = 0; bit < 8; bit++) byte = (byte >>> 1) ^ ((byte & 1) ? 0xedb88320 : 0);
@@ -14134,6 +14386,7 @@ var commands = [
       available: function(){ return !$('btnExport').disabled; },
     };
   }),
+  buttonCommand('video-export', '動画付き書き出し', 'export video waveform kakidashi', 'btnVideoExport'),
   { id: 'tempo', label: 'テンポマップを開閉', keywords: 'tempo map bpm',
     run: function(){ toggleCommandPanel('tempoPanel'); } },
   { id: 'chords', label: 'コードトラックを開閉', keywords: 'chord track harmony',
@@ -14390,7 +14643,7 @@ function bindCommandPalette(){
 function canRunSpaceShortcut(active){
   if (active.closest('#launcher, #lyricsTrack, #tempoPanel, #projectSharing, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
-  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
+  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnVideoExport, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
 }
 
@@ -14801,6 +15054,7 @@ function bind(){
   bindArrangement();
   $('btnExport').onclick = function(){ void exportMaster(); };
   $('btnExportStems').onclick = exportStems;
+  bindVideoExport();
   $('btnExportMidi').onclick = exportMidi;
   $('stepCount').onchange = trackEdit(function(){
     var next = +this.value;
