@@ -1991,7 +1991,7 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
 function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false){
   if (track.type === 'sampler'){
     var zone = samplerZone(track.keymap, midi);
-    if (zone) playSample(c, g, track, time, velocity, zone.sample, dest, gateSample ? duration : null);
+    if (zone) playSample(c, g, track, time, velocity, zone.sample, dest, gateSample ? duration : null, samplerClipBuffer(zone));
     return;
   }
   var bass = track.type === 'bass';
@@ -3241,9 +3241,12 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
 var MAX_SAMPLE_BYTES = 12 * 1024 * 1024;
 var MAX_SAMPLE_SECONDS = 60;
 var MAX_SAMPLER_ZONES = 128;
+var SAMPLER_STRETCH = { min: 0.5, max: 2, defaultValue: 1 };
+var SAMPLER_PITCH = { min: -24, max: 24, defaultValue: 0 };
 var MAX_RECORD_SECONDS = 30;
 var sampleBuffers = new WeakMap();
 var editedSampleBuffers = new WeakMap();
+var samplerClipBuffers = new WeakMap();
 var sampleWaveforms = new WeakMap();
 var liveSampleSources = new Map();
 var sampleCapture = null;
@@ -3393,9 +3396,130 @@ function samplerZone(keymap, midi){
   return keymap.find(function(zone){ return midi >= zone.low && midi <= zone.high; });
 }
 
-function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain, duration = null){
+function samplerClipFrames(original, stretch){
+  return Math.max(1, Math.round(original.length / stretch));
+}
+
+function samplerClipBuffer(zone){
+  var original = sampleBuffers.get(zone.sample);
+  var stretch = zone.stretch ?? SAMPLER_STRETCH.defaultValue;
+  var pitch = zone.pitch ?? SAMPLER_PITCH.defaultValue;
+  if (stretch === 1 && pitch === 0) return original;
+  var cached = samplerClipBuffers.get(zone.sample);
+  if (cached?.stretch === stretch && cached.pitch === pitch) return cached.buffer;
+  var buffer = renderSamplerClip(original, stretch, 2 ** (pitch / 12));
+  samplerClipBuffers.set(zone.sample, { stretch, pitch, buffer });
+  return buffer;
+}
+
+function interpolatedSample(input, position){
+  var index = Math.floor(position);
+  var first = input[index] ?? 0;
+  return first + ((input[index + 1] ?? 0) - first) * (position - index);
+}
+
+function filterSamplerChannel(input, pitchRatio){
+  // Attenuate frequencies above the new Nyquist limit before pitching up.
+  var output = new Float32Array(input.length);
+  var angle = 2 * Math.PI * 0.45 / pitchRatio;
+  var cosine = Math.cos(angle);
+  var sine = Math.sin(angle);
+  // Two biquad stages form a fourth-order Butterworth low-pass filter.
+  for (var q of [0.5411961, 1.306563]){
+    var alpha = sine / (2 * q);
+    var b = (1 - cosine) / (2 * (1 + alpha));
+    var a1 = -2 * cosine / (1 + alpha);
+    var a2 = (1 - alpha) / (1 + alpha);
+    var z1 = 0, z2 = 0;
+    for (var i = 0; i < input.length; i++){
+      var x = input[i];
+      var y = b * x + z1;
+      output[i] = y;
+      z1 = 2 * b * x - a1 * y + z2;
+      z2 = b * x - a2 * y;
+    }
+    input = output;
+  }
+  return output;
+}
+
+function renderSamplerClip(original, stretch, pitchRatio){
+  var length = samplerClipFrames(original, stretch);
+  var rate = original.sampleRate;
+  var channels = original.numberOfChannels;
+  var buffer = new AudioBuffer({ length, sampleRate: rate, numberOfChannels: channels });
+  var inputs = Array.from({ length: channels }, function(_, ch){
+    var input = original.getChannelData(ch);
+    return pitchRatio > 1 ? filterSamplerChannel(input, pitchRatio) : input;
+  });
+  var outputs = Array.from({ length: channels }, (_, ch) => buffer.getChannelData(ch));
+
+  if (stretch === pitchRatio){
+    for (var ch = 0; ch < channels; ch++){
+      for (var i = 0; i < length; i++) outputs[ch][i] = interpolatedSample(inputs[ch], i * pitchRatio);
+    }
+    return buffer;
+  }
+
+  // WSOLA: advance the grain positions at the tempo ratio, and read each grain
+  // at the pitch ratio. Choose a common alignment for all channels.
+  var hop = Math.max(1, Math.min(Math.round(rate * 0.02), Math.floor(original.length / (2 * pitchRatio))));
+  var search = Math.round(rate * 0.012);
+  var grain = 2 * hop;
+  var latest = Math.max(0, Math.floor(original.length - 1 - (grain - 1) * pitchRatio));
+  var fade = Float32Array.from({ length: hop }, (_, i) => 0.5 - 0.5 * Math.cos(Math.PI * i / hop));
+  var previous = 0;
+  for (var start = 0; start < length; start += hop){
+    var expected = Math.min(latest, Math.round(start * stretch));
+    var source = expected;
+    var overlap = Math.min(hop, length - start);
+    if (start && latest > 0){
+      var low = Math.max(0, expected - search);
+      var high = Math.min(latest, expected + search);
+      var best = -Infinity;
+      function consider(candidate){
+        var cross = 0, incoming = 0, outgoing = 0;
+        for (var ch = 0; ch < channels; ch++){
+          var input = inputs[ch];
+          for (var i = 0; i < overlap; i += 8){
+            var a = interpolatedSample(input, previous + (hop + i) * pitchRatio);
+            var b = interpolatedSample(input, candidate + i * pitchRatio);
+            cross += a * b;
+            outgoing += a * a;
+            incoming += b * b;
+          }
+        }
+        var score = cross / Math.sqrt(outgoing * incoming + 1e-20) -
+          0.02 * Math.abs(candidate - expected) / search;
+        if (score > best){
+          best = score;
+          source = candidate;
+        }
+      }
+      consider(expected);
+      for (var candidate = low; candidate <= high; candidate += 8) consider(candidate);
+      var coarse = source;
+      for (var candidate = Math.max(low, coarse - 7); candidate <= Math.min(high, coarse + 7); candidate++){
+        consider(candidate);
+      }
+    }
+    for (var ch = 0; ch < channels; ch++){
+      for (var i = 0, count = Math.min(grain, length - start); i < count; i++){
+        var value = interpolatedSample(inputs[ch], source + i * pitchRatio);
+        var frame = start + i;
+        outputs[ch][frame] = start && i < hop
+          ? outputs[ch][frame] + (value - outputs[ch][frame]) * fade[i]
+          : value;
+      }
+    }
+    previous = source;
+  }
+  return buffer;
+}
+
+function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain, duration = null, buffer = sampleClipBuffer(sample, track.sampleEdit)){
   var source = c.createBufferSource();
-  source.buffer = sampleClipBuffer(sample, track.sampleEdit);
+  source.buffer = buffer;
   var gain = c.createGain();
   gain.gain.value = velocity / DEFAULT_VELOCITY;
   source.connect(gain).connect(dest);
@@ -7884,7 +8008,9 @@ function validSamplerKeymap(keymap){
   return Array.isArray(keymap) && keymap.length <= MAX_SAMPLER_ZONES && keymap.every(function(zone){
     return zone && typeof zone.name === 'string' && zone.name.length > 0 && zone.name.length <= MAX_TRACK_NAME &&
       Number.isInteger(zone.low) && Number.isInteger(zone.high) &&
-      zone.low >= 0 && zone.low <= zone.high && zone.high <= 127 && validSampleData(zone.sample);
+      zone.low >= 0 && zone.low <= zone.high && zone.high <= 127 && validSampleData(zone.sample) &&
+      (zone.stretch === undefined || inRange(zone.stretch, SAMPLER_STRETCH.min, SAMPLER_STRETCH.max)) &&
+      (zone.pitch === undefined || (Number.isInteger(zone.pitch) && inRange(zone.pitch, SAMPLER_PITCH.min, SAMPLER_PITCH.max)));
   });
 }
 
@@ -7932,7 +8058,10 @@ async function prepareProjectAudio(project){
   for (var track of project.tracks || []){
     if (track.type === 'sample') await decodeSample(track.sample);
     if (track.type === 'sampler'){
-      for (var zone of track.keymap) await decodeSample(zone.sample);
+      for (var zone of track.keymap){
+        await decodeSample(zone.sample);
+        if (!track.frozen) samplerClipBuffer(zone);
+      }
     }
     if (track.frozen !== undefined) decodeFrozenAudio(track.frozen);
   }
@@ -8710,7 +8839,7 @@ function delayTail(seconds, feedback){
 }
 
 function readFrozenWav(wav){
-  var maxDuration = MAX_STEPS * 0.25 + MAX_SAMPLE_SECONDS + delayTail(MAX_DELAY_SECONDS, MAX_DELAY_FEEDBACK);
+  var maxDuration = MAX_STEPS * 0.25 + MAX_SAMPLE_SECONDS / SAMPLER_STRETCH.min + delayTail(MAX_DELAY_SECONDS, MAX_DELAY_FEEDBACK);
   var maxBytes = 56 + Math.ceil(RENDER_SAMPLE_RATE * maxDuration) * 8;
   if (typeof wav !== 'string' || wav.length > Math.ceil(maxBytes / 3) * 4){
     throw new Error('フリーズ音声のサイズが不正です。');
@@ -9079,11 +9208,12 @@ function wavDuration(project, tracks, loop = null){
   var lastSound = secondsBetweenTicks(project, firstTick, tickCount);
   tracks.forEach(function(track){
     if (track.frozen) return;
-    function includeSample(key, tick, sample){
+    function includeSample(key, tick, sample, stretch = 1){
       if (!sample || tick < firstTick || tick >= tickCount) return;
       var position = groovePosition(project, track, key, tick, firstTick, tickCount);
       var buffer = sampleBuffers.get(sample);
-      var duration = track.sampleEdit ? sampleFrameRange(buffer, track.sampleEdit).length / buffer.sampleRate : buffer.duration;
+      var frames = track.sampleEdit ? sampleFrameRange(buffer, track.sampleEdit).length : samplerClipFrames(buffer, stretch);
+      var duration = frames / buffer.sampleRate;
       lastSound = Math.max(lastSound, secondsBetweenTicks(project, firstTick, position) + duration);
     }
     if (track.type === 'drum' && track.drumKit){
@@ -9102,7 +9232,9 @@ function wavDuration(project, tracks, loop = null){
       Object.keys(track.hits).forEach(function(tick){ includeSample('sample', Number(tick), track.sample); });
     } else if (track.type === 'sampler'){
       forEachCompNote(track, function(midi, tick, velocity, length){
-        if (length === undefined) includeSample(midi, tick, samplerZone(track.keymap, midi)?.sample);
+        if (length !== undefined) return;
+        var zone = samplerZone(track.keymap, midi);
+        if (zone) includeSample(midi, tick, zone.sample, zone.stretch);
       });
     }
   });
@@ -10653,6 +10785,64 @@ function mountSamplerKeymap(track, controls){
         label.append(text + ' ', select);
         row.appendChild(label);
       });
+      var clipControls = document.createElement('div');
+      clipControls.className = 'row';
+      function updateClip(key, value){
+        if (track.frozen || freezePending.has(track)) return;
+        var next = { ...track.keymap[index], [key]: value };
+        samplerClipBuffer(next);
+        editProject(function(){
+          track.keymap = track.keymap.map((entry, i) => i === index ? next : entry);
+          status.textContent = '';
+        });
+      }
+      function numberField(text, min, max, step, value){
+        var label = document.createElement('label');
+        var input = document.createElement('input');
+        input.type = 'number';
+        input.min = min;
+        input.max = max;
+        input.step = step;
+        input.value = value;
+        input.setAttribute('aria-label', zone.name + 'の' + text);
+        label.append(text + ' ', input);
+        clipControls.appendChild(label);
+        return input;
+      }
+      var stretch = numberField('テンポ倍率', SAMPLER_STRETCH.min, SAMPLER_STRETCH.max, 'any',
+        zone.stretch ?? SAMPLER_STRETCH.defaultValue);
+      var pitch = numberField('ピッチ（半音）', SAMPLER_PITCH.min, SAMPLER_PITCH.max, 1,
+        zone.pitch ?? SAMPLER_PITCH.defaultValue);
+      [[stretch, 'stretch', SAMPLER_STRETCH], [pitch, 'pitch', SAMPLER_PITCH]].forEach(function([input, key, setting]){
+        input.required = true;
+        input.onchange = function(){
+          if (input.reportValidity() && !track.frozen && !freezePending.has(track)){
+            updateClip(key, input.valueAsNumber);
+          } else {
+            input.value = track.keymap[index][key] ?? setting.defaultValue;
+          }
+        };
+      });
+      var sourceBpm = numberField('元のBPM', 1, 1000, 'any', '');
+      var match = document.createElement('button');
+      match.type = 'button';
+      match.textContent = '曲頭のBPMに合わせる';
+      match.onclick = function(){
+        if (track.frozen || freezePending.has(track)) return;
+        if (!sourceBpm.value || !sourceBpm.reportValidity()){
+          status.textContent = '元のBPM（1〜1000）を入力してください。';
+          sourceBpm.focus();
+          return;
+        }
+        var ratio = tempoAtTick(state, 0) / sourceBpm.valueAsNumber;
+        if (!inRange(ratio, SAMPLER_STRETCH.min, SAMPLER_STRETCH.max)){
+          status.textContent = '曲頭に合わせるには倍率が0.5〜2の範囲に収まる必要があります。';
+          return;
+        }
+        updateClip('stretch', ratio);
+        stretch.value = ratio;
+      };
+      clipControls.appendChild(match);
       var remove = document.createElement('button');
       remove.type = 'button';
       remove.textContent = '割り当てを削除';
@@ -10666,7 +10856,7 @@ function mountSamplerKeymap(track, controls){
         if (!list.children.length) button.focus();
       });
       row.appendChild(remove);
-      item.appendChild(row);
+      item.append(row, clipControls);
       list.appendChild(item);
     });
   }
@@ -10702,7 +10892,7 @@ function mountSamplerKeymap(track, controls){
             break;
           }
         }
-        keymap.push({ ...entry, low: midi, high: midi });
+        keymap.push({ ...entry, low: midi, high: midi, stretch: SAMPLER_STRETCH.defaultValue, pitch: SAMPLER_PITCH.defaultValue });
       });
       editProject(function(){
         track.keymap = keymap;
