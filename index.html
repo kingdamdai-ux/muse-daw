@@ -138,6 +138,14 @@
     border-radius:2px;pointer-events:none}
   #commandPalette,#shortcutHelp,#aiImportDialog,#sampleBrowser{max-width:calc(100% - 32px);background:var(--panel);color:var(--text);
     border:1px solid var(--line);border-radius:10px}
+  #projectHistoryDialog{width:38rem;max-width:calc(100% - 32px);max-height:85vh;
+    background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px}
+  #projectHistoryDialog::backdrop{background:#0009}
+  #projectVersions{list-style:none;padding:0;max-height:32vh;overflow:auto}
+  #projectVersions li{padding:6px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+  #projectVersions li .row{margin-top:4px}
+  #projectVersionPreview{overflow-wrap:anywhere}
+  #projectVersionTracks{max-height:18vh;overflow:auto}
   #sampleBrowser{width:32rem}
   #sampleBrowser::backdrop{background:#0009}
   #sampleBrowserList{display:block;width:100%;margin:4px 0 8px}
@@ -1047,11 +1055,13 @@
       <button id="btnNewProject" aria-haspopup="dialog">新規プロジェクト</button>
       <input type="text" id="projectName" placeholder="プロジェクト名（例：デモ曲1）" size="28">
       <button id="btnSave" class="primary">保存する</button>
+      <button id="btnProjectHistory" aria-haspopup="dialog">バージョン履歴</button>
       <button id="btnProjectExport">エクスポート</button>
       <button id="btnProjectImport">インポート</button>
       <input type="file" id="projectFile" accept=".json,application/json" hidden>
     </div>
     <div class="status" id="projectFileStatus" role="status"></div>
+    <div class="status" id="projectBackupStatus" role="status" hidden></div>
     <ul id="projectList"></ul>
     <div id="projectSharing">
       <h3>プロジェクト共有</h3>
@@ -1136,6 +1146,20 @@
     </div>
     <p id="projectTemplateTracks"></p>
   </form>
+</dialog>
+
+<dialog id="projectHistoryDialog" aria-labelledby="projectHistoryTitle">
+  <h2 id="projectHistoryTitle">バージョン履歴</h2>
+  <p class="status">同じブラウザに自動バックアップと復元前の状態を合わせて10件、手動保存を10件まで保持します。</p>
+  <form method="dialog"><button id="btnCloseProjectHistory" autofocus>閉じる</button></form>
+  <div class="status" id="projectHistoryStatus" role="status"></div>
+  <ul id="projectVersions" aria-label="保存されたバージョン"></ul>
+  <div id="projectVersionPreview" hidden>
+    <h3 id="projectVersionName" tabindex="-1"></h3>
+    <p id="projectVersionInfo"></p>
+    <ul id="projectVersionTracks"></ul>
+    <button id="btnRestoreProjectVersion" class="primary">このバージョンを復元</button>
+  </div>
 </dialog>
 
 <dialog id="sampleBrowser" aria-labelledby="sampleBrowserTitle">
@@ -9008,6 +9032,7 @@ var PRESETS = [
 
 function loadPreset(preset){
   if (!confirm('「' + preset.name + '」を読み込むと、現在のパターンは上書きされます。続けますか？')) return;
+  saveAutomaticBackup();
 
   state.bpm = preset.bpm;
   state.midiTempos = undefined;
@@ -9072,6 +9097,7 @@ function bindNewProject(){
     ++projectLoadRequest;
     if (playing) stopPlay();
     setPerformanceMode(false);
+    saveAutomaticBackup();
     editProject(function(){ applyProject(projectSnapshot(project)); });
     resetReferenceForProject();
     $('projectName').value = '';
@@ -9754,14 +9780,20 @@ function bindArrangement(){
 }
 
 /* ---------- プロジェクト保存 ---------- */
-var projectDatabase;
+var projectDatabase, openedProjectDatabase;
 var projectLoadRequest = 0;
 
 function openProjectDatabase(){
   if (!projectDatabase){
     projectDatabase = new Promise(function(resolve, reject){
-      var request = indexedDB.open('muse-daw-projects', 1);
-      request.onupgradeneeded = function(){
+      var request = indexedDB.open('muse-daw-projects', 2);
+      var blocked = false;
+      request.onupgradeneeded = function(event){
+        var versions = request.result.createObjectStore('versions', { keyPath: 'id', autoIncrement: true });
+        versions.createIndex('retention', 'group');
+        // 一覧では音声を含むスナップショットを読み出さない。
+        versions.createIndex('summary', ['savedAt', 'kind', 'name', 'trackCount', 'noteCount']);
+        if (event.oldVersion !== 0) return;
         var store = request.result.createObjectStore('projects', { keyPath: 'name' });
         store.createIndex('list', ['name', 'savedAt']);
         // 既存のブラウザ保存を初回だけ移行する。
@@ -9774,7 +9806,20 @@ function openProjectDatabase(){
           }
         });
       };
-      request.onsuccess = function(){ resolve(request.result); };
+      request.onsuccess = function(){
+        var db = request.result;
+        if (blocked){ db.close(); return; }
+        db.onversionchange = function(){
+          db.close();
+          openedProjectDatabase = projectDatabase = null;
+        };
+        openedProjectDatabase = db;
+        resolve(db);
+      };
+      request.onblocked = function(){
+        blocked = true;
+        reject(new DOMException('保存領域を更新するには、muse-daw の他のタブを閉じてください。', 'InvalidStateError'));
+      };
       request.onerror = function(){ reject(request.error); };
     }).catch(function(err){
       projectDatabase = null;
@@ -9784,11 +9829,11 @@ function openProjectDatabase(){
   return projectDatabase;
 }
 
-async function projectStorage(mode, operation){
+async function projectStorage(mode, operation, storeName = 'projects'){
   var db = await openProjectDatabase();
   return new Promise(function(resolve, reject){
-    var transaction = db.transaction('projects', mode);
-    var request = operation(transaction.objectStore('projects'));
+    var transaction = db.transaction(storeName, mode);
+    var request = operation(transaction.objectStore(storeName));
     transaction.oncomplete = function(){ resolve(request.result); };
     transaction.onabort = function(){ reject(transaction.error); };
   });
@@ -10336,8 +10381,9 @@ function syncHistoryControls(){
   $('btnRedo').disabled = !redoStack.length || !!pendingRange;
 }
 
-function historySnapshot(){
+function historySnapshot(includeProjectDetails = false){
   return {
+    ...(includeProjectDetails && { details: { name: $('projectName').value, shortcuts: { ...shortcutOverrides } } }),
     project: projectSnapshot(),
     plugins: new Map(loadedPlugins),
     comparison: aiComparison && { ...aiComparison, track: state.tracks.indexOf(aiComparison.track) }
@@ -10352,7 +10398,9 @@ function recordEdit(entry){
     !aiComparison;
   var samePlugins = entry.plugins.size === loadedPlugins.size &&
     [...entry.plugins].every(([id, plugin]) => loadedPlugins.get(id) === plugin);
-  if (sameComparison && samePlugins && before.drumKits === after.drumKits && historyJson(before) === historyJson(after) && before.tracks.every(function(track, index){
+  var sameDetails = !entry.details || (entry.details.name === $('projectName').value &&
+    sameSnapshotData(entry.details.shortcuts, shortcutOverrides));
+  if (sameDetails && sameComparison && samePlugins && before.drumKits === after.drumKits && historyJson(before) === historyJson(after) && before.tracks.every(function(track, index){
     var next = after.tracks[index];
     return track.sample === next.sample && track.frozen === next.frozen && track.drumKit === next.drumKit &&
       (track.audioLayers ?? []).every((layer, i) => layer.takes.every((take, j) =>
@@ -10372,9 +10420,9 @@ function finishRangeEdit(){
   syncHistoryControls();
 }
 
-function editProject(edit){
+function editProject(edit, includeProjectDetails = false){
   finishRangeEdit();
-  var before = historySnapshot();
+  var before = historySnapshot(includeProjectDetails);
   try { edit(); }
   finally {
     if (aiComparison && (!state.tracks.includes(aiComparison.track) || aiComparison.track.frozen ||
@@ -10424,9 +10472,13 @@ function restoreHistory(from, to, message){
   var focusGrid = document.activeElement.matches('.cell');
   var cursor = selectionCursor;
   var trackType = shortcutTrack?.type;
-  to.push(historySnapshot());
   var entry = from.pop();
+  to.push(historySnapshot(Boolean(entry.details)));
   applyProject(entry.project, entry.plugins);
+  if (entry.details){
+    $('projectName').value = entry.details.name;
+    restoreProjectShortcuts(entry.details);
+  }
   state.tracks.forEach(function(track, index){
     if (openTakeEditors[index] && supportsTakes(track)) trackViews.get(track).takeEditor.editor.open = true;
     if (openTrackInserts[index]) trackViews.get(track).section.querySelector('.track-inserts').open = true;
@@ -10466,6 +10518,345 @@ function restoreHistory(from, to, message){
   setStatus(message);
 }
 
+/* ---------- プロジェクトのバージョン履歴 ---------- */
+var PROJECT_BACKUP_INTERVAL = 5 * 60 * 1000;
+var PROJECT_VERSION_LIMIT = 10;
+var PROJECT_VERSION_LABELS = {
+  auto: '自動バックアップ',
+  manual: '手動保存',
+  beforeRestore: '復元前のバックアップ',
+};
+var lastProjectCheckpoint, pendingProjectCheckpoint;
+
+function captureProjectVersion(){
+  return { name: $('projectName').value.trim(), project: serializeProject() };
+}
+
+function sameSnapshotData(a, b){
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b) || (Array.isArray(a) && a.length !== b.length)) return false;
+  var keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(function(key){
+    return Object.hasOwn(b, key) && sameSnapshotData(a[key], b[key]);
+  });
+}
+
+function sameProjectVersion(a, b){
+  if (!b || a.name !== b.name) return false;
+  var { savedAt: aTime, ...aProject } = a.project;
+  var { savedAt: bTime, ...bProject } = b.project;
+  return sameSnapshotData(aProject, bProject);
+}
+
+function trackVersionNoteCount(track){
+  if (track.type === 'drum'){
+    return track.parts.reduce((count, part) =>
+      count + part.steps.filter(Boolean).length + part.fractionalHits.length, 0);
+  }
+  if (track.type === 'sample') return Object.keys(track.hits).length;
+  return track.notes.length;
+}
+
+function pruneProjectVersions(versions, group){
+  var request = versions.index('retention').openKeyCursor(IDBKeyRange.only(group), 'prev');
+  var skipRetained = true;
+  request.onsuccess = function(){
+    var cursor = request.result;
+    if (!cursor) return;
+    if (skipRetained){
+      skipRetained = false;
+      cursor.advance(PROJECT_VERSION_LIMIT);
+    } else {
+      versions.delete(cursor.primaryKey);
+      cursor.continue();
+    }
+  };
+}
+
+async function storeProjectVersion(version, kind, leavingPage){
+  var { name, project } = version;
+  var group = kind === 'manual' ? 'manual' : 'backup';
+  var savedAt = project.savedAt;
+  var db = openedProjectDatabase ?? await openProjectDatabase();
+  return new Promise(function(resolve, reject){
+    var stores = kind === 'manual' ? ['versions', 'projects'] : ['versions'];
+    var transaction = db.transaction(stores, 'readwrite');
+    var versions = transaction.objectStore('versions');
+    transaction.oncomplete = resolve;
+    transaction.onabort = function(){ reject(transaction.error); };
+    versions.add({
+      name, project, savedAt, kind, group,
+      trackCount: project.tracks.length,
+      noteCount: project.tracks.reduce((count, track) => count + trackVersionNoteCount(track), 0),
+    });
+    if (kind === 'manual') transaction.objectStore('projects').put({ name, project, savedAt });
+
+    // ページ終了時はカーソルの応答を待たず、次の一覧表示や保存時に世代を整理する。
+    if (leavingPage && typeof transaction.commit === 'function') transaction.commit();
+    else pruneProjectVersions(versions, group);
+  });
+}
+
+async function writeProjectCheckpoint(version, kind, leavingPage = false){
+  // 保存領域が開くまでに編集が進んでも、押した時点の状態を保存する。
+  var checkpoint = structuredClone(version);
+  pendingProjectCheckpoint = checkpoint;
+  try {
+    await storeProjectVersion(checkpoint, kind, leavingPage);
+    lastProjectCheckpoint = checkpoint;
+    $('projectBackupStatus').hidden = true;
+    return checkpoint;
+  } finally {
+    if (pendingProjectCheckpoint === checkpoint) pendingProjectCheckpoint = null;
+  }
+}
+
+function saveAutomaticBackup(leavingPage = false){
+  try {
+    var version = captureProjectVersion();
+    if (sameProjectVersion(version, pendingProjectCheckpoint ?? lastProjectCheckpoint)) return;
+    return writeProjectCheckpoint(version, 'auto', leavingPage).catch(showBackupError);
+  } catch (err){
+    showBackupError(err);
+  }
+}
+
+function showBackupError(err){
+  var status = $('projectBackupStatus');
+  status.hidden = false;
+  status.textContent = err?.name === 'QuotaExceededError'
+    ? '保存容量の上限に達したため、自動バックアップを作成できませんでした。'
+    : '自動バックアップを作成できませんでした。' + (err?.name === 'InvalidStateError' ? err.message : '');
+}
+
+async function pruneBackupVersions(){
+  var db = await openProjectDatabase();
+  return new Promise(function(resolve, reject){
+    var transaction = db.transaction('versions', 'readwrite');
+    transaction.oncomplete = resolve;
+    transaction.onabort = function(){ reject(transaction.error); };
+    pruneProjectVersions(transaction.objectStore('versions'), 'backup');
+  });
+}
+
+async function listProjectVersions(){
+  await pruneBackupVersions();
+  var db = await openProjectDatabase();
+  return new Promise(function(resolve, reject){
+    var entries = [];
+    var transaction = db.transaction('versions');
+    var request = transaction.objectStore('versions').index('summary').openKeyCursor(null, 'prev');
+    request.onsuccess = function(){
+      var cursor = request.result;
+      if (!cursor) return;
+      var [savedAt, kind, name, trackCount, noteCount] = cursor.key;
+      entries.push({ id: cursor.primaryKey, savedAt, kind, name, trackCount, noteCount });
+      cursor.continue();
+    };
+    transaction.oncomplete = function(){
+      entries.sort((a, b) => b.savedAt.localeCompare(a.savedAt) || b.id - a.id);
+      resolve(entries);
+    };
+    transaction.onabort = function(){ reject(transaction.error); };
+  });
+}
+
+function projectVersionDate(savedAt){
+  return new Date(savedAt).toLocaleString('ja-JP');
+}
+
+function projectVersionName(name){
+  return name || '名前のないプロジェクト';
+}
+
+function projectVersionCounts(tracks, notes){
+  return 'トラック ' + tracks + '／ノート・ヒット ' + notes;
+}
+
+function bindProjectVersions(){
+  var dialog = $('projectHistoryDialog');
+  var status = $('projectHistoryStatus');
+  var list = $('projectVersions');
+  var preview = $('projectVersionPreview');
+  var restore = $('btnRestoreProjectVersion');
+  var close = $('btnCloseProjectHistory');
+  var selected;
+
+  function setBusy(busy){
+    list.inert = busy;
+    restore.disabled = close.disabled = busy;
+    dialog.setAttribute('aria-busy', String(busy));
+  }
+
+  function clearPreview(){
+    selected = null;
+    preview.hidden = true;
+  }
+
+  async function readVersion(id){
+    var version = await projectStorage('readonly', store => store.get(id), 'versions');
+    if (!version) throw new Error('バージョンが見つかりません。');
+    return version;
+  }
+
+  async function showPreview(id){
+    clearPreview();
+    setBusy(true);
+    status.textContent = 'バージョンを読み込んでいます…';
+    try {
+      var version = await readVersion(id);
+      var tracks = version.project.tracks.map(function(track){
+        var li = document.createElement('li');
+        li.textContent = track.name + '（' + TRACK_NAMES[track.type] + '）／ ノート・ヒット ' + trackVersionNoteCount(track);
+        return li;
+      });
+      $('projectVersionName').textContent = projectVersionName(version.name);
+      $('projectVersionInfo').textContent = PROJECT_VERSION_LABELS[version.kind] + ' ／ ' +
+        projectVersionDate(version.savedAt) + ' ／ ' + version.project.bpm + ' BPM ／ ' +
+        version.project.stepCount + ' ステップ';
+      $('projectVersionTracks').replaceChildren(...tracks);
+      selected = id;
+      preview.hidden = false;
+      status.textContent = '';
+    } catch (err){
+      status.textContent = 'バージョンを読み込めませんでした。' + err.message;
+    } finally {
+      setBusy(false);
+      if (selected !== null) $('projectVersionName').focus();
+    }
+  }
+
+  async function deleteVersion(entry){
+    if (!confirm(projectVersionName(entry.name) + '（' + projectVersionDate(entry.savedAt) + '）を削除しますか？')) return;
+    setBusy(true);
+    try {
+      await projectStorage('readwrite', store => store.delete(entry.id), 'versions');
+      if (selected === entry.id) clearPreview();
+      await renderVersions();
+      status.textContent = 'バージョンを削除しました。' + status.textContent;
+    } catch (err){
+      status.textContent = 'バージョンを削除できませんでした。';
+    } finally {
+      setBusy(false);
+      close.focus();
+    }
+  }
+
+  async function renderVersions(){
+    var entries = await listProjectVersions();
+    var rows = entries.map(function(entry){
+      var li = document.createElement('li');
+      var label = document.createElement('strong');
+      label.textContent = projectVersionName(entry.name) + ' ／ ' + PROJECT_VERSION_LABELS[entry.kind];
+      var details = document.createElement('div');
+      var time = document.createElement('time');
+      time.dateTime = entry.savedAt;
+      time.textContent = projectVersionDate(entry.savedAt);
+      details.append(time, ' ／ ' + projectVersionCounts(entry.trackCount, entry.noteCount));
+      var actions = document.createElement('div');
+      actions.className = 'row';
+      var view = document.createElement('button');
+      view.textContent = '内容を確認';
+      view.onclick = function(){ showPreview(entry.id); };
+      var remove = document.createElement('button');
+      remove.className = 'danger';
+      remove.textContent = '削除';
+      remove.onclick = function(){ deleteVersion(entry); };
+      actions.append(view, remove);
+      li.append(label, details, actions);
+      return li;
+    });
+    list.replaceChildren(...rows);
+    status.textContent = rows.length ? '' : '保存されたバージョンはまだありません。';
+  }
+
+  restore.onclick = async function(){
+    setBusy(true);
+    status.textContent = '復元の準備をしています…';
+    var request = ++projectLoadRequest;
+    try {
+      var version = await readVersion(selected);
+      await prepareStoredProject(version.project);
+      if (request !== projectLoadRequest) throw new Error('編集中のプロジェクトが切り替わりました。');
+      finishTakeRecording();
+      var current;
+      try {
+        current = await writeProjectCheckpoint(captureProjectVersion(), 'beforeRestore');
+      } catch (err){
+        throw new Error('現在の状態をバックアップできませんでした。');
+      }
+      if (request !== projectLoadRequest || !sameProjectVersion(captureProjectVersion(), current)){
+        throw new Error('復元の準備中に編集内容が変わりました。');
+      }
+      if (playing) stopPlay();
+      editProject(function(){
+        applyProject(version.project, new Map());
+        $('projectName').value = version.name;
+        restoreProjectShortcuts(version.project);
+      }, true);
+      resetReferenceForProject();
+      saveAutomaticBackup();
+      dialog.close();
+      $('projectFileStatus').textContent = '「' + projectVersionName(version.name) + '」を復元しました。';
+    } catch (err){
+      status.textContent = 'バージョンを復元できませんでした。' + err.message;
+    } finally {
+      setBusy(false);
+      if (dialog.open) restore.focus();
+      else $('btnProjectHistory').focus();
+    }
+  };
+
+  $('btnProjectHistory').onclick = async function(){
+    list.replaceChildren();
+    clearPreview();
+    status.textContent = 'バージョン履歴を読み込んでいます…';
+    dialog.showModal();
+    setBusy(true);
+    try {
+      await renderVersions();
+    } catch (err){
+      status.textContent = 'バージョン履歴を読み込めませんでした。' + (err.name === 'InvalidStateError' ? err.message : '');
+    } finally {
+      setBusy(false);
+      close.focus();
+    }
+  };
+  // 読み込み先の操作中にダイアログを閉じてしまうのを防ぐ。
+  dialog.oncancel = function(event){ if (close.disabled) event.preventDefault(); };
+
+  lastProjectCheckpoint = captureProjectVersion();
+  pruneBackupVersions().catch(showBackupError);
+  setInterval(saveAutomaticBackup, PROJECT_BACKUP_INTERVAL);
+  document.addEventListener('visibilitychange', function(){
+    if (document.visibilityState === 'hidden') saveAutomaticBackup(true);
+  });
+  window.addEventListener('pagehide', function(){ saveAutomaticBackup(true); });
+}
+
+async function prepareStoredProject(project){
+  validateAudioRecording(project);
+  validateLyrics(project.lyrics);
+  validateProjectComments(project.comments);
+  validateVideoProject(project);
+  validateProjectPlugins(project);
+  validateProjectShortcuts(project.shortcuts);
+  validateMixSnapshots(project);
+  validateTrackFolders(project);
+  validateChordTrack(project, project.stepCount ?? DEFAULT_STEPS);
+  validateTempoMap(project.tempoMap, project.stepCount ?? DEFAULT_STEPS);
+  project.tracks?.forEach(function(track){
+    validateBassGeneration(track);
+    validateMidiEffects(track);
+    validateTrackInserts(track.inserts);
+    if (track.type === 'sample') validatePitchCorrection(track.pitchCorrection);
+    validateTrackCompressor(track.trackCompressor);
+    validateTrackTakes(track);
+  });
+  await prepareProjectAudio(project);
+}
+
 async function renderProjectList(){
   var ul = $('projectList');
   var entries;
@@ -10495,26 +10886,9 @@ async function renderProjectList(){
       try {
         var record = await projectStorage('readonly', function(store){ return store.get(name); });
         if (!record) throw new Error('保存データが見つかりません。');
-        validateAudioRecording(record.project);
-        validateLyrics(record.project.lyrics);
-        validateProjectComments(record.project.comments);
-        validateVideoProject(record.project);
-        validateProjectPlugins(record.project);
-        validateProjectShortcuts(record.project.shortcuts);
-        validateMixSnapshots(record.project);
-        validateTrackFolders(record.project);
-        validateChordTrack(record.project, record.project.stepCount ?? DEFAULT_STEPS);
-        validateTempoMap(record.project.tempoMap, record.project.stepCount ?? DEFAULT_STEPS);
-        record.project.tracks?.forEach(function(track){
-          validateBassGeneration(track);
-          validateMidiEffects(track);
-          validateTrackInserts(track.inserts);
-          if (track.type === 'sample') validatePitchCorrection(track.pitchCorrection);
-          validateTrackCompressor(track.trackCompressor);
-          validateTrackTakes(track);
-        });
-        await prepareProjectAudio(record.project);
+        await prepareStoredProject(record.project);
         if (request !== projectLoadRequest) return;
+        saveAutomaticBackup();
         editProject(function(){ applyProject(record.project, new Map()); });
         resetReferenceForProject();
         $('projectName').value = name;
@@ -11113,10 +11487,12 @@ async function importProject(file){
     status.textContent = 'JSONのインポートをキャンセルしました。';
     return;
   }
+  saveAutomaticBackup();
   editProject(function(){ applyProject(project, new Map()); });
   resetReferenceForProject();
   status.textContent = 'JSONをインポートしました。';
   restoreProjectShortcuts(project);
+  saveAutomaticBackup();
 }
 
 /* ---------- プロジェクト共有・コメント ---------- */
@@ -11251,6 +11627,7 @@ async function loadSharedProject(){
     await prepareProjectAudio(project);
     if (request !== projectLoadRequest || hash !== location.hash) return;
     if (playing) stopPlay();
+    saveAutomaticBackup();
     editProject(function(){ applyProject(project, new Map()); });
     resetReferenceForProject();
     $('projectName').value = shared.name;
@@ -16604,10 +16981,17 @@ function bind(){
   });
   $('btnUndo').onclick = function(){ restoreHistory(undoStack, redoStack, '元に戻しました。'); };
   $('btnRedo').onclick = function(){ restoreHistory(redoStack, undoStack, 'やり直しました。'); };
-  $('btnDemo').onclick = trackEdit(loadDemo);
+  $('btnDemo').onclick = function(){
+    saveAutomaticBackup();
+    editProject(loadDemo);
+  };
   bindPresetLibrary();
   bindNewProject();
-  $('btnClear').onclick = function(){ if (confirm('現在のパターンをすべて消しますか？')) editProject(clearPattern); };
+  $('btnClear').onclick = function(){
+    if (!confirm('現在のパターンをすべて消しますか？')) return;
+    saveAutomaticBackup();
+    editProject(clearPattern);
+  };
   syncMasterQualityControls = mountQualityControls($('masterQuality'), state, function(){ graph?.applyFx(); });
   $('audioFormat').onchange = trackEdit(function(){
     state.audioFormat = this.value;
@@ -16791,13 +17175,20 @@ function bind(){
     finishTakeRecording();
     var name = $('projectName').value.trim();
     if (!name){ setStatus('プロジェクト名を入力してください。'); $('projectName').focus(); return; }
-    var project = serializeProject();
+    var version = captureProjectVersion();
+    var message = '「' + name + '」を保存しました。';
     try {
-      await projectStorage('readwrite', function(store){
-        return store.put({ name: name, savedAt: project.savedAt, project: project });
-      });
+      try {
+        await writeProjectCheckpoint(version, 'manual');
+      } catch (historyError){
+        // 履歴分の容量が足りなくても、通常の上書き保存を試す。
+        await projectStorage('readwrite', function(store){
+          return store.put({ name: name, savedAt: version.project.savedAt, project: version.project });
+        });
+        message += 'バージョン履歴には追加できませんでした。';
+      }
       await renderProjectList();
-      setStatus('「' + name + '」を保存しました。');
+      setStatus(message);
     } catch (err){
       setStatus(err.name === 'QuotaExceededError' ? '保存容量の上限に達しました。' : 'プロジェクトを保存できませんでした。');
     }
@@ -16813,6 +17204,7 @@ renderProjectList();
 bind();
 mountMasteringControls();
 loadDemo();
+bindProjectVersions();
 loadSharedProject();
 </script>
 </body>
