@@ -45,6 +45,8 @@
   select{background:#12151a;color:var(--text);border:1px solid var(--line);
     border-radius:6px;padding:5px 6px;font-size:13px}
   .row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+  #savedChordProgressions .row{margin-top:8px}
+  #renameChordProgression[hidden]{display:none}
   .ctl{display:flex;flex-direction:column;gap:2px;min-width:120px}
   .master-fx{margin-top:12px}
   .sequence-controls{margin-top:12px;gap:8px 16px}
@@ -786,7 +788,7 @@
         <label for="chordStart">開始小節</label>
         <input id="chordStart" type="number" min="1" value="1">
         <button id="btnChordPreset" type="button">プリセットで一括設定</button>
-        <label for="chordEnd">伴奏の終了小節</label>
+        <label for="chordEnd">終了小節（保存・伴奏）</label>
         <input id="chordEnd" type="number" min="1" value="1">
         <label for="accompanimentTarget">伴奏トラック</label>
         <select id="accompanimentTarget"></select>
@@ -798,6 +800,27 @@
         </select>
         <button id="btnAccompaniment" type="button">伴奏を生成</button>
       </div>
+      <details id="savedChordProgressions">
+        <summary>自作コード進行</summary>
+        <p>選択中のコードトラックの開始〜終了小節を保存します。保存した進行はプロジェクトの共有リンクと JSON に含まれます。</p>
+        <form id="saveChordProgression" class="row">
+          <label for="chordProgressionName">進行名</label>
+          <input id="chordProgressionName" maxlength="80" required>
+          <button type="submit">進行を保存</button>
+        </form>
+        <div class="row">
+          <label for="savedChordProgression">保存した進行</label>
+          <select id="savedChordProgression"></select>
+          <button id="btnApplySavedChords" type="button">開始小節から一括適用</button>
+          <button id="btnDeleteSavedChords" type="button">進行を削除</button>
+        </div>
+        <p id="savedChordPreview" aria-live="polite" hidden></p>
+        <form id="renameChordProgression" class="row" hidden>
+          <label for="savedChordName">新しい名前</label>
+          <input id="savedChordName" maxlength="80" required>
+          <button type="submit">名前を変更</button>
+        </form>
+      </details>
       <div id="chordStatus" class="status" role="status"></div>
     </details>
   </section>
@@ -2241,6 +2264,7 @@ function createEmptyProject(){
     loop: null,
     harmony: Object.assign({}, DEFAULT_HARMONY),
     chordTrack: {},
+    savedChordProgressions: [],
     bpm: 120, swing: DEFAULT_SWING, humanize: DEFAULT_HUMANIZE, master: 0.8,
     groove: DEFAULT_GROOVE,
     grooveTemplates: [],
@@ -8722,6 +8746,7 @@ function refreshChordLane(){
   if (Number(end.value) === Number(end.max) || !end.max || Number(end.value) > bars) end.value = bars;
   if (Number(start.value) > bars) start.value = bars;
   start.max = end.max = bars;
+  syncSavedChordPreview();
 }
 
 function syncAccompanimentTargets(){
@@ -9050,8 +9075,122 @@ function bindChordDetection(){
   };
 }
 
+var MAX_SAVED_CHORD_PROGRESSIONS = 100;
+
+function validSavedChordName(name){
+  return typeof name === 'string' && name.length <= 80 && name.trim().length > 0;
+}
+
+function applyChordSequence(target, start, chords){
+  var bars = chords.map((chord, index) => start + index);
+  editProject(function(){
+    var previousSteps = state.stepCount;
+    state.stepCount = Math.max(previousSteps, bars.at(-1) * DEFAULT_STEPS);
+    if (state.stepCount !== previousSteps) resizeArrangement();
+    chords.forEach((chord, index) => setBarChord(target, bars[index], chord && { ...chord }));
+    if (state.stepCount !== previousSteps && previousSteps % DEFAULT_STEPS){
+      var partialBar = barCount(previousSteps);
+      state.tracks.forEach(track => refreshAccompaniment(track, [partialBar]));
+      bars = bars.filter(bar => bar !== partialBar);
+    }
+    refreshChordAccompaniment(target, bars);
+    refreshSequence();
+  });
+}
+
+function selectedSavedChordProgression(){
+  return state.savedChordProgressions[$('savedChordProgression').value];
+}
+
+function syncSavedChordPreview(){
+  var progression = selectedSavedChordProgression();
+  var target = chordTarget();
+  var preview = $('savedChordPreview');
+  preview.hidden = !progression;
+  preview.textContent = progression ? progression.chords.map((chord, index) =>
+    (index + 1) + '小節目 ' + (chord ? NOTE_NAMES[chord.root] + '（' + CHORD_TYPES[chord.type].label + '）' :
+      target ? '共通コードに従う' : 'コードなし')).join(' ／ ') : '';
+  $('btnApplySavedChords').disabled = !progression || !!target && !chordEditable(target);
+  $('btnDeleteSavedChords').disabled = !progression;
+  $('renameChordProgression').hidden = !progression;
+  $('savedChordName').disabled = !progression;
+}
+
+function syncSavedChordProgressions(index){
+  var select = $('savedChordProgression');
+  select.replaceChildren(...state.savedChordProgressions.map((progression, i) => new Option(progression.name, i)));
+  if (!select.options.length) select.add(new Option('保存した進行はありません', ''));
+  select.disabled = !state.savedChordProgressions.length;
+  if (index >= 0 && index < state.savedChordProgressions.length) select.value = index;
+  $('savedChordName').value = selectedSavedChordProgression()?.name ?? '';
+  syncSavedChordPreview();
+}
+
+function bindSavedChordProgressions(){
+  var select = $('savedChordProgression');
+  select.onchange = function(){
+    $('savedChordName').value = selectedSavedChordProgression()?.name ?? '';
+    syncSavedChordPreview();
+    chordStatus('');
+  };
+  $('saveChordProgression').onsubmit = function(event){
+    event.preventDefault();
+    var start = $('chordStart').valueAsNumber, end = $('chordEnd').valueAsNumber;
+    var name = $('chordProgressionName').value.trim();
+    if (!validSavedChordName(name)) return chordStatus('進行名を入力してください。');
+    if (!validChordBar(start, state.stepCount) || !validChordBar(end, state.stepCount) || end < start){
+      return chordStatus('保存する小節範囲が不正です。');
+    }
+    if (state.savedChordProgressions.length >= MAX_SAVED_CHORD_PROGRESSIONS){
+      return chordStatus('保存できる進行は' + MAX_SAVED_CHORD_PROGRESSIONS + '件までです。');
+    }
+    var target = chordTarget();
+    var chords = Array.from({ length: end - start + 1 }, (_, index) => {
+      var chord = effectiveChord(target, start + index);
+      return chord ? { ...chord } : null;
+    });
+    if (!chords.some(Boolean)) return chordStatus('指定した範囲にコードを設定してください。');
+    editProject(function(){ state.savedChordProgressions.push({ name, chords }); });
+    $('chordProgressionName').value = '';
+    syncSavedChordProgressions(state.savedChordProgressions.length - 1);
+    chordStatus('「' + name + '」を保存しました。');
+  };
+  $('renameChordProgression').onsubmit = function(event){
+    event.preventDefault();
+    var progression = selectedSavedChordProgression();
+    var name = $('savedChordName').value.trim();
+    if (!progression) return;
+    if (!validSavedChordName(name)) return chordStatus('進行名を入力してください。');
+    editProject(function(){ progression.name = name; });
+    syncSavedChordProgressions(Number(select.value));
+    chordStatus('進行名を「' + name + '」に変更しました。');
+  };
+  $('btnDeleteSavedChords').onclick = function(){
+    var progression = selectedSavedChordProgression();
+    if (!progression) return;
+    var index = Number(select.value);
+    editProject(function(){ state.savedChordProgressions.splice(index, 1); });
+    syncSavedChordProgressions(Math.min(index, state.savedChordProgressions.length - 1));
+    chordStatus('「' + progression.name + '」を削除しました。');
+  };
+  $('btnApplySavedChords').onclick = function(){
+    var progression = selectedSavedChordProgression();
+    var target = chordTarget();
+    if (!progression || (target && !chordEditable(target))) return;
+    var start = $('chordStart').valueAsNumber;
+    var end = start + progression.chords.length - 1;
+    if (!validChordBar(start, state.stepCount) || !validChordBar(end, MAX_STEPS)){
+      return chordStatus('進行を適用する小節範囲が不正です。');
+    }
+    applyChordSequence(target, start, progression.chords);
+    chordStatus(start + '〜' + end + '小節に「' + progression.name + '」を適用しました。');
+  };
+  syncSavedChordProgressions(-1);
+}
+
 function bindChordTrack(){
   bindChordDetection();
+  bindSavedChordProgressions();
   $('chordTarget').onchange = function(){ selectChordTarget(chordTarget()); };
   $('btnPlaceTrackChords').onclick = trackEdit(function(){
     var track = chordTarget();
@@ -9068,22 +9207,7 @@ function bindChordTrack(){
       return;
     }
     var chords = presetChords(preset);
-    var bars = chords.map((chord, index) => start + index);
-    editProject(function(){
-      var previousSteps = state.stepCount;
-      state.stepCount = Math.max(previousSteps, bars.at(-1) * DEFAULT_STEPS);
-      if (state.stepCount !== previousSteps){
-        resizeArrangement();
-      }
-      chords.forEach((chord, index) => setBarChord(target, bars[index], chord));
-      if (state.stepCount !== previousSteps && previousSteps % DEFAULT_STEPS){
-        var partialBar = barCount(previousSteps);
-        state.tracks.forEach(track => refreshAccompaniment(track, [partialBar]));
-        bars = bars.filter(bar => bar !== partialBar);
-      }
-      refreshChordAccompaniment(target, bars);
-      refreshSequence();
-    });
+    applyChordSequence(target, start, chords);
     chordStatus(start + '〜' + (start + chords.length - 1) + '小節にプリセットを設定しました。');
   };
   $('btnAccompaniment').onclick = function(){
@@ -10822,6 +10946,7 @@ function projectSnapshot(project = state, clone = structuredClone){
     ...(recordingTrack >= 0 && { audioRecordingTrack: recordingTrack }),
     ticksPerStep: TICKS_PER_STEP,
     harmony: Object.assign({}, project.harmony),
+    ...(project.savedChordProgressions?.length && { savedChordProgressions: clone(project.savedChordProgressions) }),
     ...(Object.keys(project.chordTrack).length && { chordTrack: clone(project.chordTrack) }),
     automationEnabled: project.automationEnabled,
     midiEnabled: project.midiEnabled,
@@ -10965,6 +11090,11 @@ function applyProject(p, definitions = loadedPlugins){
   automationWriteValues = new WeakMap();
   state.harmony = { ...(p.harmony ?? DEFAULT_HARMONY) };
   state.chordTrack = structuredClone(p.chordTrack ?? {});
+  state.savedChordProgressions = (p.savedChordProgressions ?? []).map(({ name, chords }) => ({
+    name, chords: chords.map(chord => chord && { root: chord.root, type: chord.type }),
+  }));
+  $('chordProgressionName').value = '';
+  syncSavedChordProgressions(-1);
   chordStatus('');
   state.automationEnabled = p.automationEnabled ?? false;
   var tickScale = p.ticksPerStep === TICKS_PER_STEP ? 1 : TICKS_PER_STEP;
@@ -12457,6 +12587,14 @@ function validateProject(project){
   }
   var steps = legacy ? DEFAULT_STEPS : project.stepCount;
   validateChordTrack(project, steps);
+  var progressions = project.savedChordProgressions;
+  if (progressions !== undefined && (!Array.isArray(progressions) ||
+      progressions.length > MAX_SAVED_CHORD_PROGRESSIONS || !progressions.every(progression =>
+        progression && validSavedChordName(progression.name) && Array.isArray(progression.chords) &&
+        validChordBar(progression.chords.length, MAX_STEPS) && progression.chords.some(validChord) &&
+        progression.chords.every(chord => chord === null || validChord(chord))))){
+    throw new Error('自作コード進行の名前、コード、または小節数が不正です。');
+  }
   validateTempoMap(project.tempoMap, steps);
   if ((project.sections !== undefined && (!Array.isArray(project.sections) ||
       !project.sections.every(function(section){ return validSection(section, steps); }))) ||
