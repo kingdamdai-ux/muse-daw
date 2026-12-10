@@ -196,7 +196,7 @@
   .ms.on-s{background:var(--accent2);color:#06121c;border-color:var(--accent2)}
   .mini{width:64px}
   .pianorow,.virtual-grid-row{display:grid;align-items:center;gap:3px;
-    grid-template-columns:var(--grid-label-width) repeat(var(--grid-columns),minmax(22px,1fr))}
+    grid-template-columns:var(--grid-label-width) repeat(var(--grid-columns),minmax(var(--grid-cell-size,22px),1fr))}
   .pianorow,.virtual-grid-row{min-height:22px}
   .virtual-grid-row + .virtual-grid-row{margin-top:3px}
   .drum-grid{display:block}
@@ -221,6 +221,41 @@
   #chordTrack input{width:5em}
   .chord-controls [role=status]{color:var(--muted);font-size:13px}
   .scroll{overflow-x:auto}
+  .piano-touch-tools{display:none;margin:8px 0}
+  .piano-touch-tools[hidden]{display:none}
+  .piano-touch-tools output:empty{display:none}
+  .piano-touch-tools p{flex-basis:100%;margin:0;color:var(--muted)}
+  .piano-touch-active .cell{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  .piano-touch-selected{outline:2px solid var(--accent);outline-offset:-2px}
+  .piano-touch-length{position:absolute;bottom:4px;block-size:4px;background:var(--accent);
+    pointer-events:none;z-index:1}
+  .piano-touch-handle{position:absolute;inset:0 0 0 auto;width:50%;display:grid;place-items:center;
+    color:var(--text);background:#12151a;border-inline-start:1px solid var(--accent);border-radius:0 3px 3px 0}
+  .piano-touch-destination{box-shadow:inset 0 0 0 2px var(--accent)}
+  @media (any-pointer:coarse){
+    :root{--grid-cell-size:44px}
+    .piano-touch-tools{display:flex;gap:8px}
+    .piano-touch-roll{--grid-cell-size:56px}
+    .pianorow .cell{height:44px;aspect-ratio:auto}
+    button,.cell{touch-action:manipulation}
+    button,button.small,select,input[type=range],input[type=number],input[type=text],summary,.section-nav a{min-height:44px}
+    input[type=checkbox]{width:24px;height:24px;vertical-align:middle}
+    .cell,.key{min-height:44px}
+    .ms,.tempo-lane button{min-width:44px}
+    .section-nav a{display:inline-flex;align-items:center}
+    .drum-grid .rowhead{gap:4px}
+    .drum-grid .mini{width:50px;margin-inline:1px}
+  }
+  @media (orientation:portrait) and (max-width:1100px){
+    main{padding-inline:12px}
+    section{padding-inline:12px;min-width:0}
+    #transportPrimary{position:sticky;top:0;z-index:5;margin-top:0}
+    #transportPrimary .row{gap:8px}
+    #transportPrimary .ctl{flex:1 1 140px;max-width:260px}
+    #transportPrimary button{min-height:44px}
+    main input,main select{max-width:100%}
+    #projectList li{flex-wrap:wrap}
+  }
   .score-controls{margin-bottom:8px}
   .velocity-editor[hidden], .synth-waveform[hidden]{display:none}
   .score-controls button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
@@ -320,17 +355,21 @@
 <main>
 
   <!-- トランスポート -->
-  <section aria-label="トランスポート">
-    <h2>トランスポート</h2>
+  <section id="transportPrimary" aria-label="再生とテンポ">
     <div class="row">
       <button id="btnPlay" class="primary">▶ 再生</button>
       <button id="btnStop">■ 停止</button>
+      <div class="ctl"><label for="bpm">テンポ（BPM） <output id="bpmVal">120</output> <span id="midiMeter">4/4</span></label>
+        <input type="range" id="bpm" min="60" max="180" step="1" value="120"></div>
       <button id="btnUndo" disabled>元に戻す</button>
       <button id="btnRedo" disabled>やり直す</button>
+    </div>
+  </section>
+  <section aria-label="トランスポート設定">
+    <h2>トランスポート設定</h2>
+    <div class="row">
       <button id="btnCommandPalette" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k /">コマンドパレット</button>
       <button id="btnShortcutHelp" aria-haspopup="dialog" aria-keyshortcuts="?">ショートカット</button>
-      <div class="ctl"><label>BPM <output id="bpmVal">120</output> <span id="midiMeter">4/4</span></label>
-        <input type="range" id="bpm" min="60" max="180" step="1" value="120"></div>
       <label for="grooveTrack">適用対象</label>
       <select id="grooveTrack"></select>
       <div class="ctl"><label for="swing">スウィング <output id="swingVal">57.5%</output></label>
@@ -1480,7 +1519,7 @@
         </select>
       </label>
       <label><input type="checkbox" name="saturation"> サチュレーション</label>
-      <label>Warmth <output></output>
+      <label>温かみ <output></output>
         <input type="range" name="warmth" min="0" max="100">
       </label>
       <label><input type="checkbox" name="imager"> ステレオイメージャー</label>
@@ -8145,12 +8184,22 @@ function mountGridWindow(track, grid, rows, labelWidth, header){
   var mounted = new Set();
   var headings = new Map();
   var first = -1, last = -1;
-  var minWidth = labelWidth + columns * 25;
-  grid.style.minWidth = minWidth + 'px';
-  grid.style.setProperty('--grid-label-width', labelWidth + 'px');
+  var coarsePointer = window.matchMedia('(any-pointer:coarse)');
+  var label = labelWidth;
+  function minimumWidth(){
+    label = header && coarsePointer.matches ? 288 : labelWidth;
+    grid.style.setProperty('--grid-label-width', label + 'px');
+    // Each grid column includes its trailing 3px gap.
+    var cellWidth = coarsePointer.matches ? (view.pianoTouch ? 56 : 44) : 22;
+    var width = label + columns * (cellWidth + 3);
+    grid.style.minWidth = width + 'px';
+    return width;
+  }
+  var minWidth = minimumWidth();
   grid.style.setProperty('--grid-columns', columns);
   grid.onclick = function(event){
     var cell = event.target.closest('.cell');
+    if (event.pointerType === 'touch' && view.pianoTouch?.interceptsTap()) return;
     handlers.get(cell)?.();
   };
 
@@ -8180,9 +8229,9 @@ function mountGridWindow(track, grid, rows, labelWidth, header){
   function render(width, offset){
     if (!width) return;
     offset = Math.min(offset, Math.max(0, minWidth - width));
-    var pitch = (Math.max(width, minWidth) - labelWidth) / columns;
-    var start = Math.max(0, Math.floor((offset - labelWidth) / pitch) - 4);
-    var end = Math.min(columns, Math.ceil((offset + width - labelWidth) / pitch) + 4);
+    var pitch = (Math.max(width, minWidth) - label) / columns;
+    var start = Math.max(0, Math.floor((offset - label) / pitch) - 4);
+    var end = Math.min(columns, Math.ceil((offset + width - label) / pitch) + 4);
     if (start === first && end === last) return;
     first = start;
     last = end;
@@ -8212,6 +8261,9 @@ function mountGridWindow(track, grid, rows, labelWidth, header){
     }
   }
   view.resizeGrid = function(){
+    var width = minimumWidth();
+    if (width !== minWidth) first = last = -1;
+    minWidth = width;
     view.gridScrollLeft = scroll.scrollLeft;
     render(scroll.clientWidth, view.gridScrollLeft);
   };
@@ -8318,7 +8370,7 @@ function buildSampleGrid(track, controls){
   var selectVelocity = resetVelocityEditor(controls.sampleVelocity);
   var grid = controls.sampleGrid;
   grid.replaceChildren();
-  grid.style.gridTemplateColumns = 'repeat(' + gridColumnCount() + ', minmax(22px, 1fr))';
+  grid.style.gridTemplateColumns = 'repeat(' + gridColumnCount() + ', minmax(var(--grid-cell-size,22px), 1fr))';
   var hits = new Set(Object.keys(track.hits).map(Number));
   function getVelocity(position){ return track.hits[position]; }
   function setVelocity(position, velocity){ track.hits[position] = velocity; }
@@ -9038,6 +9090,209 @@ function pianoRange(track){
   return { bottom: bottom, top: top };
 }
 
+function mountPianoTouch(track, view){
+  var roll = view.controls[track.type === 'synth' ? 'pianoRoll' : track.type + 'Roll'];
+  var scroll = roll.parentElement;
+  var toolbar = document.createElement('div');
+  toolbar.className = 'row piano-touch-tools';
+  toolbar.innerHTML = `
+    <button type="button" aria-pressed="true">タッチ編集</button>
+    <button type="button" disabled>選択ノートを削除</button>
+    <p>空欄をタップして配置。ノートをタップして選択し、ドラッグで移動、右側のつまみで長さ変更。スクロールするにはタッチ編集を解除。</p>
+    <output aria-live="polite"></output>`;
+  scroll.before(toolbar);
+  var [mode, remove] = toolbar.querySelectorAll('button');
+  var status = toolbar.querySelector('output');
+  var selected, gesture, rows;
+  var editing = true;
+  roll.classList.add('piano-touch-roll', 'piano-touch-active');
+
+  function interceptsTap(){
+    return !editing || !view.controls[track.type + 'Velocity'].querySelector('[type=checkbox]')?.checked;
+  }
+  function editable(){ return !track.frozen && !freezePending.has(track); }
+  function noteKey(note){ return note.midi + ':' + note.tick; }
+  function cellFor(note){
+    if (!note) return;
+    var tick = Math.floor(note.tick / state.gridSnap) * state.gridSnap;
+    return roll.querySelector(`.cell[data-midi="${note.midi}"][data-tick="${tick}"]`);
+  }
+  function decorate(cell){
+    if (cell.classList.contains('piano-touch-selected')){
+      cell.classList.remove('piano-touch-selected');
+      cell.querySelectorAll('.piano-touch-length, .piano-touch-handle').forEach(node => node.remove());
+    }
+    if (!selected || !editing || selected.midi !== Number(cell.dataset.midi) ||
+        Math.floor(selected.tick / state.gridSnap) * state.gridSnap !== Number(cell.dataset.tick)) return;
+    cell.classList.add('piano-touch-selected');
+    var length = document.createElement('span');
+    length.className = 'piano-touch-length';
+    length.setAttribute('aria-hidden', 'true');
+    var offset = (selected.tick - Number(cell.dataset.tick)) / state.gridSnap;
+    var duration = gesture?.resize ? gesture.next.length : visibleLength(selected);
+    var columns = duration / state.gridSnap;
+    length.style.left = offset * 100 + '%';
+    length.style.width = `calc(${columns * 100}% + ${columns * 5}px)`;
+    var handle = document.createElement('span');
+    handle.className = 'piano-touch-handle';
+    handle.setAttribute('aria-hidden', 'true');
+    handle.textContent = '↔';
+    cell.append(length, handle);
+  }
+
+  function visibleLength(note){
+    var duration = noteLength(track, note.midi, note.tick) ?? TICKS_PER_STEP * 0.95;
+    return Math.min(duration, state.stepCount * TICKS_PER_STEP - note.tick);
+  }
+
+  function select(note){
+    var previous = cellFor(selected);
+    selected = note;
+    if (previous) decorate(previous);
+    var current = cellFor(selected);
+    if (current && current !== previous) decorate(current);
+    remove.disabled = !selected;
+    status.textContent = selected ? midiName(selected.midi) + ' を選択' : '';
+  }
+
+  function cancel(){
+    if (!gesture) return;
+    var pointer = gesture.pointer;
+    var preview = gesture.preview;
+    gesture = null;
+    preview?.classList.remove('piano-touch-destination');
+    var cell = cellFor(selected);
+    if (cell) decorate(cell);
+    if (roll.hasPointerCapture(pointer)) roll.releasePointerCapture(pointer);
+  }
+
+  function sync(gridRows){
+    rows = gridRows;
+    cancel();
+    if (selected && (track.notes[noteKey(selected)] === undefined ||
+        selected.tick >= state.stepCount * TICKS_PER_STEP)) select(null);
+  }
+
+  mode.onclick = function(){
+    cancel();
+    editing = !editing;
+    mode.setAttribute('aria-pressed', String(editing));
+    roll.classList.toggle('piano-touch-active', editing);
+    if (!editing) select(null);
+  };
+  remove.onclick = function(){
+    if (!editable() || !selected) return;
+    cancel();
+    var note = selected;
+    select(null);
+    if (track.notes[noteKey(note)] === undefined) return;
+    editProject(function(){
+      writeTrackEvent(track, note, note.tick, false);
+      refreshTrackGrid(track);
+    });
+    status.textContent = 'ノートを削除しました。';
+  };
+
+  function canPlace(note, original){
+    if (track.notes[noteKey(note)] !== undefined && (!original || noteKey(note) !== noteKey(original))){
+      status.textContent = '移動先にはすでにノートがあります。';
+      return false;
+    }
+    if (note.midi !== original?.midi && state.harmony.scale !== 'off' &&
+        !harmonyIntervals().includes((note.midi - state.harmony.root + 12) % 12)){
+      status.textContent = midiName(note.midi) + ' はスケール外のため入力できません。';
+      return false;
+    }
+    return true;
+  }
+
+  roll.onpointerdown = function(event){
+    var cell = event.target.closest('.cell');
+    if (event.pointerType !== 'touch' || !event.isPrimary || !cell || gesture ||
+        !editing || !interceptsTap() || !editable()) return;
+    var midi = Number(cell.dataset.midi), tick = Number(cell.dataset.tick);
+    var rect = cell.getBoundingClientRect();
+    var row = cell.parentElement;
+    var resize = !!event.target.closest('.piano-touch-handle') && !!selected;
+    var pressedTick = tick + (event.clientX - rect.left) / rect.width * state.gridSnap;
+    var hits = rows[view.pianoRange.top - midi].hits;
+    var onset;
+    for (var hit of hits){
+      if (hit < tick || hit >= Math.min(tick + state.gridSnap, state.stepCount * TICKS_PER_STEP)) continue;
+      if (onset === undefined || Math.abs(hit - pressedTick) < Math.abs(onset - pressedTick)) onset = hit;
+    }
+    var note = resize ? selected : { midi, tick: onset ?? tick };
+    roll.setPointerCapture(event.pointerId);
+    gesture = {
+      pointer: event.pointerId, note, existing: onset !== undefined || resize, resize,
+      x: event.clientX, y: event.clientY, scrollLeft: scroll.scrollLeft,
+      columnWidth: (roll.clientWidth - 52) / gridColumnCount(),
+      rowHeight: row.getBoundingClientRect().height, moved: false,
+      next: { ...note, length: visibleLength(note) }
+    };
+  };
+
+  function updateDrag(event){
+    var dx = event.clientX - gesture.x + scroll.scrollLeft - gesture.scrollLeft;
+    var dy = event.clientY - gesture.y;
+    if (!gesture.moved && Math.hypot(dx, dy) < 8) return;
+    gesture.moved = true;
+    if (!gesture.existing) return;
+    var note = gesture.note, snap = state.gridSnap;
+    var end = state.stepCount * TICKS_PER_STEP;
+    var offset = Math.round(dx / gesture.columnWidth) * snap;
+    if (gesture.resize){
+      var length = visibleLength(note);
+      gesture.next.length = Math.max(Math.min(snap, length), Math.min(end - note.tick, length + offset));
+      var cell = cellFor(note);
+      if (cell) decorate(cell);
+    } else {
+      gesture.next.midi = Math.max(view.pianoRange.bottom, Math.min(view.pianoRange.top,
+        note.midi - Math.round(dy / gesture.rowHeight)));
+      var lastOffset = Math.floor((Math.ceil(end - note.tick) - 1) / snap);
+      gesture.next.tick = note.tick + Math.max(-Math.floor(note.tick / snap) * snap, Math.min(lastOffset * snap, offset));
+      gesture.preview?.classList.remove('piano-touch-destination');
+      gesture.preview = cellFor(gesture.next);
+      gesture.preview?.classList.add('piano-touch-destination');
+    }
+  }
+
+  roll.onpointermove = function(event){
+    if (gesture?.pointer === event.pointerId) updateDrag(event);
+  };
+  roll.onpointerup = function(event){
+    if (gesture?.pointer !== event.pointerId) return;
+    updateDrag(event);
+    var { note, next, existing, moved, resize } = gesture;
+    cancel();
+    if (!editable()) return;
+    var velocity = track.notes[noteKey(note)];
+    if (existing && velocity === undefined) return;
+    if (moved && !existing) return;
+    if (existing && (!moved || (resize ? next.length === visibleLength(note) : noteKey(next) === noteKey(note)))){
+      select(note);
+      return;
+    }
+    if (!canPlace(next, existing ? note : null)) return;
+    var length = existing ? (resize ? next.length : noteLength(track, note.midi, note.tick)) : undefined;
+    var destination = { midi: next.midi, tick: next.tick };
+    editProject(function(){
+      if (existing) writeTrackEvent(track, note, note.tick, false);
+      writeTrackEvent(track, { ...destination, velocity: velocity ?? DEFAULT_VELOCITY, length }, destination.tick, true);
+      select(destination);
+      refreshTrackGrid(track);
+      if (!existing){
+        ensureCtx();
+        playMidiEffectInput(track, destination.midi, ctx.currentTime + 0.02, 0.3, DEFAULT_VELOCITY);
+      }
+    });
+  };
+  roll.onpointercancel = roll.onlostpointercapture = function(event){
+    if (gesture?.pointer === event.pointerId) cancel();
+  };
+  return { toolbar, decorate, interceptsTap, sync };
+}
+
 function buildPianoRoll(track, controls){
   var roll = controls[track.type === 'synth' ? 'pianoRoll' : track.type + 'Roll'];
   var range = pianoRange(track);
@@ -9116,6 +9371,7 @@ function buildPianoRoll(track, controls){
         var positions;
         function repaint(){
           positions = renderCellHits(c, hits, tick, 'synth-on', getVelocity);
+          view.pianoTouch.decorate(c);
         }
         repaint();
         repaintCell.set(c, repaint);
@@ -9137,6 +9393,7 @@ function buildPianoRoll(track, controls){
               ensureCtx();
               playMidiEffectInput(track, midi, ctx.currentTime + 0.02, 0.3, DEFAULT_VELOCITY);
             }
+            view.pianoTouch.sync(rows);
             repaint();
           });
         }
@@ -9144,6 +9401,7 @@ function buildPianoRoll(track, controls){
       }
     })(m);
   }
+  view.pianoTouch.sync(rows);
   mountGridWindow(track, roll, rows, 52);
   view.updatePianoHit = function(midi, tick){
     var row = range.top - midi;
@@ -9530,6 +9788,7 @@ function mountScoreEditor(track, view){
     if (showScore === !editor.hidden) return;
     editor.hidden = !showScore;
     roll.hidden = velocity.hidden = showScore;
+    view.pianoTouch.toolbar.hidden = showScore;
     pianoButton.setAttribute('aria-pressed', String(!showScore));
     scoreButton.setAttribute('aria-pressed', String(showScore));
     if (showScore) draw();
@@ -13999,7 +14258,7 @@ function syncFreezeControls(track){
   var pending = freezePending.has(track);
   button.disabled = pending;
   button.textContent = pending ? 'フリーズ中…' : frozen ? 'フリーズ解除' : 'フリーズ';
-  section.querySelectorAll('.scroll, .velocity-editor, .chord-controls, .sampler-map').forEach(function(editor){
+  section.querySelectorAll('.scroll, .velocity-editor, .chord-controls, .sampler-map, .piano-touch-tools').forEach(function(editor){
     editor.inert = frozen;
   });
   var patternGenerator = /** @type {HTMLFieldSetElement | null} */ (section.querySelector('.pattern-generator fieldset'));
@@ -16893,6 +17152,7 @@ function mountTrack(track){
       place.onclick = trackEdit(function(){ placeChordProgression(track, controls.harmonyStatus); });
     }
     controls[track.type + 'Velocity'].before(chordControls);
+    view.pianoTouch = mountPianoTouch(track, view);
     if (track.type === 'sampler') mountSamplerKeymap(track, controls);
     else {
       mountVelocityExpression(track, controls);
@@ -17577,7 +17837,7 @@ function bindSpaceShortcutControls(){
 }
 
 function canRunSpaceShortcut(active){
-  if (active.closest('[data-space-control], .track-folder > .row, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
+  if (active.closest('[data-space-control], .track-folder > .row, .sampler-map, .drum-kit, .pattern-generator, .score-controls, .piano-touch-tools')) return false;
   if (active.matches('.cell')) return !active.closest('section').querySelector('.velocity-editor input').checked;
   if (active.matches('input, select')) return false;
   return !active.matches('button, summary') ||
