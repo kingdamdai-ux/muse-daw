@@ -79,6 +79,8 @@
   #lyricsGuide [aria-current=true] button{background:var(--accent);color:#1a1405;font-weight:bold}
   #lyricsGuide button span:first-child{flex:0 0 auto;font-variant-numeric:tabular-nums}
   #lyricsGuide button span:last-child{overflow-wrap:anywhere}
+  #audioRecordTargetRow[hidden], #audioRecordSettings .row[hidden]{display:none}
+  #audioRecordTargetRow, #audioRecordSettings .row, #audioRecordTakes .row{margin-top:8px}
   #lyricsTrack .row{gap:8px 12px}
   #lyricsEditActions[hidden]{display:none}
   #lyricsEditActions{margin-top:8px}
@@ -606,9 +608,40 @@
       <button id="btnSampleBrowser" aria-haspopup="dialog">ループ＆サンプルブラウザ</button>
       <button id="btnSampleImport">音声ファイルを選択</button>
       <input type="file" id="sampleFile" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm" hidden>
+      <label>録音モード
+        <select id="audioRecord-mode">
+          <option value="normal">通常録音</option>
+          <option value="punch">パンチイン／アウト録音</option>
+          <option value="loop">ループ録音</option>
+        </select>
+      </label>
       <button id="btnRecordStart">マイク録音を開始</button>
       <button id="btnRecordStop" disabled>録音を停止</button>
     </div>
+    <div id="audioRecordTargetRow" class="row" hidden>
+      <label>録音先 <select id="audioRecordTarget"></select></label>
+    </div>
+    <div id="audioRecordSettings" hidden>
+      <div class="row">
+        <label>位置の単位
+          <select id="audioRecord-unit">
+            <option value="seconds">秒</option>
+            <option value="beats">小節・拍</option>
+          </select>
+        </label>
+      </div>
+      <div id="audioRecordSeconds" class="row">
+        <label>開始（秒） <input id="audioRecord-startSeconds" type="number" min="0" max="3600" step="0.001"></label>
+        <label>終了（秒） <input id="audioRecord-endSeconds" type="number" min="0" max="3600" step="0.001"></label>
+      </div>
+      <div id="audioRecordBeats" class="row" hidden>
+        <label>開始小節 <input id="audioRecord-startBar" type="number" min="1" step="1"></label>
+        <label>開始拍 <input id="audioRecord-startBeat" type="number" min="1" max="33" step="0.01"></label>
+        <label>終了小節 <input id="audioRecord-endBar" type="number" min="1" step="1"></label>
+        <label>終了拍 <input id="audioRecord-endBeat" type="number" min="1" max="33" step="0.01"></label>
+      </div>
+    </div>
+    <div id="audioRecordTakes" aria-label="録音先トラックのテイク"></div>
     <p id="audioToMidiHelp" hidden>歌声や楽器の単音メロディを解析し、曲頭から新しいシンセトラックに配置します。</p>
     <div class="status" id="sampleStatus" role="status"></div>
   </section>
@@ -3965,7 +3998,7 @@ function scheduleMidiEffects(track, effects, notes, pattern, tick, first, end, p
 }
 
 function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(project),
-                      firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null, pass = 0, clipPlayback = null){
+                      firstTick = 0, endTick = project.stepCount * TICKS_PER_STEP, comparison = null, pass = 0, clipPlayback = null, recordingRange = null){
   var tempoOffset = clipPlayback?.tempoOffset ?? 0;
   function elapsed(first, end){ return secondsBetweenTicks(project, first + tempoOffset, end + tempoOffset); }
   var duration = elapsed(tick, tick + TICKS_PER_STEP);
@@ -3993,6 +4026,10 @@ function scheduleTick(c, g, tick, time, project = state, tracks = audibleTracks(
         });
       });
     } else if (track.type === 'sample'){
+      if (track.audioLayers?.length || recordingRange){
+        scheduleSampleTimeline(c, g, track, tick, time, project, firstTick, endTick, recordingRange);
+        return;
+      }
       Object.entries(track.hits).forEach(function([key, velocity]){
         var position = Number(key);
         if (position < tick || position >= tick + 1) return;
@@ -4356,7 +4393,7 @@ function renderSamplerClip(original, stretch, pitchRatio){
   return buffer;
 }
 
-function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain, duration = null, buffer = sampleClipBuffer(sample, track.sampleEdit, track.pitchCorrection)){
+function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain, duration = null, buffer = sampleClipBuffer(sample, track.sampleEdit, track.pitchCorrection), offset = null){
   var source = c.createBufferSource();
   source.buffer = buffer;
   var gain = c.createGain();
@@ -4383,6 +4420,10 @@ function playSample(c, g, track, time, velocity, sample = track.sample, dest = g
         midi.mod.disconnect(source.detune);
       }
     });
+  }
+  if (offset !== null){
+    source.start(time, offset, duration);
+    return;
   }
   source.start(time);
   if (duration !== null && duration < source.buffer.duration){
@@ -4438,14 +4479,21 @@ function syncSampleControls(){
   var full = state.tracks.length >= MAX_TRACKS;
   $('audioImportMode').disabled = !!sampleCapture;
   $('btnSampleImport').disabled = full || !!sampleCapture;
-  $('btnRecordStart').disabled = full || !!sampleCapture;
-  $('btnRecordStop').disabled = sampleCapture?.recorder?.state !== 'recording';
+  var bounded = audioRecordingSettings().mode !== 'normal';
+  syncAudioRecordingControls();
+  $('btnRecordStart').disabled = !!sampleCapture || (full && (!bounded || !audioRecordingTarget)) ||
+    (bounded && !!audioRecordingTarget?.frozen);
+  $('btnRecordStop').disabled = sampleCapture?.range ? !!sampleCapture.stopping :
+    sampleCapture?.recorder?.state !== 'recording';
+  document.querySelectorAll('#audioRecordSettings input, #audioRecord-unit, #audioRecordTarget, #audioRecord-mode')
+    .forEach(input => { input.disabled = !!sampleCapture; });
   $('sampleBrowserAdd').disabled = full || addingLibrarySample;
 }
 
 function finishSampleCapture(capture, message){
   clearTimeout(capture.timer);
-  capture.stream?.getTracks().forEach(function(track){ track.stop(); });
+  if (capture.range) releaseRangeMicrophone(capture);
+  else capture.stream?.getTracks().forEach(function(track){ track.stop(); });
   if (sampleCapture !== capture) return;
   sampleCapture = null;
   $('sampleStatus').textContent = message;
@@ -4748,6 +4796,11 @@ async function addAudioMidiTrack(capture, blob, name){
 }
 
 function stopRecording(capture){
+  if (capture.range){
+    if (playing) stopPlay();
+    else stopRangeRecording(capture);
+    return;
+  }
   if (capture.recorder?.state !== 'recording') return;
   clearTimeout(capture.timer);
   capture.recorder.stop();
@@ -4756,10 +4809,12 @@ function stopRecording(capture){
 }
 
 async function startRecording(){
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder){
+  var settings = audioRecordingSettings();
+  if (!navigator.mediaDevices?.getUserMedia || (settings.mode === 'normal' && !window.MediaRecorder)){
     $('sampleStatus').textContent = '録音にはマイク対応ブラウザと HTTPS または localhost が必要です。';
     return;
   }
+  if (settings.mode !== 'normal') return startRangeRecording(settings);
   var capture = sampleCapture = { mode: $('audioImportMode').value };
   syncSampleControls();
   $('sampleStatus').textContent = 'マイクの許可を待っています…';
@@ -4795,6 +4850,7 @@ async function startRecording(){
 }
 
 function bindSampleCapture(){
+  bindAudioRecording();
   $('audioImportMode').onchange = function(){
     $('audioToMidiHelp').hidden = this.value !== 'midi';
     $('sampleStatus').textContent = '';
@@ -4811,6 +4867,419 @@ function bindSampleCapture(){
   };
   $('btnRecordStart').onclick = startRecording;
   $('btnRecordStop').onclick = function(){ if (sampleCapture) stopRecording(sampleCapture); };
+}
+
+/* ---------- パンチイン／アウト録音とループ録音 ---------- */
+var DEFAULT_AUDIO_RECORDING = {
+  mode: 'normal', unit: 'seconds', startSeconds: 0, endSeconds: 2,
+  startBar: 1, startBeat: 1, endBar: 2, endBeat: 1
+};
+var MAX_AUDIO_LAYERS = 32;
+var MAX_AUDIO_TAKES = 32;
+var audioRecordingTarget = null;
+var recordingWorklet;
+
+function audioRecordingSettings(project = state){
+  return project.audioRecording ?? DEFAULT_AUDIO_RECORDING;
+}
+
+function copyAudioLayers(layers){
+  return layers.map(layer => ({ ...layer, takes: layer.takes.slice() }));
+}
+
+function validateAudioRecording(project){
+  if (project.audioRecording !== undefined){
+    var settings = project.audioRecording;
+    if (!settings || !['normal', 'punch', 'loop'].includes(settings.mode) ||
+        !['seconds', 'beats'].includes(settings.unit) ||
+        !['startSeconds', 'endSeconds'].every(key => inRange(settings[key], 0, 3600)) ||
+        !['startBar', 'endBar'].every(key => Number.isInteger(settings[key]) && inRange(settings[key], 1, MAX_TICKS + 1)) ||
+        !['startBeat', 'endBeat'].every(key => inRange(settings[key], 1, 33))){
+      throw new Error('録音設定の形式が不正です。');
+    }
+  }
+  if (project.audioRecordingTrack !== undefined &&
+      (!Number.isInteger(project.audioRecordingTrack) || project.tracks?.[project.audioRecordingTrack]?.type !== 'sample')){
+    throw new Error('録音先のトラックが不正です。');
+  }
+  if (!Array.isArray(project.tracks)) return;
+  project.tracks.forEach(function(track){
+    var layers = track?.audioLayers;
+    if (layers === undefined) return;
+    if (track.type !== 'sample' || !Array.isArray(layers) || layers.length > MAX_AUDIO_LAYERS ||
+        !layers.every(layer => layer && inRange(layer.start, 0, 3600) &&
+          Array.isArray(layer.takes) && layer.takes.length > 0 && layer.takes.length <= MAX_AUDIO_TAKES &&
+          Number.isInteger(layer.active) && inRange(layer.active, 0, layer.takes.length - 1) &&
+          layer.takes.every(take => take && inRange(take.duration, Number.EPSILON, MAX_RECORD_SECONDS) &&
+            validSampleData(take.sample)))){
+      throw new Error('オーディオテイクの形式が不正です。');
+    }
+  });
+}
+
+function recordingBeatTick(bar, beat){
+  var tick = 0;
+  var limit = state.stepCount * TICKS_PER_STEP;
+  for (var number = 1; number < bar && tick < limit; number++){
+    var meter = meterAt(state, tick);
+    var next = state.midiMeters?.[midiTimelinePoint(state.midiMeters, tick)]?.tick ?? Infinity;
+    tick = Math.min(next, tick + meter.numerator * TICKS_PER_BEAT * 4 / meter.denominator);
+    if (tick >= limit && number + 1 < bar) return Infinity;
+  }
+  var meter = meterAt(state, tick);
+  var next = state.midiMeters?.[midiTimelinePoint(state.midiMeters, tick)]?.tick ?? Infinity;
+  var position = tick + (beat - 1) * TICKS_PER_BEAT * 4 / meter.denominator;
+  return beat < meter.numerator + 1 && position < next ? position : Infinity;
+}
+
+function recordingTickAt(seconds){
+  var first = 0, end = state.stepCount * TICKS_PER_STEP;
+  for (var i = 0; i < 45; i++){
+    var middle = (first + end) / 2;
+    if (secondsBetweenTicks(state, 0, middle) < seconds) first = middle;
+    else end = middle;
+  }
+  var result = (first + end) / 2;
+  return Math.abs(result - Math.round(result)) < 1e-8 ? Math.round(result) : result;
+}
+
+function audioRecordingRange(settings){
+  var limit = secondsBetweenTicks(state, 0, state.stepCount * TICKS_PER_STEP);
+  function seconds(edge){
+    if (settings.unit === 'seconds') return settings[edge + 'Seconds'];
+    var tick = recordingBeatTick(settings[edge + 'Bar'], settings[edge + 'Beat']);
+    return Number.isFinite(tick) ? secondsBetweenTicks(state, 0, tick) : Infinity;
+  }
+  var start = seconds('start'), end = seconds('end');
+  if (start >= end || end > limit + 1e-9 || end - start < 0.01 || end - start > MAX_RECORD_SECONDS){
+    throw new Error('曲の範囲内で、開始から終了までを0.01秒以上30秒以内にしてください。');
+  }
+  return { start, end, firstTick: recordingTickAt(start), endTick: recordingTickAt(end) };
+}
+
+function syncAudioRecordingControls(){
+  var settings = audioRecordingSettings();
+  var bounded = settings.mode !== 'normal';
+  var fields = $('audioRecordSettings');
+  fields.hidden = !bounded;
+  $('audioRecordSeconds').hidden = settings.unit !== 'seconds';
+  $('audioRecordBeats').hidden = settings.unit !== 'beats';
+  Object.keys(DEFAULT_AUDIO_RECORDING).forEach(function(key){
+    $('audioRecord-' + key).value = settings[key];
+  });
+  var targets = state.tracks.filter(track => track.type === 'sample');
+  if (!targets.includes(audioRecordingTarget)) audioRecordingTarget = null;
+  $('audioRecordTargetRow').hidden = !bounded && !targets.some(track => track.audioLayers?.length);
+  targets.forEach(function(track){
+    var button = trackViews.get(track)?.audioTakesButton;
+    if (button){
+      button.hidden = !track.audioLayers?.length;
+      button.disabled = !!sampleCapture;
+    }
+  });
+  var target = $('audioRecordTarget');
+  target.replaceChildren(new Option('新しいサンプルトラック', ''));
+  targets.forEach(function(track){
+    var index = state.tracks.indexOf(track);
+    var option = new Option((index + 1) + '：' + track.name, index);
+    option.disabled = !!track.frozen;
+    target.add(option);
+  });
+  target.value = audioRecordingTarget ? state.tracks.indexOf(audioRecordingTarget) : '';
+  var container = $('audioRecordTakes');
+  container.replaceChildren();
+  (audioRecordingTarget?.audioLayers ?? []).forEach(function(layer, index){
+    var row = document.createElement('div'); row.className = 'row';
+    var label = document.createElement('label');
+    var select = document.createElement('select');
+    label.append((index + 1) + '：' + layer.start.toFixed(3) + ' 秒のテイク ', select);
+    layer.takes.forEach((take, i) => select.add(new Option('テイク ' + (i + 1) + '（' + take.duration.toFixed(3) + ' 秒）', i)));
+    select.value = layer.active;
+    select.disabled = !!sampleCapture || !!audioRecordingTarget.frozen;
+    select.onchange = function(){ editAudioTake(index, +select.value, false); };
+    var remove = document.createElement('button');
+    remove.textContent = '選択中のテイクを削除';
+    remove.disabled = select.disabled;
+    remove.onclick = function(){ editAudioTake(index, +select.value, true); };
+    row.append(label, remove);
+    container.append(row);
+  });
+}
+
+function editAudioTake(index, take, remove){
+  var track = audioRecordingTarget;
+  if (sampleCapture || !track || track.frozen) return;
+  stopPlay();
+  editProject(function(){
+    var layer = track.audioLayers[index];
+    if (remove){
+      layer.takes.splice(take, 1);
+      if (!layer.takes.length) track.audioLayers.splice(index, 1);
+      else layer.active = Math.min(take, layer.takes.length - 1);
+    } else layer.active = take;
+    syncSampleControls();
+  });
+}
+
+function bindAudioRecording(){
+  Object.keys(DEFAULT_AUDIO_RECORDING).forEach(function(key){
+    var input = $('audioRecord-' + key);
+    input.onchange = function(){
+      var value = input.type === 'number' ? input.valueAsNumber : input.value;
+      var project = { audioRecording: { ...audioRecordingSettings(), [key]: value } };
+      try {
+        validateAudioRecording(project);
+        editProject(function(){ state.audioRecording = project.audioRecording; });
+        $('sampleStatus').textContent = '';
+      } catch (err){
+        $('sampleStatus').textContent = err.message;
+      }
+      syncSampleControls();
+    };
+  });
+  $('audioRecordTarget').onchange = function(){
+    var track = this.value === '' ? null : state.tracks[+this.value];
+    editProject(function(){ audioRecordingTarget = track; });
+    syncSampleControls();
+  };
+}
+
+function installRangeRecorder(){
+  class RangeRecorder extends AudioWorkletProcessor {
+    constructor(){
+      super();
+      this.first = this.last = Infinity;
+      this.frames = new Float32Array(4096);
+      this.used = 0;
+      this.port.onmessage = ({ data }) => {
+        if (data.last !== undefined){
+          this.first = data.first;
+          this.last = data.last;
+        } else this.last = Math.min(this.last, data.stop);
+      };
+    }
+    flush(){
+      if (!this.used) return;
+      var block = this.frames.slice(0, this.used);
+      this.port.postMessage(block, [block.buffer]);
+      this.used = 0;
+    }
+    process(inputs, outputs){
+      if (this.finished) return false;
+      var frames = outputs[0][0].length;
+      for (var i = Math.max(0, this.first - currentFrame); i < Math.min(frames, this.last - currentFrame); i++){
+        var channels = inputs[0];
+        this.frames[this.used++] = channels.length ? channels.reduce((sum, channel) => sum + channel[i], 0) / channels.length : 0;
+        if (this.used === this.frames.length) this.flush();
+      }
+      if (currentFrame + frames >= this.last){
+        this.flush();
+        this.finished = true;
+        this.port.postMessage(null);
+        return false;
+      }
+      return true;
+    }
+  }
+  registerProcessor('muse-range-recorder', RangeRecorder);
+}
+
+async function loadRangeRecorder(){
+  var url = URL.createObjectURL(new Blob(['(' + installRangeRecorder + ')();'], { type: 'text/javascript' }));
+  try { await ctx.audioWorklet.addModule(url); }
+  finally { URL.revokeObjectURL(url); }
+}
+
+async function startRangeRecording(settings){
+  var capture;
+  try {
+    var range = audioRecordingRange(settings);
+    var track = audioRecordingTarget;
+    if (track && !takeEditable(track)) throw new Error('録音するにはトラックのフリーズを解除してください。');
+    if (track?.audioLayers?.length >= MAX_AUDIO_LAYERS) throw new Error('このトラックの録音区間数が上限に達しました。');
+    if (performanceMode) throw new Error('録音するにはクリップ演奏モードを終了してください。');
+    stopPlay();
+    ensureCtx();
+    if (!ctx.audioWorklet) throw new Error('このブラウザでは区間録音を利用できません。');
+    capture = sampleCapture = { range, track, loop: settings.mode === 'loop', blocks: [] };
+    syncSampleControls();
+    $('sampleStatus').textContent = 'マイクの許可を待っています…';
+    capture.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (sampleCapture !== capture) { finishSampleCapture(capture); return; }
+    recordingWorklet ??= loadRangeRecorder().catch(function(err){ recordingWorklet = null; throw err; });
+    await recordingWorklet;
+    if (sampleCapture !== capture) return;
+    await ctx.resume();
+    if (sampleCapture !== capture) return;
+    if (!capture.track && state.tracks.length >= MAX_TRACKS) throw new Error('トラック数が上限に達しました。');
+    // マイクの許可を待つ間にテンポや曲の長さが変わった場合は再計算する。
+    capture.range = audioRecordingRange(settings);
+    capture.timing = recordingTiming();
+    capture.input = ctx.createMediaStreamSource(capture.stream);
+    capture.node = new AudioWorkletNode(ctx, 'muse-range-recorder');
+    capture.node.onprocessorerror = function(){
+      finishSampleCapture(capture, 'マイク録音中にエラーが発生しました。');
+      stopPlay();
+    };
+    capture.node.port.onmessage = function({ data }){
+      if (sampleCapture !== capture) return;
+      if (data) capture.blocks.push(data);
+      else {
+        releaseRangeMicrophone(capture);
+        void saveRangeRecording(capture);
+      }
+    };
+    capture.input.connect(capture.node).connect(ctx.destination);
+    await startPlay(capture);
+    if (sampleCapture !== capture) return;
+    if (!playing || !capture.started) throw new Error('録音用の再生を開始できませんでした。');
+    $('sampleStatus').textContent = capture.loop ? 'ループ録音中です（最長30秒、最大32テイク）。' : 'パンチ録音中です。';
+    syncSampleControls();
+  } catch (err){
+    if (capture && sampleCapture === capture){
+      var detail = err instanceof DOMException ? 'ブラウザのマイクと音声処理の設定を確認してください。' : err.message;
+      finishSampleCapture(capture, '録音を開始できませんでした。' + detail);
+      stopPlay();
+    } else if (!capture) $('sampleStatus').textContent = err.message;
+  }
+}
+
+function releaseRangeMicrophone(capture){
+  capture.input?.disconnect();
+  capture.node?.disconnect();
+  capture.node?.port.close();
+  capture.stream?.getTracks().forEach(track => track.stop());
+  capture.input = capture.node = capture.stream = null;
+}
+
+function armRangeRecording(capture, time){
+  var rate = ctx.sampleRate;
+  var duration = capture.range.end - capture.range.start;
+  capture.firstFrame = Math.round(time * rate);
+  var seconds = capture.loop ? Math.min(MAX_RECORD_SECONDS, duration * MAX_AUDIO_TAKES) : duration;
+  capture.node.port.postMessage({ first: capture.firstFrame, last: capture.firstFrame + Math.floor(seconds * rate) });
+  capture.started = true;
+}
+
+function stopRangeRecording(capture){
+  if (!capture.started){
+    finishSampleCapture(capture, '録音をキャンセルしました。');
+    return;
+  }
+  if (capture.stopping) return;
+  capture.stopping = true;
+  capture.node.port.postMessage({ stop: Math.round(ctx.currentTime * ctx.sampleRate) });
+  $('sampleStatus').textContent = '録音を取り込んでいます…';
+  syncSampleControls();
+}
+
+async function saveRangeRecording(capture){
+  var rate = ctx.sampleRate;
+  var total = capture.blocks.reduce((count, block) => count + block.length, 0);
+  var frames = new Float32Array(total);
+  var offset = 0;
+  capture.blocks.forEach(function(block){ frames.set(block, offset); offset += block.length; });
+  capture.blocks.length = 0;
+  capture.stopping = true;
+  if (playing) stopPlay();
+  syncSampleControls();
+  var takes = [];
+  var duration = capture.range.end - capture.range.start;
+  try {
+    for (var pass = 0; pass < MAX_AUDIO_TAKES; pass++){
+      var first = Math.round(pass * duration * rate);
+      var end = Math.min(total, Math.round((pass + 1) * duration * rate));
+      // 停止時の極短い断片と、丸めで残る端数はテイクにしない。
+      if (end - first < Math.floor(Math.min(0.01, duration) * rate)) break;
+      var buffer = new AudioBuffer({ length: end - first, sampleRate: rate, numberOfChannels: 1 });
+      buffer.copyToChannel(frames.subarray(first, end), 0);
+      var sample = await makeSample(encodeWav(buffer, 'float32'));
+      sampleBuffers.set(sample, buffer);
+      takes.push({ sample, duration: Math.min(duration, buffer.duration) });
+      if (!capture.loop || sampleCapture !== capture) break;
+    }
+    if (sampleCapture !== capture) return;
+    if (!takes.length) throw new Error('録音された音声がありません。');
+    var track = capture.track;
+    if (track && (!state.tracks.includes(track) || !takeEditable(track))){
+      throw new Error('録音先のトラックが利用できません。');
+    }
+    if (!track && state.tracks.length >= MAX_TRACKS) throw new Error('トラック数が上限に達しました。');
+    var backing;
+    if (!track){
+      var silence = new AudioBuffer({ length: 1, sampleRate: rate, numberOfChannels: 1 });
+      backing = await makeSample(encodeWav(silence));
+      sampleBuffers.set(backing, silence);
+      if (sampleCapture !== capture) return;
+      if (state.tracks.length >= MAX_TRACKS) throw new Error('トラック数が上限に達しました。');
+    }
+    editProject(function(){
+      if (!track){
+        track = createTrack('sample');
+        track.name = capture.loop ? 'ループ録音' : 'パンチ録音';
+        track.sample = backing;
+        appendTrack(track);
+        refreshTrackGrid(track);
+      }
+      (track.audioLayers ??= []).push({ start: capture.range.start, active: takes.length - 1, takes });
+      audioRecordingTarget = track;
+    });
+    finishSampleCapture(capture, takes.length + ' 件のテイクを「' + track.name + '」に配置しました。');
+  } catch (err){
+    finishSampleCapture(capture, '録音を取り込めませんでした。' + err.message);
+  }
+}
+
+function scheduleSampleTimeline(c, g, track, tick, time, project, firstTick, endTick, range){
+  var playbackStart = c === ctx ? samplePlaybackStart ?? firstTick : firstTick;
+  var start = range?.start ?? secondsBetweenTicks(project, 0, playbackStart);
+  var end = range?.end ?? secondsBetweenTicks(project, 0, endTick);
+  var tickTime = secondsBetweenTicks(project, 0, tick);
+  var windowStart = Math.max(tickTime, start);
+  var windowEnd = Math.min(secondsBetweenTicks(project, 0, tick + 1), end);
+  var layers = track.audioLayers ?? [];
+  // 新しい録音区間が重なる部分だけを置き換える。再生位置は元音声のオフセットから復元する。
+  var segments = [];
+  var original = sampleClipBuffer(track.sample, track.sampleEdit, track.pitchCorrection);
+  function overlay(first, last, sample, buffer, velocity){
+    segments = segments.flatMap(function(segment){
+      if (segment.end <= first || segment.start >= last) return [segment];
+      var remaining = [];
+      if (segment.start < first) remaining.push({ ...segment, end: first });
+      if (segment.end > last) remaining.push({ ...segment, start: last });
+      return remaining;
+    });
+    segments.push({ start: first, end: last, origin: first, sample, buffer, velocity });
+  }
+  layers.forEach(function(layer){
+    var take = layer.takes[layer.active];
+    overlay(layer.start, layer.start + take.duration, take.sample, sampleBuffers.get(take.sample), DEFAULT_VELOCITY);
+  });
+  var overlays = segments.sort((a, b) => a.start - b.start);
+  function emit(segment){
+    var first = Math.max(segment.start, start);
+    var last = Math.min(segment.end, end);
+    if (first < windowStart - 1e-9 || first >= windowEnd - 1e-9 || last <= first) return;
+    var dest = sequenceDestination(c, g.inputs.get(track).gain);
+    playSample(c, g, track, Math.max(c.currentTime, time + first - tickTime), segment.velocity,
+      segment.sample, dest, last - first, segment.buffer, first - segment.origin);
+  }
+  overlays.forEach(emit);
+  Object.entries(track.hits).forEach(function([key, velocity]){
+    var position = Number(key);
+    var shifted = groovePosition(project, track, 'sample', position, 0, project.stepCount * TICKS_PER_STEP);
+    var first = secondsBetweenTicks(project, 0, shifted);
+    var last = first + original.duration;
+    if (first >= windowEnd || last <= windowStart) return;
+    var origin = first;
+    velocity = grooveVelocity(project, track, 'sample', position, velocity);
+    for (var covered of overlays){
+      if (covered.end <= first || covered.start >= last) continue;
+      emit({ start: first, end: covered.start, origin, sample: track.sample, buffer: original, velocity });
+      first = covered.end;
+    }
+    emit({ start: first, end: last, origin, sample: track.sample, buffer: original, velocity });
+  });
 }
 
 /* ---------- ループ＆サンプルブラウザ ---------- */
@@ -5218,7 +5687,7 @@ function takeEditable(track){
 }
 
 function startTakeRecording(track){
-  if (!takeEditable(track) || takeRecording) return;
+  if (!takeEditable(track) || takeRecording || sampleCapture?.range) return;
   if (performanceMode){
     setStatus('テイク録音はパフォーマンスモードをオフにしてから開始してください。');
     return;
@@ -6541,6 +7010,7 @@ function seekToStep(step){
 }
 
 function seekToTick(tick){
+  if (sampleCapture?.range && !sampleCapture.stopping) stopPlay();
   if (playing && performanceMode) return;
   if (takeRecording && playing) finishTakeRecording();
   clearStepMarks();
@@ -6558,6 +7028,7 @@ function seekToTick(tick){
   scheduledPositions.length = 0;
   refreshAutomation();
   currentTick = tick;
+  samplePlaybackStart = tick;
   drumLoopPass = 0;
   nextTime = ctx.currentTime + 0.025;
   // 先読みしたクリックやカウントインを切断する。
@@ -6619,14 +7090,24 @@ function loopEndTick(){
 }
 
 var drumLoopPass = 0;
+var rangePlayback = null;
+var samplePlaybackStart = null;
+
+function recordingTiming(){
+  return JSON.stringify([state.stepCount, state.bpm, state.tempoMap, state.midiTempos, state.midiMeters]);
+}
 
 function schedulerTick(){
   if (!playing) return;
+  if (rangePlayback && rangePlayback.timing !== recordingTiming()){
+    stopPlay();
+    return;
+  }
   if (countingIn){
     // カウント中の停止で楽曲の発音が残らないよう、開始時刻まで待つ。
-    if (ctx.currentTime < nextTime) return;
+    if (ctx.currentTime < nextTime - (rangePlayback ? 0.06 : 0)) return;
     countingIn = false;
-    nextTime = ctx.currentTime;
+    if (!rangePlayback) nextTime = ctx.currentTime;
     $('btnPlay').textContent = '▶ 再生中…';
     setStatus('再生中です。');
     syncAutomationControls();
@@ -6636,9 +7117,29 @@ function schedulerTick(){
     schedulePerformance();
     return;
   }
-  var start = loopStartTick(), end = loopEndTick();
-  if (currentTick < start || currentTick >= end) currentTick = start;
+  var range = rangePlayback?.range;
+  var start = range?.firstTick ?? loopStartTick(), end = range?.endTick ?? loopEndTick();
+  if (!range && (currentTick < start || currentTick >= end)) currentTick = start;
   while (nextTime < ctx.currentTime + 0.12){
+    if (range && currentTick >= end){
+      if (!rangePlayback.loop) return;
+      drumLoopPass++;
+      currentTick = start;
+      nextTime = referenceStartTime + drumLoopPass * (range.end - range.start);
+      if (nextTime >= ctx.currentTime + 0.12) return;
+    }
+    if (range && !Number.isInteger(currentTick)){
+      var tick = Math.floor(currentTick);
+      var time = nextTime - secondsBetweenTicks(state, tick, currentTick);
+      audibleTracks(state).forEach(function(track){
+        if (track.type === 'sample' && !track.frozen) scheduleSampleTimeline(ctx, graph, track, tick, time, state, start, end, range);
+      });
+      scheduledPositions.push({ tick: currentTick, time: nextTime, pass: drumLoopPass });
+      markPosition(currentTick);
+      nextTime += secondsBetweenTicks(state, currentTick, Math.min(end, Math.ceil(currentTick)));
+      currentTick = Math.ceil(currentTick);
+      continue;
+    }
     if (state.metronome.enabled) scheduleMeterClick(currentTick, nextTime, end);
     scheduleAutomation(graph, currentTick, nextTime);
     scheduleMidiAutomation(graph, currentTick, nextTime, state);
@@ -6646,23 +7147,24 @@ function schedulerTick(){
     var tracks = audibleTracks(state);
     scheduleDucking(ctx, graph, currentTick, nextTime, state, tracks, new Set(tracks), start, end, drumLoopPass);
     scheduleTick(ctx, graph, currentTick, nextTime, state, tracks, start, end,
-      aiComparison?.playB ? aiComparison : null, drumLoopPass);
+      aiComparison?.playB ? aiComparison : null, drumLoopPass, null, range);
+    samplePlaybackStart = null;
     scheduledPositions.push({ tick: currentTick, time: nextTime, pass: drumLoopPass });
     observeTakePosition(audiblePosition(ctx.currentTime));
     markPosition(currentTick);
-    nextTime += secondsBetweenTicks(state, currentTick, currentTick + 1);
+    nextTime += secondsBetweenTicks(state, currentTick, Math.min(end, currentTick + 1));
     currentTick++;
-    if (currentTick === end){
+    if (!range && currentTick === end){
       currentTick = start;
       drumLoopPass++;
     }
   }
 }
-async function startPlay(){
+async function startPlay(recording = null){
   stopAiCompositionPreview();
   stopTakePreview();
   ensureCtx();
-  if (playing) return;
+  if (playing || (sampleCapture?.range && sampleCapture !== recording)) return;
   if (state.tracks.some(usesTrackInserts)){
     var request = ++transportStartRequest;
     var ready = await liveTrackInserts;
@@ -6679,6 +7181,9 @@ async function startPlay(){
   currentTick = pendingSeek ?? loopStartTick();
   pendingSeek = null;
   if (currentTick < loopStartTick() || currentTick >= loopEndTick()) currentTick = loopStartTick();
+  rangePlayback = recording;
+  if (recording) currentTick = recording.range.firstTick;
+  samplePlaybackStart = currentTick;
   nextTime = ctx.currentTime + 0.06;
   // クリックはライブ再生専用。書き出しに使うグラフには接続しない。
   connectMetronome();
@@ -6694,6 +7199,7 @@ async function startPlay(){
     nextTime += secondsBetweenTicks(state, first, first + meter.numerator * beatTicks);
   }
   referenceStartTime = nextTime;
+  if (recording) armRangeRecording(recording, nextTime);
   setLoudnessSession(nextTime);
   startReference(nextTime);
   if (reference) syncReferenceMonitor();
@@ -6709,6 +7215,9 @@ async function startPlay(){
   setStatus(countingIn ? 'カウントイン中です。' : '再生中です。');
 }
 function stopPlay(){
+  if (sampleCapture?.range && !sampleCapture.stopping) stopRangeRecording(sampleCapture);
+  rangePlayback = null;
+  samplePlaybackStart = null;
   finishTakeRecording();
   stopTakePreview();
   ++transportStartRequest;
@@ -9010,8 +9519,11 @@ function pitchedSnapshot(track){
            ...(track.instrumentTone && { instrumentTone: { ...track.instrumentTone } }) };
 }
 function projectSnapshot(project = state){
+  var recordingTrack = project === state ? project.tracks.indexOf(audioRecordingTarget) : project.audioRecordingTrack ?? -1;
   return {
     stepCount: project.stepCount,
+    ...(project.audioRecording && { audioRecording: { ...project.audioRecording } }),
+    ...(recordingTrack >= 0 && { audioRecordingTrack: recordingTrack }),
     ticksPerStep: TICKS_PER_STEP,
     harmony: Object.assign({}, project.harmony),
     ...(Object.keys(project.chordTrack).length && { chordTrack: structuredClone(project.chordTrack) }),
@@ -9085,6 +9597,7 @@ function projectSnapshot(project = state){
         });
       } else if (track.type === 'sample'){
         data.sample = track.sample;
+        if (track.audioLayers?.length) data.audioLayers = copyAudioLayers(track.audioLayers);
         data.pitchCorrection = { ...track.pitchCorrection };
         if (track.sampleEdit) data.sampleEdit = { ...track.sampleEdit };
         data.hits = Object.assign({}, track.hits);
@@ -9115,6 +9628,11 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p, definitions = loadedPlugins){
+  if (sampleCapture?.range){
+    finishSampleCapture(sampleCapture, '録音をキャンセルしました。');
+    stopPlay();
+  }
+  state.audioRecording = p.audioRecording && { ...p.audioRecording };
   state.plugins = (p.plugins ?? []).map(copyPluginReference);
   loadedPlugins = new Map(state.plugins.filter(ref => definitions.has(ref.id))
     .map(ref => [ref.id, definitions.get(ref.id)]));
@@ -9255,6 +9773,7 @@ function applyProject(p, definitions = loadedPlugins){
       });
     } else if (track.type === 'sample'){
       track.sample = saved.sample;
+      if (saved.audioLayers) track.audioLayers = copyAudioLayers(saved.audioLayers);
       if (saved.pitchCorrection) track.pitchCorrection = { ...saved.pitchCorrection };
       if (saved.sampleEdit) track.sampleEdit = { ...saved.sampleEdit };
       track.hits = Object.assign({}, saved.hits);
@@ -9278,6 +9797,7 @@ function applyProject(p, definitions = loadedPlugins){
   setShortcutTrack(null);
   $('tracks').replaceChildren();
   $('repeatTrack').value = 'all';
+  audioRecordingTarget = state.tracks[p.audioRecordingTrack] ?? null;
   state.tracks.forEach(mountTrack);
   syncPlugins();
   syncTrackList();
@@ -9526,6 +10046,8 @@ function recordEdit(entry){
   if (sameComparison && samePlugins && before.drumKits === after.drumKits && historyJson(before) === historyJson(after) && before.tracks.every(function(track, index){
     var next = after.tracks[index];
     return track.sample === next.sample && track.frozen === next.frozen && track.drumKit === next.drumKit &&
+      (track.audioLayers ?? []).every((layer, i) => layer.takes.every((take, j) =>
+        take.sample === next.audioLayers[i].takes[j].sample)) &&
       (!track.keymap || track.keymap.every(function(zone, i){ return zone.sample === next.keymap[i].sample; }));
   })) return;
   undoStack.push(entry);
@@ -9664,6 +10186,7 @@ async function renderProjectList(){
       try {
         var record = await projectStorage('readonly', function(store){ return store.get(name); });
         if (!record) throw new Error('保存データが見つかりません。');
+        validateAudioRecording(record.project);
         validateLyrics(record.project.lyrics);
         validateProjectComments(record.project.comments);
         validateVideoProject(record.project);
@@ -9957,6 +10480,7 @@ function validateProject(project){
   }
   validateTrackFolders(project);
   validateLyrics(project.lyrics);
+  validateAudioRecording(project);
   validateProjectComments(project.comments);
   validateVideoProject(project);
   validateProjectPlugins(project);
@@ -10237,7 +10761,12 @@ async function prepareProjectAudio(project){
     }
   }
   for (var track of project.tracks || []){
-    if (track.type === 'sample') await decodeSample(track.sample);
+    if (track.type === 'sample'){
+      await decodeSample(track.sample);
+      for (var layer of track.audioLayers ?? []){
+        for (var take of layer.takes) await decodeSample(take.sample);
+      }
+    }
     if (track.type === 'sampler'){
       for (var zone of track.keymap){
         await decodeSample(zone.sample);
@@ -14661,6 +15190,7 @@ function mountTrack(track){
     editProject(function(){
       track.name = name;
       syncTrackName(track, view);
+      if (track.type === 'sample') syncSampleControls();
       refreshLauncher();
       syncMixerChannels();
       syncRepeatTracks();
@@ -14695,6 +15225,17 @@ function mountTrack(track){
   bindTrackToggle(controls[track.type + 'Solo'], track, 'solo', 'on-s');
   if (track.type === 'sample'){
     mountSampleEditor(track, section.querySelector('.sample-editor'));
+    var audioTakesButton = view.audioTakesButton = document.createElement('button');
+    audioTakesButton.type = 'button';
+    audioTakesButton.textContent = '録音テイクを表示';
+    audioTakesButton.hidden = !track.audioLayers?.length;
+    audioTakesButton.onclick = function(){
+      if (sampleCapture) return;
+      editProject(function(){ audioRecordingTarget = track; });
+      syncSampleControls();
+      $('audioRecordTarget').focus();
+    };
+    section.querySelector('.track-actions').append(audioTakesButton);
     controls.samplePreview.onclick = function(){
       ensureCtx();
       playSample(ctx, graph, track, ctx.currentTime + 0.02, DEFAULT_VELOCITY);
@@ -15374,7 +15915,7 @@ function bindCommandPalette(){
 function canRunSpaceShortcut(active){
   if (active.closest('#btnAddFolder, .track-folder > .row, #launcher, #lyricsTrack, #tempoPanel, #projectSharing, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
-  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnVideoExport, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
+  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnVideoExport, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #audioRecordTakes button, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
 }
 
