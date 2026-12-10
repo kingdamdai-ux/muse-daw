@@ -245,6 +245,7 @@
   .midi-lane input[type=number] { width: 6em; }
   .midi-lane-scroll { overflow-x: auto; }
   .midi-lane canvas { display: block; cursor: crosshair; touch-action: pan-x; }
+  .automation-lane canvas { touch-action: none; }
 .take-editor { margin: 0.5rem 0; }
 .take-controls, .take-pads, .take-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
 .take-pads[hidden] { display: none; }
@@ -1240,6 +1241,31 @@
     <output>—</output>
   </label>
   <span>編集をオンにしてグリッド上の音を選択</span>
+</template>
+
+<template id="automationLaneTemplate">
+  <details class="midi-lane automation-lane">
+    <summary>オートメーションレーン</summary>
+    <div class="row">
+      <label>対象 <select class="automation-target"></select></label>
+      <label>次のポイントまでの補間
+        <select class="automation-interpolation">
+          <option value="linear">直線</option>
+          <option value="bezier">ベジェカーブ</option>
+        </select>
+      </label>
+    </div>
+    <div class="midi-lane-scroll">
+      <canvas height="120" aria-hidden="true"></canvas>
+    </div>
+    <p class="small">クリックでポイントを追加・選択し、四角いハンドルをドラッグして曲線を調整できます。1ステップは3ティックです。</p>
+    <form class="row">
+      <label>位置（ティック） <input class="automation-tick" type="number" min="0" step="1" value="0" required></label>
+      <label>値 <input class="automation-value" type="number" max="1" step="any" required></label>
+      <button type="submit">ポイントを設定</button>
+      <button type="button" class="automation-remove">ポイントを削除</button>
+    </form>
+  </details>
 </template>
 
 <template id="midiLaneTemplate">
@@ -4585,12 +4611,64 @@ var automationWriting = false;
 var automationWriteValues = new WeakMap();
 var scheduledPositions = [];
 
+function automationMinimum(key){
+  return key === 'pan' ? -1 : 0;
+}
+
+function bezierCoordinate(t, start, first, second, end){
+  var reverse = 1 - t;
+  return reverse ** 3 * start + 3 * reverse ** 2 * t * first +
+    3 * reverse * t ** 2 * second + t ** 3 * end;
+}
+
+function automationSegmentValue(a, b, tick){
+  var fraction = (tick - a.tick) / (b.tick - a.tick);
+  if (a.interpolation !== 'bezier') return a.value + (b.value - a.value) * fraction;
+  if (fraction === 0) return a.value;
+  var handles = a.handles;
+  // ベジェ曲線の横軸が再生位置と一致する媒介変数を求める。
+  var low = 0, high = 1;
+  for (var i = 0; i < 24; i++){
+    var t = (low + high) / 2;
+    if (bezierCoordinate(t, 0, handles[0].time, handles[1].time, 1) < fraction) low = t;
+    else high = t;
+  }
+  return bezierCoordinate((low + high) / 2, a.value, handles[0].value, handles[1].value, b.value);
+}
+
 function automationValue(points, tick){
-  var right = points.findIndex(function(point){ return point.tick > tick; });
-  if (right === -1) return points[points.length - 1].value;
-  if (right === 0) return points[0].value;
+  var right = midiTimelinePoint(points, tick);
+  if (!right) return points[0].value;
+  if (right === points.length) return points[right - 1].value;
+  return automationSegmentValue(points[right - 1], points[right], tick);
+}
+
+function scheduleAutomationLane(param, points, tick, time, project, now = time){
+  var right = midiTimelinePoint(points, tick);
   var a = points[right - 1], b = points[right];
-  return a.value + (b.value - a.value) * (tick - a.tick) / (b.tick - a.tick);
+  if (a?.interpolation !== 'bezier' || !b){
+    param.setValueAtTime(a && b ? automationSegmentValue(a, b, tick) : (a ?? b).value, now);
+    return;
+  }
+  function sampleTime(offset){
+    return time + secondsBetweenTicks(project, tick, tick + offset);
+  }
+  // テンポ変更中も音楽上の位置を使い、次のティックやループ境界を越えない。
+  var elapsed = 0;
+  if (now > time){
+    var low = 0, high = 1;
+    for (var i = 0; i < 16; i++){
+      var middle = (low + high) / 2;
+      if (sampleTime(middle) < now) low = middle;
+      else high = middle;
+    }
+    elapsed = (low + high) / 2;
+  }
+  param.setValueAtTime(automationSegmentValue(a, b, tick + elapsed), now);
+  for (var offset of [0.25, 0.5, 0.75, 0.999]){
+    var sample = sampleTime(offset);
+    if (sample > now) param.linearRampToValueAtTime(automationSegmentValue(a, b, tick + offset), sample);
+  }
 }
 
 function midiLaneValue(key, lane, tick){
@@ -4670,7 +4748,9 @@ function scheduleAutomation(g, tick, time, project = state){
   project.tracks.forEach(function(track){
     AUTOMATION_KEYS.forEach(function(key){
       var points = track.automation[key];
-      if (points) g.automationParam(track, key)?.setValueAtTime(automationValue(points, tick), time);
+      if (!points) return;
+      var param = g.automationParam(track, key);
+      if (param) scheduleAutomationLane(param, points, tick, time, project);
     });
   });
 }
@@ -4692,10 +4772,11 @@ function refreshAutomationParam(track, key){
   var position = playing && audiblePosition(now);
   var points = state.automationEnabled && playing && !performanceMode && track.automation[key];
   param.cancelScheduledValues(now);
-  param.setValueAtTime(position && points ? automationValue(points, position.tick) : track[key], now);
+  if (position && points) scheduleAutomationLane(param, points, position.tick, position.time, state, now);
+  else param.setValueAtTime(track[key], now);
   if (points){
     scheduledPositions.forEach(function(next){
-      if (next.time > now) param.setValueAtTime(automationValue(points, next.tick), next.time);
+      if (next.time > now) scheduleAutomationLane(param, points, next.tick, next.time, state);
     });
   }
 }
@@ -4714,7 +4795,8 @@ function setAutomatableValue(track, key, value){
     var index = points.findIndex(function(point){ return point.tick >= position.tick; });
     var point = { tick: position.tick, value: value };
     if (index === -1) points.push(point);
-    else points.splice(index, Number(points[index].tick === point.tick), point);
+    else if (points[index].tick === point.tick) points[index].value = value;
+    else points.splice(index, 0, point);
     var values = automationWriteValues.get(track) || {};
     values[key] = value;
     automationWriteValues.set(track, values);
@@ -4739,6 +4821,7 @@ function stopAutomationWrite(){
 }
 
 function syncAutomationControls(){
+  state.tracks.forEach(track => trackViews.get(track)?.automationLane?.sync());
   var hasCurves = state.tracks.some(function(track){ return !track.frozen && Object.keys(track.automation).length > 0; });
   $('automationEnabled').checked = state.automationEnabled;
   $('btnAutomationWrite').disabled = !state.automationEnabled || performanceMode;
@@ -9330,7 +9413,13 @@ function validAutomation(curves){
         points.every(function(point, index){
           return point && Number.isInteger(point.tick) && inRange(point.tick, 0, MAX_TICKS - 1) &&
             (index === 0 || points[index - 1].tick < point.tick) &&
-            inRange(point.value, key === 'pan' ? -1 : 0, 1);
+            inRange(point.value, automationMinimum(key), 1) &&
+            (point.interpolation === undefined || ['linear', 'bezier'].includes(point.interpolation)) &&
+            (point.handles === undefined ? point.interpolation !== 'bezier' :
+              Array.isArray(point.handles) && point.handles.length === 2 &&
+              point.handles.every(handle => handle && inRange(handle.time, 0, 1) &&
+                inRange(handle.value, automationMinimum(key), 1)) &&
+              point.handles[0].time <= point.handles[1].time);
         });
     });
 }
@@ -10941,6 +11030,7 @@ function syncFreezeControls(track){
   section.querySelector('[name=trackCompressor]').disabled = frozen;
   section.querySelector('.quality-controls').disabled = frozen;
   trackViews.get(track).midiLane?.sync();
+  trackViews.get(track).automationLane?.sync();
   trackViews.get(track).takeEditor?.sync();
   section.querySelectorAll('input[type=range], select:not(.eq-type, .sampler-map select, .drum-kit select), [id$=samplePreview]').forEach(function(control){
     if (!control.closest('.scroll, .velocity-editor, .midi-lane, .midi-effects')) control.disabled = frozen;
@@ -13039,6 +13129,223 @@ function mountSamplerKeymap(track, controls){
   renderKeymap();
 }
 
+function mountAutomationLane(track, view){
+  var editor = $('automationLaneTemplate').content.firstElementChild.cloneNode(true);
+  var target = editor.querySelector('.automation-target');
+  var mode = editor.querySelector('.automation-interpolation');
+  var form = editor.querySelector('form');
+  var tick = form.querySelector('.automation-tick');
+  var value = form.querySelector('.automation-value');
+  var remove = form.querySelector('.automation-remove');
+  var canvas = editor.querySelector('canvas');
+  var drawing = canvas.getContext('2d');
+  var cellWidth = 28, padding = 10;
+  var gesture;
+
+  var labels = { vol: '音量', pan: 'パン', reverbSend: 'リバーブセンド', delaySend: 'ディレイセンド' };
+  AUTOMATION_KEYS.forEach(key => target.add(new Option(labels[key], key)));
+
+  function points(){ return track.automation[target.value] ?? []; }
+  function minimum(){ return automationMinimum(target.value); }
+  function editable(){ return !track.frozen && !freezePending.has(track); }
+  function x(position){ return padding + position / TICKS_PER_STEP * cellWidth; }
+  function y(amount){ return padding + (1 - amount) / (1 - minimum()) * (canvas.height - 2 * padding); }
+  function selection(lane){
+    var index = midiTimelinePoint(lane, tick.valueAsNumber) - 1;
+    return lane[index]?.tick === tick.valueAsNumber ? [lane[index], lane[index + 1]] : [];
+  }
+  function handles(a){
+    return gesture?.point === a ? gesture.handles : a.handles;
+  }
+  function handleX(a, b, handle){ return x(a.tick + (b.tick - a.tick) * handle.time); }
+
+  function draw(){
+    if (!editor.open) return;
+    var width = state.stepCount * cellWidth + 2 * padding;
+    if (canvas.width !== width) canvas.width = width;
+    drawing.fillStyle = '#141e2a';
+    drawing.fillRect(0, 0, width, canvas.height);
+    for (var step = 0; step < state.stepCount; step++){
+      var gridX = x(step * TICKS_PER_STEP);
+      drawing.fillStyle = step % 4 === 0 ? '#435369' : '#293747';
+      drawing.fillRect(gridX, 0, 1, canvas.height);
+      drawing.fillStyle = '#b6c9de';
+      drawing.font = '10px sans-serif';
+      drawing.fillText(step + 1, gridX + 2, canvas.height - 1);
+    }
+
+    var lane = points();
+    var [selected, next] = selection(lane);
+    drawing.strokeStyle = '#68daf4';
+    drawing.lineWidth = 2;
+    drawing.beginPath();
+    drawing.moveTo(0, y(lane[0]?.value ?? track[target.value]));
+    lane.forEach(function(point, index){
+      var a = lane[index - 1];
+      if (a?.interpolation === 'bezier'){
+        var [first, second] = handles(a);
+        drawing.bezierCurveTo(handleX(a, point, first), y(first.value),
+          handleX(a, point, second), y(second.value), x(point.tick), y(point.value));
+      } else {
+        drawing.lineTo(x(point.tick), y(point.value));
+      }
+    });
+    drawing.lineTo(width, y(lane.at(-1)?.value ?? track[target.value]));
+    drawing.stroke();
+
+    if (selected?.interpolation === 'bezier' && next){
+      handles(selected).forEach(function(handle, index){
+        var endpoint = index ? next : selected;
+        var hx = handleX(selected, next, handle), hy = y(handle.value);
+        drawing.strokeStyle = '#f9cf83';
+        drawing.lineWidth = 1;
+        drawing.beginPath();
+        drawing.moveTo(x(endpoint.tick), y(endpoint.value));
+        drawing.lineTo(hx, hy);
+        drawing.stroke();
+        drawing.fillStyle = '#f9cf83';
+        drawing.fillRect(hx - 4, hy - 4, 8, 8);
+      });
+    }
+    lane.forEach(function(point){
+      drawing.fillStyle = point === selected ? '#ffffff' : '#68daf4';
+      drawing.beginPath();
+      drawing.arc(x(point.tick), y(point.value), point === selected ? 5 : 4, 0, 2 * Math.PI);
+      drawing.fill();
+    });
+  }
+
+  function sync(){
+    editor.inert = !editable();
+    tick.max = state.stepCount * TICKS_PER_STEP - 1;
+    if (tick.valueAsNumber > Number(tick.max)) tick.value = tick.max;
+    value.min = minimum();
+    var lane = points();
+    var [selected, next] = selection(lane);
+    mode.value = selected?.interpolation ?? 'linear';
+    mode.disabled = !next;
+    remove.disabled = !selected;
+    if (document.activeElement !== value){
+      value.value = lane.length && tick.validity.valid ? automationValue(lane, tick.valueAsNumber) : track[target.value];
+    }
+    draw();
+  }
+
+  function commit(edit){
+    if (!editable()) return;
+    editProject(function(){
+      edit();
+      refreshAutomationParam(track, target.value);
+      syncAutomationControls();
+    });
+  }
+
+  function setPoint(position, amount){
+    commit(function(){
+      var lane = track.automation[target.value] ??= [];
+      var index = midiTimelinePoint(lane, position);
+      if (lane[index - 1]?.tick === position) lane[index - 1].value = amount;
+      else lane.splice(index, 0, { tick: position, value: amount });
+    });
+  }
+
+  function canvasPosition(event){
+    var bounds = canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - bounds.left) * canvas.width / bounds.width,
+      y: (event.clientY - bounds.top) * canvas.height / bounds.height,
+    };
+  }
+  function amountAt(py){
+    var ratio = (py - padding) / (canvas.height - 2 * padding);
+    return 1 - Math.max(0, Math.min(1, ratio)) * (1 - minimum());
+  }
+
+  canvas.onpointerdown = function(event){
+    if (!editable() || gesture || event.button !== 0) return;
+    var position = canvasPosition(event), lane = points();
+    var [point, next] = selection(lane);
+    if (point?.interpolation === 'bezier' && next){
+      var index = point.handles.findIndex(handle =>
+        Math.hypot(handleX(point, next, handle) - position.x, y(handle.value) - position.y) <= 7);
+      if (index !== -1){
+        canvas.setPointerCapture(event.pointerId);
+        gesture = { pointer: event.pointerId, key: target.value, point, next, index, handles: structuredClone(point.handles) };
+        return;
+      }
+    }
+    var hit = lane.find(point => Math.hypot(x(point.tick) - position.x, y(point.value) - position.y) <= 7);
+    if (hit && hit.tick <= Number(tick.max)){
+      tick.value = hit.tick;
+      sync();
+      return;
+    }
+    var clickedTick = Math.round((position.x - padding) / cellWidth * TICKS_PER_STEP);
+    tick.value = Math.max(0, Math.min(Number(tick.max), clickedTick));
+    setPoint(tick.valueAsNumber, amountAt(position.y));
+  };
+  canvas.onpointermove = function(event){
+    if (gesture?.pointer !== event.pointerId) return;
+    var position = canvasPosition(event);
+    var { point, next, index, handles } = gesture;
+    var time = (position.x - x(point.tick)) / (x(next.tick) - x(point.tick));
+    handles[index] = {
+      time: Math.max(index ? handles[0].time : 0, Math.min(index ? 1 : handles[1].time, time)),
+      value: amountAt(position.y),
+    };
+    gesture.moved = true;
+    draw();
+  };
+  canvas.onpointerup = function(event){
+    if (gesture?.pointer !== event.pointerId) return;
+    if (gesture.moved) canvas.onpointermove(event);
+    var completed = gesture;
+    gesture = null;
+    var [point, next] = selection(points());
+    if (completed.moved && completed.key === target.value && completed.point === point &&
+        completed.next === next && point.interpolation === 'bezier'){
+      commit(() => { point.handles = completed.handles; });
+    }
+    draw();
+  };
+  canvas.onlostpointercapture = function(){
+    gesture = null;
+    draw();
+  };
+  editor.ontoggle = sync;
+  target.onchange = function(){
+    gesture = null;
+    tick.value = 0;
+    sync();
+  };
+  tick.oninput = sync;
+  mode.onchange = function(){
+    var [point, next] = selection(points());
+    if (!next) return;
+    commit(function(){
+      point.interpolation = mode.value;
+      if (mode.value === 'bezier'){
+        point.handles ??= [{ time: 1 / 3, value: point.value }, { time: 2 / 3, value: next.value }];
+      }
+    });
+  };
+  form.onsubmit = function(event){
+    event.preventDefault();
+    setPoint(tick.valueAsNumber, value.valueAsNumber);
+  };
+  remove.onclick = function(){
+    var [point] = selection(points());
+    if (!point) return;
+    commit(function(){
+      var remaining = points().filter(item => item !== point);
+      if (remaining.length) track.automation[target.value] = remaining;
+      else delete track.automation[target.value];
+    });
+  };
+  view.section.appendChild(editor);
+  view.automationLane = { sync };
+}
+
 function mountMidiLane(track, view){
   var editor = $('midiLaneTemplate').content.firstElementChild.cloneNode(true);
   var controller = editor.querySelector('.midi-lane-controller');
@@ -13288,6 +13595,7 @@ function mountTrack(track){
     }
     mountMidiLane(track, view);
   }
+  mountAutomationLane(track, view);
   syncTrackName(track, view);
   $('tracks').appendChild(section);
   syncFreezeControls(track);
