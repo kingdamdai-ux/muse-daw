@@ -2211,6 +2211,7 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
 var PLUGIN_LIMIT = 32;
 var PLUGIN_NAME_LIMIT = 80;
 var PLUGIN_SOURCE_LIMIT = 2048;
+var PLUGIN_BYTES_LIMIT = 1024 * 1024;
 var PLUGIN_TYPES = { effect: 'エフェクト', instrument: '楽器' };
 var loadedPlugins = new Map();
 var reportedPluginErrors = new WeakSet();
@@ -2218,12 +2219,15 @@ var loadingPlugins = false;
 
 class PluginLoadError extends Error {}
 
-function pluginUrl(value){
+function pluginUrl(value, loading = true){
   var url;
   try { url = new URL(value); } catch {}
   if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
       url.href.length > PLUGIN_SOURCE_LIMIT){
     throw new PluginLoadError('HTTPまたはHTTPSのURLを入力してください。');
+  }
+  if (loading && url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)){
+    throw new PluginLoadError('ローカル以外のURLにはHTTPSを使用してください。');
   }
   return url.href;
 }
@@ -2246,10 +2250,14 @@ function validateProjectPlugins(project){
         !['file', 'url'].includes(ref.source.kind)){
       throw new PluginLoadError(error);
     }
-    if (ref.source.kind === 'url') pluginUrl(ref.source.value);
+    if (ref.source.kind === 'url') pluginUrl(ref.source.value, false);
     byId.set(ref.id, ref.type);
   }
-  for (var track of Array.isArray(project.tracks) ? project.tracks : []){
+  var tracks = project.tracks ?? [
+    { ...project.synth, type: 'synth' },
+    { ...project.bass, type: 'bass' },
+  ];
+  for (var track of Array.isArray(tracks) ? tracks : []){
     var chain = track?.pluginEffects;
     if (chain !== undefined && (!Array.isArray(chain) || chain.length > PLUGIN_LIMIT ||
         new Set(chain).size !== chain.length || !chain.every(id => byId.get(id) === 'effect'))){
@@ -2259,6 +2267,36 @@ function validateProjectPlugins(project){
         (!supportsMidiLanes(track) || byId.get(track.pluginInstrument) !== 'instrument')){
       throw new PluginLoadError('トラックの楽器プラグインの設定が不正です。');
     }
+  }
+}
+
+async function fetchPluginScript(value, controller){
+  var url = pluginUrl(value);
+  var response;
+  try {
+    // ブラウザーはリダイレクト先を事前に確認できないため、転送を追跡しない。
+    response = await fetch(url, { credentials: 'omit', redirect: 'manual', signal: controller.signal });
+    if (response.type === 'opaqueredirect' || response.redirected){
+      throw new PluginLoadError('リダイレクトされない配信元のURLを入力してください。');
+    }
+    if (!response.ok || !response.body) throw new Error();
+    pluginUrl(response.url);
+    if (Number(response.headers.get('Content-Length')) > PLUGIN_BYTES_LIMIT){
+      throw new PluginLoadError('プラグインJSは1 MiB以下にしてください。');
+    }
+    var chunks = [], bytes = 0;
+    var reader = response.body.getReader();
+    for (var { value: chunk, done } = await reader.read(); !done; ({ value: chunk, done } = await reader.read())){
+      bytes += chunk.byteLength;
+      if (bytes > PLUGIN_BYTES_LIMIT) throw new PluginLoadError('プラグインJSは1 MiB以下にしてください。');
+      chunks.push(chunk);
+    }
+    controller.signal.throwIfAborted();
+    return new Blob(chunks, { type: 'text/javascript' });
+  } catch (error){
+    controller.abort();
+    if (error instanceof PluginLoadError) throw error;
+    throw new PluginLoadError('URLから取得できませんでした。URLと配信元のCORS設定を確認してください。', { cause: error });
   }
 }
 
@@ -2274,19 +2312,9 @@ async function readPlugin(source, file){
       }, 10000);
     });
     var module = await Promise.race([deadline, (async function(){
-      if (file){
-        url = URL.createObjectURL(new Blob([file], { type: 'text/javascript' }));
-        return import(url);
-      }
-      try {
-        var response = await fetch(source.value, { credentials: 'omit', signal: controller.signal });
-        if (!response.ok) throw new PluginLoadError();
-        var script = await response.blob();
-        controller.signal.throwIfAborted();
-        url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
-      } catch {
-        throw new PluginLoadError('URLから取得できませんでした。URLと配信元のCORS設定を確認してください。');
-      }
+      if (file?.size > PLUGIN_BYTES_LIMIT) throw new PluginLoadError('プラグインJSは1 MiB以下にしてください。');
+      var script = file ? new Blob([file], { type: 'text/javascript' }) : await fetchPluginScript(source.value, controller);
+      url = URL.createObjectURL(script);
       return import(url);
     })()]);
     var plugin = module.default;
@@ -2333,7 +2361,7 @@ function playPluginVoice(context, plugin, dest, midi, time, duration, velocity){
   if (!(voice instanceof AudioScheduledSourceNode) || voice.context !== context || !voice.numberOfOutputs){
     throw new PluginLoadError('createVoice は未再生の AudioScheduledSourceNode を返してください。');
   }
-  voice.onended = () => voice.disconnect();
+  voice.addEventListener('ended', () => voice.disconnect(), { once: true });
   voice.start(time);
   if (duration !== null) voice.stop(time + duration);
   voice.connect(dest);
@@ -2351,6 +2379,26 @@ function reportPluginError(plugin, error){
 
 function activePlugin(project, definitions, id){
   if (id && project.plugins?.some(ref => ref.id === id && ref.enabled)) return definitions.get(id);
+}
+
+function snapshotRenderPlugins(project){
+  return {
+    definitions: new Map((project.plugins ?? []).filter(ref => ref.enabled && loadedPlugins.has(ref.id))
+      .map(ref => [ref.id, loadedPlugins.get(ref.id)])),
+    bypassed: new Set(),
+  };
+}
+
+function pluginBypassStatus(renderPlugins){
+  var names = [...renderPlugins.bypassed];
+  return names.length ? ' プラグインをバイパスしました（' + names.join('、') + '）。' : '';
+}
+
+function removeTrackPluginEffect(track, id){
+  if (!track.pluginEffects?.includes(id)) return;
+  var remaining = track.pluginEffects.filter(item => item !== id);
+  if (remaining.length) track.pluginEffects = remaining;
+  else delete track.pluginEffects;
 }
 
 function trackUsesPlugin(track, id){
@@ -2381,7 +2429,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   var plugin = g.getPlugin(track.pluginInstrument);
   if (plugin){
     try { return playPluginVoice(c, plugin, dest, midi, time, duration, velocity); }
-    catch (error){ reportPluginError(plugin, error); }
+    catch (error){ g.onPluginError(plugin, error); }
   }
   if (track.type === 'sampler'){
     var zone = samplerZone(track.keymap, midi);
@@ -2805,10 +2853,17 @@ async function loadTrackInserts(c){
   }
 }
 
-function buildGraph(c, withMeters = false, project = state, routing = 'mix', insertsReady = false){
-  var renderPlugins = withMeters ? null : new Map(loadedPlugins);
+function buildGraph(c, withMeters = false, project = state, routing = 'mix', insertsReady = false, renderPlugins = null){
   function getPlugin(id){
-    return activePlugin(project, renderPlugins ?? loadedPlugins, id);
+    return renderPlugins ? renderPlugins.definitions.get(id) : activePlugin(project, loadedPlugins, id);
+  }
+  function onPluginError(plugin, error){
+    if (!renderPlugins){
+      reportPluginError(plugin, error);
+      return;
+    }
+    if (!renderPlugins.bypassed.has(plugin.name)) console.error(error);
+    renderPlugins.bypassed.add(plugin.name);
   }
   var maximizer = null;
   var bypassMaster = routing !== 'mix';
@@ -3022,7 +3077,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
         tail = node;
         channel.pluginNodes.push(node);
       } catch (error){
-        reportPluginError(plugin, error);
+        onPluginError(plugin, error);
       }
     }
     tail.connect(channel.pluginOutput);
@@ -3220,7 +3275,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
   }
   syncTracks();
   applyFx();
-  return { inputs: inputs, getPlugin, syncTracks: syncTracks, applyFx: applyFx,
+  return { inputs: inputs, getPlugin, onPluginError, syncTracks: syncTracks, applyFx: applyFx,
            setInsertErrorHandler(handler){ onInsertError = handler; },
            enableTrackInserts(){
              insertsReady = true;
@@ -11079,10 +11134,12 @@ async function toggleTrackFreeze(track){
     var project = Object.assign({}, state, { tracks: [renderedTrack] });
     var signature = JSON.stringify({ ...track, sample: undefined, keymap: undefined, drumKit: undefined });
     var settings = freezeSettings(project, renderedTrack);
-    var fullRender = renderWav(project, project.tracks, wavDuration(project, project.tracks), 'freeze');
+    var renderPlugins = snapshotRenderPlugins(project);
+    var fullRender = renderWav(project, project.tracks, wavDuration(project, project.tracks), 'freeze', null,
+      project.tracks, renderPlugins);
     var loop = project.loop;
     var loopRender = loop ? renderWav(project, project.tracks,
-      wavDuration(project, project.tracks, loop), 'freeze', loop) : null;
+      wavDuration(project, project.tracks, loop), 'freeze', loop, project.tracks, renderPlugins) : null;
     var [full, region] = await Promise.all([fullRender, loopRender]);
     var frozen = { bpm: project.bpm, midiTempos: project.midiTempos, stepCount: project.stepCount,
       ...(project.tempoMap.length && { tempoMap: project.tempoMap }), wav: await freezeWav(full) };
@@ -11102,7 +11159,7 @@ async function toggleTrackFreeze(track){
     });
     syncTrackList();
     syncMidiStatus();
-    setStatus('「' + track.name + '」をフリーズしました。');
+    setStatus('「' + track.name + '」をフリーズしました。' + pluginBypassStatus(renderPlugins));
   } catch (err){
     setStatus('フリーズに失敗しました。' + err.message);
   } finally {
@@ -11327,7 +11384,8 @@ function wavDuration(project, tracks, loop = null){
   return duration;
 }
 
-async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, triggers = tracks){
+async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, triggers = tracks,
+    renderPlugins = snapshotRenderPlugins(project)){
   var sr = routing !== 'freeze' && routing !== 'analysis' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
   var settings = project.mastering ?? DEFAULT_MASTERING;
   var useMaximizer = routing === 'mix' && settings.maximizer.enabled;
@@ -11336,7 +11394,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
     : useMaximizer ? { ...project, mastering: structuredClone(settings) } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
-  var g = buildGraph(off, false, audioProject, routing, insertsReady);
+  var g = buildGraph(off, false, audioProject, routing, insertsReady, renderPlugins);
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
   var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
   tracks.forEach(function(track){
@@ -11390,15 +11448,17 @@ async function exportMaster(section = null, format = state.audioFormat){
   if (!section) $('btnExport').disabled = true;
   setStatus(label + 'を書き出しています…');
   try {
-    var project = format === 'wav' ? state : { ...state, wavFormat: 'legacy' };
+    var project = { ...state, tracks: state.tracks.map(copyRenderTrack) };
+    if (format !== 'wav') project.wavFormat = 'legacy';
+    var renderPlugins = snapshotRenderPlugins(project);
     var tracks = audibleTracks(project.tracks);
     var range = section ? sectionRange(section, project.stepCount) : null;
     var totalSec = wavDuration(project, tracks, range);
     var wavFormat = project.wavFormat === 'pcm24' ? 'pcm24' : 'pcm16';
     var name = safeExportName(audioExportName() + (section ? '_' + section.name : '')) + '.' + format;
-    var buffer = await renderWav(project, tracks, totalSec, 'mix', range);
+    var buffer = await renderWav(project, tracks, totalSec, 'mix', range, tracks, renderPlugins);
     downloadAudioExport(await encodeAudioExport(buffer, format, wavFormat), name);
-    setStatus(label + 'を書き出しました（' + name + '、約' + totalSec.toFixed(1) + '秒）。');
+    setStatus(label + 'を書き出しました（' + name + '、約' + totalSec.toFixed(1) + '秒）。' + pluginBypassStatus(renderPlugins));
   } catch (err){
     setStatus(label + '書き出しに失敗しました: ' + err.message);
   } finally {
@@ -11478,6 +11538,7 @@ async function exportStems(){
     project.tracks = state.tracks.map(copyRenderTrack);
     tracks = project.tracks.filter(function(track){ return !track.mute; });
     var triggers = tracks;
+    var renderPlugins = snapshotRenderPlugins(project);
     var projectName = safeExportName(audioExportName());
     var totalSec = wavDuration(project, tracks);
     var files = [], directory = [], usedNames = new Set(), offset = 0;
@@ -11490,7 +11551,7 @@ async function exportStems(){
         name = base + '_' + suffix + '.' + format;
       }
       usedNames.add(name.toLowerCase());
-      var buffer = await renderWav(project, [track], totalSec, 'stem', null, triggers);
+      var buffer = await renderWav(project, [track], totalSec, 'stem', null, triggers, renderPlugins);
       // 標準ステムは引き続き浮動小数点でピークを保持する。
       var entry = await zipEntry(name, await encodeAudioExport(buffer, format, wavFormat), offset);
       files.push(entry.file);
@@ -11499,7 +11560,7 @@ async function exportStems(){
     }
 
     downloadAudioExport(finishZip(files, directory, offset), projectName + '_ステム.zip');
-    setStatus('ステムの書き出しが完了しました（' + files.length + 'トラック）。');
+    setStatus('ステムの書き出しが完了しました（' + files.length + 'トラック）。' + pluginBypassStatus(renderPlugins));
   } catch (err){
     setStatus('ステムの書き出しに失敗しました: ' + err.message);
   } finally {
@@ -12172,6 +12233,7 @@ async function applyAutoGain(){
   var signature = historyJson(baseline);
   var analysisTracks = originals.map(copyRenderTrack);
   var project = { ...state, automationEnabled: false };
+  var renderPlugins = snapshotRenderPlugins(project);
   var results = [];
   button.disabled = true;
   status.textContent = 'ピークとRMSを測定中…';
@@ -12180,7 +12242,7 @@ async function applyAutoGain(){
       if (track.frozen && !track.freezeFader) continue;
       track.vol = 1;
       project.tracks = [track];
-      var audio = await renderWav(project, [track], wavDuration(project, [track]), 'analysis');
+      var audio = await renderWav(project, [track], wavDuration(project, [track]), 'analysis', null, [track], renderPlugins);
       var level = measureTrack(audio);
       if (level.peak < 0.0001 || !level.rms) continue;
       var reference = track.frozen ? track.freezeFader : 1;
@@ -12196,7 +12258,7 @@ async function applyAutoGain(){
       return;
     }
     if (!results.length){
-      status.textContent = '調整できる音声がありません。';
+      status.textContent = '調整できる音声がありません。' + pluginBypassStatus(renderPlugins);
       return;
     }
     // 測定したピークの合計を使い、ドライミックスに約 3 dB の余裕を見込む。
@@ -12213,7 +12275,7 @@ async function applyAutoGain(){
     });
     status.textContent = results.length + 'トラックの初期音量を調整しました。' +
       (state.automationEnabled && originals.some(function(track){ return !track.frozen && track.automation.vol; })
-        ? ' 音量オートメーションがある区間ではカーブが優先されます。' : '');
+        ? ' 音量オートメーションがある区間ではカーブが優先されます。' : '') + pluginBypassStatus(renderPlugins);
   } catch (err){
     status.textContent = 'オートゲインに失敗しました。' + err.message;
   } finally {
@@ -12796,13 +12858,15 @@ function syncPlugins(){
     remove.textContent = '削除';
     remove.setAttribute('aria-label', ref.name + 'を削除');
     remove.onclick = trackEdit(function(){
+      var tracks = state.tracks.filter(track => trackUsesPlugin(track, ref.id));
+      if (tracks.length) releaseMidiNotes();
+      tracks.forEach(function(track){
+        if (track.pluginInstrument === ref.id) delete track.pluginInstrument;
+        removeTrackPluginEffect(track, ref.id);
+      });
       state.plugins = state.plugins.filter(item => item !== ref);
       loadedPlugins.delete(ref.id);
-      updatePluginTracks(ref.id);
-      state.tracks.forEach(function(track){
-        if (track.pluginInstrument === ref.id) delete track.pluginInstrument;
-        if (track.pluginEffects?.includes(ref.id)) track.pluginEffects = track.pluginEffects.filter(id => id !== ref.id);
-      });
+      tracks.forEach(track => graph?.applyTrackFx(track));
       syncPlugins();
     });
     row.append(label, toggle, ' ', remove);
@@ -12850,9 +12914,9 @@ function bindPlugins(){
         if (target) target.source = source;
         else state.plugins.push({ id, name: plugin.name, type: plugin.type, source, enabled: true });
         loadedPlugins.set(id, plugin);
-        updatePluginTracks(id);
         file.value = input.value = reload.value = '';
         status.textContent = '「' + plugin.name + '」を読み込みました。';
+        updatePluginTracks(id);
         syncPlugins();
       });
     } catch (error){
@@ -12876,6 +12940,7 @@ function mountTrackPlugins(track, editor){
   var add = editor.querySelector('.plugin-effect-add');
   var instrument = editor.querySelector('.plugin-instrument-select');
   instrument.closest('label').hidden = !supportsMidiLanes(track);
+  function editable(){ return !track.frozen && !freezePending.has(track); }
   function label(ref){
     return ref.name + (!loadedPlugins.has(ref.id) ? '（再選択が必要）' : !ref.enabled ? '（無効）' : '');
   }
@@ -12885,18 +12950,20 @@ function mountTrackPlugins(track, editor){
     var available = state.plugins.filter(ref => ref.type === 'effect' && !ids.includes(ref.id));
     select.replaceChildren(...available.map(ref => new Option(label(ref), ref.id)));
     if (available.some(ref => ref.id === selected)) select.value = selected;
-    add.disabled = !!track.frozen || !available.length;
-    select.disabled = !!track.frozen || !available.length;
-    chain.replaceChildren(...ids.map(function(id){
+    add.disabled = !editable() || !available.length;
+    select.disabled = add.disabled;
+    chain.replaceChildren(...ids.flatMap(function(id){
       var ref = state.plugins.find(item => item.id === id);
+      if (!ref) return [];
       var row = document.createElement('li');
       var remove = document.createElement('button');
       remove.type = 'button';
       remove.textContent = 'チェーンから外す';
       remove.setAttribute('aria-label', ref.name + 'をチェーンから外す');
-      remove.disabled = !!track.frozen;
+      remove.disabled = !editable();
       remove.onclick = trackEdit(function(){
-        track.pluginEffects = ids.filter(item => item !== id);
+        if (!editable()) return;
+        removeTrackPluginEffect(track, id);
         graph?.applyTrackFx(track);
         sync();
       });
@@ -12907,16 +12974,17 @@ function mountTrackPlugins(track, editor){
       instrument.replaceChildren(new Option('内蔵音源', ''), ...state.plugins.filter(ref => ref.type === 'instrument')
         .map(ref => new Option(label(ref), ref.id)));
       instrument.value = track.pluginInstrument ?? '';
-      instrument.disabled = !!track.frozen;
+      instrument.disabled = !editable();
     }
   }
   add.onclick = trackEdit(function(){
-    if (!select.value || track.frozen) return;
+    if (!select.value || !editable()) return;
     track.pluginEffects = [...(track.pluginEffects ?? []), select.value];
     graph?.applyTrackFx(track);
     sync();
   });
   instrument.onchange = trackEdit(function(){
+    if (!editable()) return;
     releaseMidiNotes();
     if (instrument.value) track.pluginInstrument = instrument.value;
     else delete track.pluginInstrument;
