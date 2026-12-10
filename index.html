@@ -731,6 +731,11 @@
   <section id="chordTrack" tabindex="-1" aria-labelledby="chordTrackTitle">
     <details id="chordTrackPanel" open>
       <summary><h2 id="chordTrackTitle">コードトラック</h2></summary>
+      <div class="row">
+        <label for="chordTarget">コードトラックの対象</label>
+        <select id="chordTarget"></select>
+        <button id="btnPlaceTrackChords" type="button" hidden>ピアノロールに三和音を配置</button>
+      </div>
       <div id="chordLane" class="chord-lane" role="group" aria-label="小節ごとのコード"></div>
       <div class="row">
         <label for="chordStart">開始小節</label>
@@ -8371,8 +8376,16 @@ function validChordBar(bar, steps){
   return Number.isInteger(bar) && inRange(bar, 1, barCount(steps));
 }
 
+function supportsChordTrack(track){
+  return track?.type === 'synth' || track?.type === 'bass';
+}
+
 function chordEditable(track){
-  return track && ['synth', 'bass'].includes(track.type) && !track.frozen && !freezePending.has(track);
+  return supportsChordTrack(track) && !track.frozen && !freezePending.has(track);
+}
+
+function effectiveChord(track, bar){
+  return track?.chordTrack?.[bar] ?? state.chordTrack[bar];
 }
 
 function accompanimentNotes(track, bar, chord, style){
@@ -8410,7 +8423,7 @@ function updateAccompaniment(track, bar, style, regenerate = false){
     delete track.noteLengths[note.key];
     return false;
   });
-  var next = accompanimentNotes(track, bar, state.chordTrack[bar], style).map(function(note, index){
+  var next = accompanimentNotes(track, bar, effectiveChord(track, bar), style).map(function(note, index){
     if ((!regenerate && detached[index]) || Object.hasOwn(track.notes, note.key)) return null;
     track.notes[note.key] = DEFAULT_VELOCITY;
     (track.noteLengths ??= {})[note.key] = note.length;
@@ -8426,9 +8439,40 @@ function refreshAccompaniment(track, bars){
   if (affected.length) refreshTrackGrid(track);
 }
 
-function setBarChord(bar, chord){
-  if (chord) state.chordTrack[bar] = chord;
-  else delete state.chordTrack[bar];
+function setBarChord(track, bar, chord){
+  var entries = track ? (track.chordTrack ??= {}) : state.chordTrack;
+  if (chord) entries[bar] = chord;
+  else delete entries[bar];
+}
+
+function refreshChordAccompaniment(target, bars){
+  state.tracks.forEach(function(track){
+    if (target === track) refreshAccompaniment(track, bars);
+    else if (!target) refreshAccompaniment(track, bars.filter(bar => !track.chordTrack?.[bar]));
+  });
+}
+
+function chordTarget(){
+  return $('chordTarget').selectedOptions[0]?.track;
+}
+
+function selectChordTarget(track){
+  $('chordTarget').value = track ? String(state.tracks.indexOf(track)) : '';
+  chordStatus('');
+  refreshChordLane();
+}
+
+function syncChordTargets(previous = chordTarget()){
+  var select = $('chordTarget');
+  select.replaceChildren(new Option('共通コードトラック', ''));
+  state.tracks.forEach(function(track, index){
+    if (!supportsChordTrack(track)) return;
+    var option = new Option(track.name + (chordEditable(track) ? '' : '（フリーズ中）'), index);
+    option.track = track;
+    select.add(option);
+    if (track === previous) option.selected = true;
+  });
+  refreshChordLane();
 }
 
 function chordStatus(message){
@@ -8437,6 +8481,12 @@ function chordStatus(message){
 
 function refreshChordLane(){
   var lane = $('chordLane');
+  var target = chordTarget();
+  var editable = !target || chordEditable(target);
+  var place = $('btnPlaceTrackChords');
+  place.hidden = !target;
+  place.disabled = !editable;
+  $('btnChordPreset').disabled = !editable;
   var bars = barCount(state.stepCount);
   lane.replaceChildren();
   for (let bar = 1; bar <= bars; bar++){
@@ -8448,16 +8498,20 @@ function refreshChordLane(){
     const root = document.createElement('select');
     root.id = label.htmlFor;
     root.setAttribute('aria-label', bar + '小節のルート音');
-    root.add(new Option('コードなし', ''));
+    root.add(new Option('', ''));
+    root.disabled = !editable;
     NOTE_NAMES.forEach((name, index) => root.add(new Option(name, index)));
     const type = document.createElement('select');
     type.setAttribute('aria-label', bar + '小節のコードタイプ');
     Object.entries(CHORD_TYPES).forEach(([key, value]) => type.add(new Option(value.label, key)));
     function sync(){
-      var chord = state.chordTrack[bar];
+      var chord = (target ? target.chordTrack : state.chordTrack)?.[bar];
+      var shared = state.chordTrack[bar];
+      root.options[0].textContent = !target ? 'コードなし' : shared ?
+        '共通（' + NOTE_NAMES[shared.root] + CHORD_TYPES[shared.type].suffix + '）' : '共通（コードなし）';
       root.value = chord?.root ?? '';
-      type.value = chord?.type ?? 'major';
-      type.disabled = !chord;
+      type.value = chord?.type ?? shared?.type ?? 'major';
+      type.disabled = !editable || !chord;
     }
     function change(){
       var chord = root.value === '' ? null : { root: Number(root.value), type: type.value };
@@ -8467,8 +8521,8 @@ function refreshChordLane(){
         return;
       }
       editProject(function(){
-        setBarChord(bar, chord);
-        state.tracks.forEach(track => refreshAccompaniment(track, [bar]));
+        setBarChord(target, bar, chord);
+        refreshChordAccompaniment(target, [bar]);
       });
       sync();
       chordStatus(bar + '小節のコードを更新しました。');
@@ -8485,6 +8539,7 @@ function refreshChordLane(){
 }
 
 function syncAccompanimentTargets(){
+  syncChordTargets();
   var select = $('accompanimentTarget');
   var previous = select.selectedOptions[0]?.track;
   select.replaceChildren();
@@ -8504,7 +8559,14 @@ function syncAccompanimentTargets(){
 }
 
 function bindChordTrack(){
+  $('chordTarget').onchange = function(){ selectChordTarget(chordTarget()); };
+  $('btnPlaceTrackChords').onclick = trackEdit(function(){
+    var track = chordTarget();
+    if (chordEditable(track)) placeTrackChords(track, $('chordStatus'));
+  });
   $('btnChordPreset').onclick = function(){
+    var target = chordTarget();
+    if (target && !chordEditable(target)) return;
     var start = $('chordStart').valueAsNumber;
     var preset = PROGRESSIONS.find(preset => preset.id === state.harmony.progression);
     if (!validChordBar(start, state.stepCount) || !preset ||
@@ -8519,10 +8581,14 @@ function bindChordTrack(){
       state.stepCount = Math.max(previousSteps, bars.at(-1) * DEFAULT_STEPS);
       if (state.stepCount !== previousSteps){
         resizeArrangement();
-        if (previousSteps % DEFAULT_STEPS && !bars.includes(barCount(previousSteps))) bars.push(barCount(previousSteps));
       }
-      chords.forEach((chord, index) => setBarChord(bars[index], chord));
-      state.tracks.forEach(track => refreshAccompaniment(track, bars));
+      chords.forEach((chord, index) => setBarChord(target, bars[index], chord));
+      if (state.stepCount !== previousSteps && previousSteps % DEFAULT_STEPS){
+        var partialBar = barCount(previousSteps);
+        state.tracks.forEach(track => refreshAccompaniment(track, [partialBar]));
+        bars = bars.filter(bar => bar !== partialBar);
+      }
+      refreshChordAccompaniment(target, bars);
       refreshSequence();
     });
     chordStatus(start + '〜' + (start + chords.length - 1) + '小節にプリセットを設定しました。');
@@ -8544,7 +8610,7 @@ function bindChordTrack(){
       return;
     }
     var bars = Array.from({ length: end - start + 1 }, (_, index) => start + index);
-    if (!bars.some(bar => state.chordTrack[bar])){
+    if (!bars.some(bar => effectiveChord(track, bar))){
       chordStatus('指定した範囲にコードを設定してください。');
       return;
     }
@@ -8558,10 +8624,14 @@ function bindChordTrack(){
 
 function resizeChordTrack(){
   var bars = barCount(state.stepCount);
-  Object.keys(state.chordTrack).forEach(function(bar){
-    if (Number(bar) > bars) delete state.chordTrack[bar];
-  });
+  function trim(entries){
+    Object.keys(entries).forEach(function(bar){
+      if (Number(bar) > bars) delete entries[bar];
+    });
+  }
+  trim(state.chordTrack);
   state.tracks.forEach(function(track){
+    if (track.chordTrack) trim(track.chordTrack);
     if (!track.accompaniment) return;
     var affected = Object.keys(track.accompaniment).map(Number);
     affected.forEach(function(bar){
@@ -8571,6 +8641,24 @@ function resizeChordTrack(){
     });
     refreshAccompaniment(track, affected.filter(bar => bar <= bars));
   });
+}
+
+function placeTrackChords(track, status){
+  var added = 0, hasChords = false;
+  for (var bar = 1; bar <= barCount(state.stepCount); bar++){
+    var chord = effectiveChord(track, bar);
+    if (!chord) continue;
+    hasChords = true;
+    accompanimentNotes(track, bar, chord, 'pad').slice(0, 3).forEach(function(note){
+      if (Object.hasOwn(track.notes, note.key)) return;
+      track.notes[note.key] = DEFAULT_VELOCITY;
+      (track.noteLengths ??= {})[note.key] = note.length;
+      added++;
+    });
+  }
+  if (added) refreshTrackGrid(track);
+  status.textContent = added ? added + '音を配置しました。' : hasChords ?
+    'このコード進行はすでに配置されています。' : 'コードトラックにコードを設定してください。';
 }
 
 function placeChordProgression(track, status){
@@ -10113,6 +10201,7 @@ function projectSnapshot(project = state, clone = structuredClone){
       } else {
         Object.assign(data, pitchedSnapshot(track));
         if (track.bassGeneration) data.bassGeneration = clone(track.bassGeneration);
+        if (Object.keys(track.chordTrack ?? {}).length) data.chordTrack = clone(track.chordTrack);
         if (track.accompaniment) data.accompaniment = clone(track.accompaniment);
         if (track.type === 'sampler') data.keymap = track.keymap;
         if (track.type === 'synth') Object.assign(data, { waveform: track.waveform, octave: track.octave });
@@ -10137,6 +10226,7 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p, definitions = loadedPlugins){
+  var chordTargetIndex = state.tracks.indexOf(chordTarget());
   masterBefore = null;
   masterPreview = null;
   if (sampleCapture?.range){
@@ -10292,6 +10382,7 @@ function applyProject(p, definitions = loadedPlugins){
     } else {
       track.notes = restoreNotes(saved, tickScale);
       if (saved.bassGeneration) track.bassGeneration = structuredClone(saved.bassGeneration);
+      if (saved.chordTrack) track.chordTrack = structuredClone(saved.chordTrack);
       if (saved.accompaniment) track.accompaniment = structuredClone(saved.accompaniment);
       if (saved.noteLengths) track.noteLengths = { ...saved.noteLengths };
       if (track.type === 'sampler') track.keymap = saved.keymap;
@@ -10313,6 +10404,7 @@ function applyProject(p, definitions = loadedPlugins){
   state.tracks.forEach(mountTrack);
   syncPlugins();
   syncTrackList();
+  selectChordTarget(supportsChordTrack(state.tracks[chordTargetIndex]) ? state.tracks[chordTargetIndex] : null);
   refreshAutomation();
   syncControls();
   refreshMasterAudition(false);
@@ -11560,6 +11652,10 @@ function validateChordTrack(project, steps){
   }
   if (!Array.isArray(project.tracks)) return;
   project.tracks.forEach(function(track){
+    if (track?.chordTrack !== undefined &&
+        (!supportsChordTrack(track) || !validBars(track.chordTrack, validChord))){
+      throw new Error('楽器別コードトラックのコードまたは小節範囲が不正です。');
+    }
     if (track?.accompaniment === undefined) return;
     if (!['synth', 'bass'].includes(track.type) || !validBars(track.accompaniment, function(entry, bar){
       if (!entry || !ACCOMPANIMENT_STYLES.includes(entry.style) || !Array.isArray(entry.notes) ||
@@ -12938,7 +13034,7 @@ function mountBassGenerator(track, editor){
       status.textContent = 'コードトラックの範囲内で開始小節と小節数を選んでください。';
       return;
     }
-    var chords = useSaved ? saved.chords : Array.from({ length: bars.valueAsNumber }, (_, i) => state.chordTrack[start + i] ?? null);
+    var chords = useSaved ? saved.chords : Array.from({ length: bars.valueAsNumber }, (_, i) => effectiveChord(track, start + i) ?? null);
     const settings = { start, bpm: bpm.valueAsNumber, chords: structuredClone(chords) };
     if (!validBassGeneration(settings)){
       status.textContent = '選んだ範囲にコードを設定し、有効なBPMを入力してください。';
@@ -16451,7 +16547,22 @@ function mountTrack(track){
     var chordControls = $('chordControls').content.firstElementChild.cloneNode(true);
     var place = chordControls.querySelector('button');
     controls.harmonyStatus = chordControls.querySelector('[role=status]');
-    place.onclick = trackEdit(function(){ placeChordProgression(track, controls.harmonyStatus); });
+    if (supportsChordTrack(track)){
+      place.onclick = trackEdit(function(){
+        if (chordEditable(track)) placeTrackChords(track, controls.harmonyStatus);
+      });
+      var editChords = document.createElement('button');
+      editChords.type = 'button';
+      editChords.textContent = 'コードトラックを編集';
+      editChords.onclick = function(){
+        $('chordTrackPanel').open = true;
+        selectChordTarget(track);
+        $('chordTarget').focus();
+      };
+      chordControls.prepend(editChords);
+    } else {
+      place.onclick = trackEdit(function(){ placeChordProgression(track, controls.harmonyStatus); });
+    }
     controls[track.type + 'Velocity'].before(chordControls);
     if (track.type === 'sampler') mountSamplerKeymap(track, controls);
     else {
