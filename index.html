@@ -86,6 +86,10 @@
   #lyricsTrack input[type=number]{width:9ch}
   #videoPreview{width:min(100%, 480px);max-height:270px;background:#000;margin:8px 0}
   #videoSync input[type=number]{width:10ch}
+  #pluginList li{margin:6px 0;overflow-wrap:anywhere}
+  .track-plugins{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .track-plugins summary,#plugins summary{cursor:pointer}
+  .track-plugins [hidden]{display:none}
   #videoMarkerLane[hidden]{display:none}
   .video-marker-slot{position:relative;min-height:28px}
   .video-marker{position:absolute;top:0;padding:2px 5px;color:var(--accent2)}
@@ -873,6 +877,15 @@
           <div class="eq-bands"></div>
         </fieldset>
       </details>
+      <details class="track-plugins">
+        <summary>プラグイン</summary>
+        <div class="row">
+          <label class="ctl">楽器 <select class="plugin-instrument-select"></select></label>
+          <label class="ctl">エフェクト <select class="plugin-effect-select"></select></label>
+          <button type="button" class="plugin-effect-add">チェーンに追加</button>
+        </div>
+        <ol class="plugin-chain"></ol>
+      </details>
       <details class="track-inserts">
         <summary>ディストーション／ビットクラッシャー／フェイザー</summary>
       </details>
@@ -956,6 +969,25 @@
     </div>
     <div class="status" id="projectFileStatus" role="status"></div>
     <ul id="projectList"></ul>
+  </section>
+
+  <section id="plugins" aria-labelledby="pluginsTitle">
+    <details id="pluginManager">
+      <summary id="pluginsTitle">プラグイン</summary>
+      <p>信頼できる提供元のJavaScriptだけを読み込んでください。プラグインはDAWと同じページで実行されます。</p>
+      <p id="pluginRestoreNotice" hidden>保存されたプラグインを使うには、再読み込みの対象を選び、元のJSファイルまたはURLを再選択してください。</p>
+      <form id="pluginForm">
+        <fieldset id="pluginLoader" class="row">
+          <legend>プラグインの読み込み</legend>
+          <label class="ctl">読み込み対象 <select id="pluginReload"></select></label>
+          <label class="ctl">JSファイル <input type="file" id="pluginFile" accept=".js,.mjs,text/javascript"></label>
+          <label class="ctl">JSのURL <input type="text" id="pluginUrl" inputmode="url" maxlength="2048"></label>
+          <button type="submit">プラグインを読み込む</button>
+        </fieldset>
+      </form>
+      <p id="pluginStatus" class="status" role="status"></p>
+      <ul id="pluginList"></ul>
+    </details>
   </section>
 
   <section id="aiPattern" aria-labelledby="aiPatternTitle">
@@ -1770,6 +1802,7 @@ function createEmptyProject(){
     wavFormat: 'legacy',
     automationEnabled: false,
     midiEnabled: false,
+    plugins: [],
     tracks: ['drum', 'synth', 'bass'].map(createTrack),
   };
 }
@@ -2148,7 +2181,182 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
   stopVoices(t + dur + release + 0.03);
 }
 
+/* ---------- JavaScriptプラグイン ---------- */
+var PLUGIN_LIMIT = 32;
+var PLUGIN_NAME_LIMIT = 80;
+var PLUGIN_SOURCE_LIMIT = 2048;
+var PLUGIN_TYPES = { effect: 'エフェクト', instrument: '楽器' };
+var loadedPlugins = new Map();
+var reportedPluginErrors = new WeakSet();
+var loadingPlugins = false;
+
+class PluginLoadError extends Error {}
+
+function pluginUrl(value){
+  var url;
+  try { url = new URL(value); } catch {}
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
+      url.href.length > PLUGIN_SOURCE_LIMIT){
+    throw new PluginLoadError('HTTPまたはHTTPSのURLを入力してください。');
+  }
+  return url.href;
+}
+
+function copyPluginReference({ id, name, type, enabled, source }){
+  return { id, name, type, enabled, source: { kind: source.kind, value: source.value } };
+}
+
+function validateProjectPlugins(project){
+  var refs = project.plugins === undefined ? [] : project.plugins;
+  var error = 'プラグインの参照情報が不正です。';
+  if (!Array.isArray(refs) || refs.length > PLUGIN_LIMIT) throw new PluginLoadError(error);
+  var byId = new Map();
+  for (var ref of refs){
+    if (!ref || typeof ref.id !== 'string' || !/^[a-f0-9]{32}$/.test(ref.id) ||
+        byId.has(ref.id) || typeof ref.name !== 'string' || !ref.name.trim() ||
+        ref.name.length > PLUGIN_NAME_LIMIT || typeof ref.type !== 'string' || !Object.hasOwn(PLUGIN_TYPES, ref.type) ||
+        typeof ref.enabled !== 'boolean' || !ref.source || typeof ref.source.value !== 'string' ||
+        !ref.source.value.trim() || ref.source.value.length > PLUGIN_SOURCE_LIMIT ||
+        !['file', 'url'].includes(ref.source.kind)){
+      throw new PluginLoadError(error);
+    }
+    if (ref.source.kind === 'url') pluginUrl(ref.source.value);
+    byId.set(ref.id, ref.type);
+  }
+  for (var track of Array.isArray(project.tracks) ? project.tracks : []){
+    var chain = track?.pluginEffects;
+    if (chain !== undefined && (!Array.isArray(chain) || chain.length > PLUGIN_LIMIT ||
+        new Set(chain).size !== chain.length || !chain.every(id => byId.get(id) === 'effect'))){
+      throw new PluginLoadError('トラックのエフェクトプラグインの設定が不正です。');
+    }
+    if (track?.pluginInstrument !== undefined &&
+        (!supportsMidiLanes(track) || byId.get(track.pluginInstrument) !== 'instrument')){
+      throw new PluginLoadError('トラックの楽器プラグインの設定が不正です。');
+    }
+  }
+}
+
+async function readPlugin(source, file){
+  var url;
+  var controller = new AbortController();
+  var timeout;
+  try {
+    var deadline = new Promise(function(_, reject){
+      timeout = setTimeout(function(){
+        reject(new PluginLoadError('読み込みがタイムアウトしました。'));
+        controller.abort();
+      }, 10000);
+    });
+    var module = await Promise.race([deadline, (async function(){
+      if (file){
+        url = URL.createObjectURL(new Blob([file], { type: 'text/javascript' }));
+        return import(url);
+      }
+      try {
+        var response = await fetch(source.value, { credentials: 'omit', signal: controller.signal });
+        if (!response.ok) throw new PluginLoadError();
+        var script = await response.blob();
+        controller.signal.throwIfAborted();
+        url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
+      } catch {
+        throw new PluginLoadError('URLから取得できませんでした。URLと配信元のCORS設定を確認してください。');
+      }
+      return import(url);
+    })()]);
+    var plugin = module.default;
+    if (!plugin || typeof plugin.name !== 'string' || !plugin.name.trim() ||
+        plugin.name.trim().length > PLUGIN_NAME_LIMIT || typeof plugin.type !== 'string' ||
+        !Object.hasOwn(PLUGIN_TYPES, plugin.type)){
+      throw new PluginLoadError('名前と種類を指定したプラグインの既定エクスポートが必要です。');
+    }
+    var method = plugin.type === 'effect' ? 'createEffect' : 'createVoice';
+    if (typeof plugin[method] !== 'function') throw new PluginLoadError(method + ' 関数が必要です。');
+    var definition = { name: plugin.name.trim(), type: plugin.type, create: plugin[method] };
+    var probe = new OfflineAudioContext(1, 128, 44100);
+    if (definition.type === 'effect'){
+      var node = createPluginEffect(probe, definition);
+      node.connect(probe.destination);
+      node.disconnect();
+    } else {
+      playPluginVoice(probe, definition, probe.destination, 60, 0, 0.1, DEFAULT_VELOCITY);
+    }
+    return definition;
+  } catch (error){
+    if (error instanceof SyntaxError) throw new PluginLoadError('JavaScriptの構文が不正です。', { cause: error });
+    if (!(error instanceof PluginLoadError)){
+      throw new PluginLoadError('JavaScriptを実行できませんでした。ファイルとプラグインの形式を確認してください。', { cause: error });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    if (url) URL.revokeObjectURL(url);
+  }
+}
+
+function createPluginEffect(context, plugin){
+  var node = plugin.create(context);
+  if (!(node instanceof AudioNode) || node.context !== context ||
+      node.numberOfInputs < 1 || node.numberOfOutputs < 1){
+    throw new PluginLoadError('createEffect は入出力のある AudioNode を返してください。');
+  }
+  return node;
+}
+
+function playPluginVoice(context, plugin, dest, midi, time, duration, velocity){
+  var voice = plugin.create(context, { midi, time, duration, velocity });
+  if (!(voice instanceof AudioScheduledSourceNode) || voice.context !== context || !voice.numberOfOutputs){
+    throw new PluginLoadError('createVoice は未再生の AudioScheduledSourceNode を返してください。');
+  }
+  voice.onended = () => voice.disconnect();
+  voice.start(time);
+  if (duration !== null) voice.stop(time + duration);
+  voice.connect(dest);
+  return duration === null ? () => voice.stop(context.currentTime) : undefined;
+}
+
+function reportPluginError(plugin, error){
+  if (reportedPluginErrors.has(plugin)) return;
+  reportedPluginErrors.add(plugin);
+  console.error(error);
+  var message = '「' + plugin.name + '」の処理に失敗したため、プラグインを経由せずに再生します。';
+  $('pluginStatus').textContent = message;
+  setStatus(message);
+}
+
+function activePlugin(project, definitions, id){
+  if (id && project.plugins?.some(ref => ref.id === id && ref.enabled)) return definitions.get(id);
+}
+
+function trackUsesPlugin(track, id){
+  return track.pluginInstrument === id || track.pluginEffects?.includes(id);
+}
+
+function updatePluginTracks(id){
+  var tracks = state.tracks.filter(track => trackUsesPlugin(track, id));
+  if (tracks.length) releaseMidiNotes();
+  var thawed = false;
+  tracks.forEach(function(track){
+    if (track.frozen){
+      delete track.frozen;
+      delete track.freezeFader;
+      refreshAccompaniment(track, Object.keys(track.accompaniment ?? {}));
+      thawed = true;
+      syncFreezeControls(track);
+    }
+    graph?.applyTrackFx(track);
+  });
+  if (thawed){
+    syncTrackList();
+    syncMidiStatus();
+  }
+}
+
 function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false){
+  var plugin = g.getPlugin(track.pluginInstrument);
+  if (plugin){
+    try { return playPluginVoice(c, plugin, dest, midi, time, duration, velocity); }
+    catch (error){ reportPluginError(plugin, error); }
+  }
   if (track.type === 'sampler'){
     var zone = samplerZone(track.keymap, midi);
     if (zone) playSample(c, g, track, time, velocity, zone.sample, dest, gateSample ? duration : null, samplerClipBuffer(zone));
@@ -2572,6 +2780,10 @@ async function loadTrackInserts(c){
 }
 
 function buildGraph(c, withMeters = false, project = state, routing = 'mix', insertsReady = false){
+  var renderPlugins = withMeters ? null : new Map(loadedPlugins);
+  function getPlugin(id){
+    return activePlugin(project, renderPlugins ?? loadedPlugins, id);
+  }
   var maximizer = null;
   var bypassMaster = routing !== 'mix';
   var mix = c.createGain();
@@ -2718,6 +2930,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     var sources = track.type === 'drum' ? track.parts : [track];
     var eqInput = c.createGain();
     var equalized = c.createGain();
+    var pluginOutput = c.createGain();
     var quality = createQualityChain(c);
     var dynamics = c.createGain();
     var duck = duckControl(dynamics, mix);
@@ -2725,10 +2938,10 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     if (track.type === 'drum'){
       // パートごとのミックスを維持したまま、ドラム全体を操作する。
       var drumBus = trackInput(track, quality.input);
-      equalized.connect(drumBus.gain);
+      pluginOutput.connect(drumBus.gain);
       inputs.set(track, drumBus);
     } else {
-      equalized.connect(quality.input);
+      pluginOutput.connect(quality.input);
     }
     var sends = {};
     SEND_KEYS.forEach(function(key){
@@ -2763,13 +2976,36 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     });
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
                           output: output, duck: duck, quality: quality, dynamics: dynamics,
-                          sends: sends, midi: midi, bands: [], filters: [] });
+                          sends: sends, midi: midi, bands: [], filters: [], pluginOutput, pluginNodes: [] });
     applyTrackFx(track);
+  }
+
+  function applyPluginEffects(track, channel){
+    var chain = (track.pluginEffects ?? []).map(getPlugin).filter(Boolean);
+    if (channel.pluginChain && chain.length === channel.pluginChain.length &&
+        chain.every((plugin, index) => plugin === channel.pluginChain[index])) return;
+    channel.equalized.disconnect();
+    channel.pluginNodes.forEach(node => node.disconnect());
+    channel.pluginChain = chain;
+    channel.pluginNodes = [];
+    var tail = channel.equalized;
+    for (var plugin of chain){
+      try {
+        var node = createPluginEffect(c, plugin);
+        tail.connect(node);
+        tail = node;
+        channel.pluginNodes.push(node);
+      } catch (error){
+        reportPluginError(plugin, error);
+      }
+    }
+    tail.connect(channel.pluginOutput);
   }
 
   function applyTrackFx(track){
     var channel = channels.get(track);
     if (!channel || channel.frozen) return;
+    applyPluginEffects(track, channel);
     channel.quality.apply(track.quality);
     var settings = track.trackCompressor;
     var compressor = channel.compressor;
@@ -2891,6 +3127,8 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
       channel.eqInput.disconnect();
       channel.inserts?.disconnect();
       channel.equalized.disconnect();
+      channel.pluginNodes.forEach(node => node.disconnect());
+      channel.pluginOutput.disconnect();
       channel.quality.output.disconnect();
       channel.compressor?.disconnect();
       channel.dynamics.disconnect();
@@ -2956,7 +3194,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
   }
   syncTracks();
   applyFx();
-  return { inputs: inputs, syncTracks: syncTracks, applyFx: applyFx,
+  return { inputs: inputs, getPlugin, syncTracks: syncTracks, applyFx: applyFx,
            setInsertErrorHandler(handler){ onInsertError = handler; },
            enableTrackInserts(){
              insertsReady = true;
@@ -8322,6 +8560,7 @@ function projectSnapshot(project = state){
     gridSnap: project.gridSnap,
     loop: project.loop ? Object.assign({}, project.loop) : null,
     sections: project.sections.map(function(section){ return { ...section }; }),
+    ...(project.plugins?.length && { plugins: project.plugins.map(copyPluginReference) }),
     ...(project.lyrics?.length && { lyrics: structuredClone(project.lyrics) }),
     ...(project.videoReference && { videoReference: copyVideoReference(project.videoReference) }),
     ...(project.videoMarkers?.length && { videoMarkers: project.videoMarkers.map(({ name, seconds }) => ({ name, seconds })) }),
@@ -8355,6 +8594,8 @@ function projectSnapshot(project = state){
                    quality: { ...track.quality }, eq: structuredClone(track.eq), inserts: structuredClone(track.inserts), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    trackCompressor: { ...track.trackCompressor }, vol: track.vol, pan: track.pan,
                    automation: structuredClone(track.automation) };
+      if (track.pluginEffects?.length) data.pluginEffects = track.pluginEffects.slice();
+      if (track.pluginInstrument) data.pluginInstrument = track.pluginInstrument;
       if (track.midiEffects) data.midiEffects = structuredClone(track.midiEffects);
       if (track.takes?.length) data.takes = structuredClone(track.takes);
       if (track.comp && Object.keys(track.comp).length) data.comp = { ...track.comp };
@@ -8409,7 +8650,15 @@ function restoreNotes(track, tickScale){
   return restored;
 }
 
-function applyProject(p){
+function applyProject(p, definitions = loadedPlugins){
+  state.plugins = (p.plugins ?? []).map(copyPluginReference);
+  loadedPlugins = new Map(state.plugins.filter(ref => definitions.has(ref.id))
+    .map(ref => [ref.id, definitions.get(ref.id)]));
+  $('pluginReload').value = '';
+  $('pluginFile').value = '';
+  $('pluginUrl').value = '';
+  $('pluginStatus').textContent = '';
+  if (state.plugins.some(ref => !loadedPlugins.has(ref.id))) $('pluginManager').open = true;
   stopTakePreview();
   if (takeRecording){
     takeRecording = null;
@@ -8494,6 +8743,8 @@ function applyProject(p){
     track.eq = normalizeEq(saved.eq);
     track.trackCompressor = { ...DEFAULT_TRACK_COMPRESSOR, ...saved.trackCompressor };
     if (saved.midiEffects !== undefined) track.midiEffects = structuredClone(saved.midiEffects);
+    if (saved.pluginEffects?.length) track.pluginEffects = saved.pluginEffects.slice();
+    if (saved.pluginInstrument) track.pluginInstrument = saved.pluginInstrument;
     if (saved.inserts !== undefined) track.inserts = structuredClone(saved.inserts);
     Object.assign(track.quality, saved.quality);
     track.reverbSend = saved.reverbSend ?? 0;
@@ -8555,6 +8806,7 @@ function applyProject(p){
   $('tracks').replaceChildren();
   $('repeatTrack').value = 'all';
   state.tracks.forEach(mountTrack);
+  syncPlugins();
   syncTrackList();
   refreshAutomation();
   syncControls();
@@ -8785,6 +9037,7 @@ function syncHistoryControls(){
 function historySnapshot(){
   return {
     project: projectSnapshot(),
+    plugins: new Map(loadedPlugins),
     comparison: aiComparison && { ...aiComparison, track: state.tracks.indexOf(aiComparison.track) }
   };
 }
@@ -8795,7 +9048,9 @@ function recordEdit(entry){
   var comparison = entry.comparison;
   var sameComparison = comparison ? aiComparison && comparison.notes === aiComparison.notes :
     !aiComparison;
-  if (sameComparison && before.drumKits === after.drumKits && historyJson(before) === historyJson(after) && before.tracks.every(function(track, index){
+  var samePlugins = entry.plugins.size === loadedPlugins.size &&
+    [...entry.plugins].every(([id, plugin]) => loadedPlugins.get(id) === plugin);
+  if (sameComparison && samePlugins && before.drumKits === after.drumKits && historyJson(before) === historyJson(after) && before.tracks.every(function(track, index){
     var next = after.tracks[index];
     return track.sample === next.sample && track.frozen === next.frozen && track.drumKit === next.drumKit &&
       (!track.keymap || track.keymap.every(function(zone, i){ return zone.sample === next.keymap[i].sample; }));
@@ -8867,7 +9122,7 @@ function restoreHistory(from, to, message){
   var trackType = shortcutTrack?.type;
   to.push(historySnapshot());
   var entry = from.pop();
-  applyProject(entry.project);
+  applyProject(entry.project, entry.plugins);
   state.tracks.forEach(function(track, index){
     if (openTakeEditors[index] && supportsTakes(track)) trackViews.get(track).takeEditor.editor.open = true;
     if (openTrackInserts[index]) trackViews.get(track).section.querySelector('.track-inserts').open = true;
@@ -8938,6 +9193,7 @@ async function renderProjectList(){
         if (!record) throw new Error('保存データが見つかりません。');
         validateLyrics(record.project.lyrics);
         validateVideoProject(record.project);
+        validateProjectPlugins(record.project);
         validateProjectShortcuts(record.project.shortcuts);
         validateMixSnapshots(record.project);
         validateChordTrack(record.project, record.project.stepCount ?? DEFAULT_STEPS);
@@ -8952,7 +9208,7 @@ async function renderProjectList(){
         });
         await prepareProjectAudio(record.project);
         if (request !== projectLoadRequest) return;
-        editProject(function(){ applyProject(record.project); });
+        editProject(function(){ applyProject(record.project, new Map()); });
         resetReferenceForProject();
         $('projectName').value = name;
         setStatus('「' + name + '」を読み込みました。');
@@ -9196,6 +9452,7 @@ function parseProject(json){
   }
   validateLyrics(project.lyrics);
   validateVideoProject(project);
+  validateProjectPlugins(project);
   validateProjectShortcuts(project.shortcuts);
   validateMasterMix(project);
   if (!validMidiTimeline(project.midiTempos, point => Number.isInteger(point.us) && inRange(point.us, 60000, 0xffffff)) ||
@@ -9504,7 +9761,7 @@ async function importProject(file){
     status.textContent = 'JSONのインポートをキャンセルしました。';
     return;
   }
-  editProject(function(){ applyProject(project); });
+  editProject(function(){ applyProject(project, new Map()); });
   resetReferenceForProject();
   status.textContent = 'JSONをインポートしました。';
   restoreProjectShortcuts(project);
@@ -10688,6 +10945,7 @@ function syncFreezeControls(track){
   section.querySelectorAll('input[type=range], select:not(.eq-type, .sampler-map select, .drum-kit select), [id$=samplePreview]').forEach(function(control){
     if (!control.closest('.scroll, .velocity-editor, .midi-lane, .midi-effects')) control.disabled = frozen;
   });
+  trackViews.get(track).syncPlugins();
 }
 
 function freezeSettings(project, track){
@@ -10695,6 +10953,8 @@ function freezeSettings(project, track){
   var groove = grooveSettings(project, track);
   return JSON.stringify([
     track.inserts, track.midiEffects,
+    (project.plugins ?? []).filter(ref => trackUsesPlugin(track, ref.id))
+      .map(ref => [ref.id, ref.enabled, loadedPlugins.has(ref.id)]),
     groove.enabled && groove.amount ? groove : null,
     project.bpm, project.midiTempos, project.tempoMap, grooveSwing(project, track), humanize.enabled && humanize.amount ? humanize : null,
     project.stepCount, project.loop, project.automationEnabled,
@@ -12418,9 +12678,167 @@ function mountMidiEffects(track, section){
   section.querySelector('.track-fx').appendChild(details);
 }
 
+function syncPlugins(){
+  var reload = $('pluginReload');
+  var selected = reload.value;
+  var missing = state.plugins.filter(ref => !loadedPlugins.has(ref.id));
+  reload.replaceChildren(new Option('新規プラグイン', ''), ...missing.map(ref => new Option(ref.name, ref.id)));
+  if (missing.some(ref => ref.id === selected)) reload.value = selected;
+  $('pluginRestoreNotice').hidden = !missing.length;
+  $('pluginList').replaceChildren(...state.plugins.map(function(ref){
+    var row = document.createElement('li');
+    var label = document.createElement('span');
+    var loaded = loadedPlugins.has(ref.id);
+    var status = loaded ? (ref.enabled ? '有効' : '無効') : '再選択が必要';
+    label.textContent = ref.name + '（' + PLUGIN_TYPES[ref.type] + '・' + status + '） ' + ref.source.value + ' ';
+    var toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.textContent = ref.enabled ? '無効化' : '有効化';
+    toggle.disabled = !loaded;
+    toggle.setAttribute('aria-label', ref.name + 'を' + toggle.textContent);
+    toggle.onclick = trackEdit(function(){
+      ref.enabled = !ref.enabled;
+      updatePluginTracks(ref.id);
+      syncPlugins();
+    });
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '削除';
+    remove.setAttribute('aria-label', ref.name + 'を削除');
+    remove.onclick = trackEdit(function(){
+      state.plugins = state.plugins.filter(item => item !== ref);
+      loadedPlugins.delete(ref.id);
+      updatePluginTracks(ref.id);
+      state.tracks.forEach(function(track){
+        if (track.pluginInstrument === ref.id) delete track.pluginInstrument;
+        if (track.pluginEffects?.includes(ref.id)) track.pluginEffects = track.pluginEffects.filter(id => id !== ref.id);
+      });
+      syncPlugins();
+    });
+    row.append(label, toggle, ' ', remove);
+    return row;
+  }));
+  state.tracks.forEach(track => trackViews.get(track)?.syncPlugins());
+}
+
+function bindPlugins(){
+  var form = $('pluginForm');
+  var reload = $('pluginReload');
+  var file = $('pluginFile');
+  var input = $('pluginUrl');
+  var status = $('pluginStatus');
+  reload.onchange = function(){
+    var source = state.plugins.find(ref => ref.id === reload.value)?.source;
+    input.value = source?.kind === 'url' ? source.value : '';
+    file.value = '';
+  };
+  file.onchange = function(){ if (file.files.length) input.value = ''; };
+  input.oninput = function(){ if (input.value) file.value = ''; };
+  form.onsubmit = async function(event){
+    event.preventDefault();
+    if (loadingPlugins) return;
+    var target = state.plugins.find(ref => ref.id === reload.value);
+    var request = projectLoadRequest;
+    var selected = file.files[0];
+    try {
+      if (!target && state.plugins.length >= PLUGIN_LIMIT){
+        throw new Error('プラグインを登録できるのは' + PLUGIN_LIMIT + '件までです。');
+      }
+      if (!selected && !input.value.trim()) throw new Error('JSファイルを選ぶか、URLを入力してください。');
+      var source = selected ? { kind: 'file', value: selected.name } : { kind: 'url', value: pluginUrl(input.value.trim()) };
+      if (source.value.length > PLUGIN_SOURCE_LIMIT) throw new Error('ファイル名が長すぎます。');
+      loadingPlugins = true;
+      $('pluginLoader').disabled = true;
+      status.textContent = 'プラグインを読み込んでいます…';
+      var plugin = await readPlugin(source, selected);
+      if (request !== projectLoadRequest || (target && !state.plugins.includes(target))) return;
+      if (target && (target.name !== plugin.name || target.type !== plugin.type)){
+        throw new Error('保存された名前・種類に一致するプラグインを選んでください。');
+      }
+      editProject(function(){
+        var id = target?.id ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+        if (target) target.source = source;
+        else state.plugins.push({ id, name: plugin.name, type: plugin.type, source, enabled: true });
+        loadedPlugins.set(id, plugin);
+        updatePluginTracks(id);
+        file.value = input.value = reload.value = '';
+        status.textContent = '「' + plugin.name + '」を読み込みました。';
+        syncPlugins();
+      });
+    } catch (error){
+      if (request !== projectLoadRequest) return;
+      console.error(error);
+      status.textContent = 'プラグインの読み込みに失敗しました。' +
+        (error.message || 'JavaScriptファイルとプラグインの形式を確認してください。');
+    } finally {
+      if (request !== projectLoadRequest || (target && !state.plugins.includes(target))){
+        if (status.textContent === 'プラグインを読み込んでいます…') status.textContent = '';
+      }
+      loadingPlugins = false;
+      $('pluginLoader').disabled = false;
+    }
+  };
+}
+
+function mountTrackPlugins(track, editor){
+  var chain = editor.querySelector('.plugin-chain');
+  var select = editor.querySelector('.plugin-effect-select');
+  var add = editor.querySelector('.plugin-effect-add');
+  var instrument = editor.querySelector('.plugin-instrument-select');
+  instrument.closest('label').hidden = !supportsMidiLanes(track);
+  function label(ref){
+    return ref.name + (!loadedPlugins.has(ref.id) ? '（再選択が必要）' : !ref.enabled ? '（無効）' : '');
+  }
+  function sync(){
+    var selected = select.value;
+    var ids = track.pluginEffects ?? [];
+    var available = state.plugins.filter(ref => ref.type === 'effect' && !ids.includes(ref.id));
+    select.replaceChildren(...available.map(ref => new Option(label(ref), ref.id)));
+    if (available.some(ref => ref.id === selected)) select.value = selected;
+    add.disabled = !!track.frozen || !available.length;
+    select.disabled = !!track.frozen || !available.length;
+    chain.replaceChildren(...ids.map(function(id){
+      var ref = state.plugins.find(item => item.id === id);
+      var row = document.createElement('li');
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'チェーンから外す';
+      remove.setAttribute('aria-label', ref.name + 'をチェーンから外す');
+      remove.disabled = !!track.frozen;
+      remove.onclick = trackEdit(function(){
+        track.pluginEffects = ids.filter(item => item !== id);
+        graph?.applyTrackFx(track);
+        sync();
+      });
+      row.append(label(ref), ' ', remove);
+      return row;
+    }));
+    if (supportsMidiLanes(track)){
+      instrument.replaceChildren(new Option('内蔵音源', ''), ...state.plugins.filter(ref => ref.type === 'instrument')
+        .map(ref => new Option(label(ref), ref.id)));
+      instrument.value = track.pluginInstrument ?? '';
+      instrument.disabled = !!track.frozen;
+    }
+  }
+  add.onclick = trackEdit(function(){
+    if (!select.value || track.frozen) return;
+    track.pluginEffects = [...(track.pluginEffects ?? []), select.value];
+    graph?.applyTrackFx(track);
+    sync();
+  });
+  instrument.onchange = trackEdit(function(){
+    releaseMidiNotes();
+    if (instrument.value) track.pluginInstrument = instrument.value;
+    else delete track.pluginInstrument;
+  });
+  trackViews.get(track).syncPlugins = sync;
+  sync();
+}
+
 function mountTrackEffects(track, section){
   var effects = $('trackEffects').content.firstElementChild.cloneNode(true);
   mountTrackInserts(track, effects.querySelector('.track-inserts'));
+  mountTrackPlugins(track, effects.querySelector('.track-plugins'));
   mountTrackEq(track, effects);
   var compressor = effects.querySelector('[name=trackCompressor]');
   var values = effects.querySelector('[name=trackCompressorValues]');
@@ -13945,6 +14363,7 @@ function bind(){
     }
   };
 
+  bindPlugins();
   bindCommandPalette();
   document.addEventListener('keydown', handleShortcut);
 }
