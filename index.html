@@ -511,6 +511,37 @@
         <form method="dialog"><button autofocus>キャンセル</button></form>
       </div>
     </dialog>
+    <details id="genrePresets">
+      <summary>ジャンル別ミックス・マスタリング</summary>
+      <fieldset>
+        <legend>ミックスプリセット</legend>
+        <div class="row">
+          <label>プリセット <select id="genreMixSelect"></select></label>
+          <button type="button" id="genreMixApply">プロジェクト全体に適用</button>
+          <button type="button" id="genreMixDelete">選択したプリセットを削除</button>
+        </div>
+        <form class="row" id="genreMixSave">
+          <label>プリセット名 <input required maxlength="80"></label>
+          <button type="submit">現在のミックスを保存</button>
+        </form>
+        <p class="small">自作プリセットは種別ごとに先頭のトラックと空間系エフェクトの設定を保存します。適用時は対象トラックのフリーズを解除します。再生中はオートメーションが優先されます。</p>
+      </fieldset>
+      <fieldset>
+        <legend>マスタリングテンプレート</legend>
+        <div class="row">
+          <label>テンプレート <select id="genreMasterSelect"></select></label>
+          <button type="button" id="genreMasterApply">適用</button>
+          <button type="button" id="genreMasterCompare" aria-pressed="false" disabled>適用前を試聴</button>
+          <button type="button" id="genreMasterDelete">選択したテンプレートを削除</button>
+        </div>
+        <form class="row" id="genreMasterSave">
+          <label>テンプレート名 <input required maxlength="80"></label>
+          <button type="submit">現在のマスタリングを保存</button>
+        </form>
+        <p class="small">比較は試聴用です。保存・書き出しには適用後の設定を使います。</p>
+      </fieldset>
+      <output id="genrePresetStatus" aria-live="polite"></output>
+    </details>
     <details id="mixSnapshots">
       <summary>スナップショット ／ ミックス A/B</summary>
       <form id="mixSnapshotForm" class="row">
@@ -555,6 +586,11 @@
         <div class="loudness-row" id="maximizerParameters"></div>
       </fieldset>
       <p class="small">オンにすると、対応する従来のコンプレッサー／リミッターは自動でバイパスされます。</p>
+      <div class="row">
+        <label>目標ラウドネス (LUFS) <input id="targetLufs" type="number" min="-36" max="-5" step="0.1" placeholder="未設定"></label>
+        <label><input id="masterStems" type="checkbox"> マスター処理をステムにも適用</label>
+      </div>
+      <p class="small">目標はメーター上の目安です。ステムにマスター処理を適用すると、トラックごとにリミッターなどが動作します。</p>
       <output id="masteringStatus" aria-live="polite"></output>
       <output id="maximizerStatus" aria-live="polite"></output>
     </fieldset>
@@ -564,7 +600,8 @@
         <label for="loudnessIntegrated">統合 <output id="loudnessIntegrated">—</output></label>
         <label for="loudnessShortTerm">短期（3秒） <output id="loudnessShortTerm">—</output></label>
         <label for="loudnessTruePeak">トゥルーピーク <output id="loudnessTruePeak">—</output></label>
-        <span>配信の目安 −14 LUFS</span>
+        <label for="loudnessTarget">目標 <output id="loudnessTarget">—</output></label>
+        <output id="loudnessTargetDifference" aria-label="目標との差"></output>
       </div>
       <div id="loudnessStatus" role="status"></div>
       <div class="loudness-row">
@@ -3198,6 +3235,10 @@ async function loadTrackInserts(c){
   }
 }
 
+function usesMasterBus(project, routing){
+  return routing === 'mix' || (routing === 'stem' && project.mastering?.applyToStems === true);
+}
+
 function buildGraph(c, withMeters = false, project = state, routing = 'mix', insertsReady = false, renderPlugins = null){
   function getPlugin(id){
     return renderPlugins ? renderPlugins.definitions.get(id) : activePlugin(project, loadedPlugins, id);
@@ -3211,7 +3252,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     renderPlugins.bypassed.add(plugin.name);
   }
   var maximizer = null;
-  var bypassMaster = routing !== 'mix';
+  var bypassMaster = !usesMasterBus(project, routing);
   var mix = c.createGain();
   var masterMeter = null;
   var mixMonitor, referenceMonitor, referenceLevel;
@@ -3633,10 +3674,11 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
 
     master.gain.value = project.master;
 
-    var strength = project.compressor.strength / 100;
+    var processing = withMeters ? (masterPreview ?? project) : project;
+    var strength = processing.compressor.strength / 100;
     compressor.threshold.value = -40 * strength;
     compressor.ratio.value = 1 + 11 * strength;
-    var settings = project.mastering ?? DEFAULT_MASTERING;
+    var settings = processing.mastering ?? DEFAULT_MASTERING;
     if (settings.multiband.enabled){
       multiband ??= createMultiband(c);
       multiband.apply(settings.multiband);
@@ -3645,8 +3687,8 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
     if (useMaximizer){
       MAXIMIZER_FIELDS.forEach(([key]) => { maximizer.parameters.get(key).value = settings.maximizer[key]; });
     }
-    var first = settings.multiband.enabled ? multiband.input : project.compressor.enabled ? compressor : null;
-    var last = useMaximizer ? maximizer : project.limiter.enabled ? limiter.input : output;
+    var first = settings.multiband.enabled ? multiband.input : processing.compressor.enabled ? compressor : null;
+    var last = useMaximizer ? maximizer : processing.limiter.enabled ? limiter.input : output;
     if (first !== firstStage || last !== finalStage){
       master.disconnect();
       compressor.disconnect();
@@ -3659,7 +3701,7 @@ function buildGraph(c, withMeters = false, project = state, routing = 'mix', ins
       finalStage = last;
     }
 
-    limiter.setStrength(project.limiter.strength);
+    limiter.setStrength(processing.limiter.strength);
     limiter.setOversample(project.quality.oversample);
 
     chorusDepth.gain.value = project.chorus.depth / 1000;
@@ -6656,6 +6698,7 @@ async function setupLoudness(c, output){
       if (data.id !== loudnessSession.id) return;
       var values = data.values;
       mixLoudness = values.integrated;
+      syncLoudnessTarget();
       $('loudnessIntegrated').value = formatLoudness(values.integrated, 'LUFS');
       $('loudnessShortTerm').value = formatLoudness(values.shortTerm, 'LUFS');
       $('loudnessTruePeak').value = formatLoudness(values.truePeak, 'dBTP');
@@ -6681,6 +6724,7 @@ function setLoudnessSession(time = null, reset = time !== null){
   loudnessNode?.port.postMessage(loudnessSession);
   if (!reset) return;
   mixLoudness = -Infinity;
+  syncLoudnessTarget();
   ['loudnessIntegrated', 'loudnessShortTerm', 'loudnessTruePeak'].forEach(function(id){ $(id).value = '—'; });
   updateReferenceLevel();
 }
@@ -9981,6 +10025,8 @@ function restoreNotes(track, tickScale){
 }
 
 function applyProject(p, definitions = loadedPlugins){
+  masterBefore = null;
+  masterPreview = null;
   if (sampleCapture?.range){
     finishSampleCapture(sampleCapture, '録音をキャンセルしました。');
     stopPlay();
@@ -10161,6 +10207,259 @@ function applyProject(p, definitions = loadedPlugins){
   renderLyrics();
   syncVideo(true);
 }
+/* ---------- ジャンル別プリセット ---------- */
+var GENRE_TRACK_TYPES = ['drum', 'synth', 'bass', 'sample'];
+var GENRE_TRACK_FIELDS = ['vol', 'pan', 'eq', 'trackCompressor', ...SEND_KEYS];
+var GENRE_SPACE_FIELDS = ['reverbEnabled', 'reverbPreset', 'reverbMix', 'delayEnabled',
+  'delayDivision', 'delayMix', 'delayTime', 'delayFeedback', 'delayCutoff'];
+var GENRE_MASTER_FIELDS = ['mastering', 'compressor', 'limiter'];
+
+// 各行はドラム、シンセ、ベース、サンプルの順。
+// 音量、パン、リバーブ／ディレイセンド、ハイパス (Hz)、ベルEQ (Hz/dB)、コンプ (dB/比/ms/ms)。
+var GENRE_SETTINGS = [
+  { name: 'ポップ', tracks: [
+    [.82, 0, .14, .03, 28, 320, -2, -16, 2.5, 18, 110],
+    [.62, .12, .23, .16, 95, 450, -2, -19, 2, 12, 140],
+    [.73, 0, .02, 0, 26, 240, -2, -20, 3, 15, 130],
+    [.68, -.08, .17, .12, 55, 3200, 1.5, -17, 2, 10, 115],
+  ], space: ['plate', .24, 'eighth', .19, .28, 5000], master: [-14, -1, -4, 100] },
+  { name: 'ロック', tracks: [
+    [.88, 0, .18, .01, 30, 280, -3, -18, 3.5, 22, 95],
+    [.58, -.22, .14, .08, 120, 1800, 2, -16, 2.5, 16, 110],
+    [.76, 0, .01, 0, 32, 800, 2.5, -21, 4, 19, 135],
+    [.66, .18, .13, .06, 75, 390, -2.5, -16, 3, 15, 100],
+  ], space: ['room', .26, 'eighth', .15, .2, 4300], master: [-11, -1, -6, 85] },
+  { name: 'EDM', tracks: [
+    [.9, 0, .1, .04, 24, 310, -3, -14, 4, 24, 75],
+    [.64, .18, .3, .25, 135, 3200, 2.5, -18, 3, 10, 90],
+    [.78, 0, .01, 0, 22, 270, -3, -22, 4.5, 9, 95],
+    [.63, -.15, .28, .19, 90, 600, -2, -17, 3, 8, 90],
+  ], space: ['hall', .28, 'dottedEighth', .23, .39, 5800], master: [-9, -1, -8, 70] },
+  { name: 'ヒップホップ', tracks: [
+    [.87, 0, .1, .03, 24, 215, -2, -15, 3, 15, 85],
+    [.54, -.14, .18, .14, 125, 2500, -2, -18, 2, 18, 145],
+    [.8, 0, 0, 0, 21, 180, -3, -22, 3.5, 14, 140],
+    [.71, .12, .19, .09, 70, 420, -2, -20, 2.8, 13, 155],
+  ], space: ['plate', .22, 'quarter', .17, .29, 3100], master: [-12, -1.2, -5, 105] },
+  { name: 'チル', tracks: [
+    [.68, 0, .22, .06, 34, 3500, -2, -15, 1.8, 24, 160],
+    [.65, .22, .42, .26, 100, 490, -1.5, -17, 1.7, 26, 190],
+    [.62, 0, .03, 0, 28, 330, -1.8, -19, 2, 25, 180],
+    [.62, -.2, .38, .22, 80, 3200, -2.5, -16, 1.8, 20, 190],
+  ], space: ['hall', .34, 'quarter', .27, .43, 2400], master: [-16, -1.5, -3, 160] },
+];
+var masterBefore = null, masterPreview = null;
+
+function genreTrackType(track){
+  return track.type === 'sampler' ? 'sample' : track.type;
+}
+
+function genreMixProfile(genre){
+  var [reverbPreset, reverbMix, delayDivision, delayMix, delayFeedback, delayCutoff] = genre.space;
+  return {
+    space: { reverbEnabled: true, reverbPreset, reverbMix, delayEnabled: true, delayDivision,
+      delayMix, delayTime: 0.28, delayFeedback, delayCutoff },
+    tracks: Object.fromEntries(genre.tracks.map(function(row, index){
+      var [vol, pan, reverbSend, delaySend, highpass, frequency, gain, threshold, ratio, attack, release] = row;
+      return [GENRE_TRACK_TYPES[index], { vol, pan, reverbSend, delaySend,
+        eq: { enabled: true, bands: [
+          { type: 'highpass', frequency: highpass, gain: 0, q: SHELF_Q },
+          { type: 'peaking', frequency, gain, q: 1 },
+        ] },
+        trackCompressor: { enabled: true, threshold, ratio, attack, release },
+      }];
+    })),
+  };
+}
+
+function captureGenreMix(){
+  var tracks = {};
+  state.tracks.forEach(function(track){
+    var type = genreTrackType(track);
+    if (!Object.hasOwn(tracks, type)) tracks[type] = mixFields(track, GENRE_TRACK_FIELDS);
+  });
+  return structuredClone({ tracks, space: mixFields(state, GENRE_SPACE_FIELDS) });
+}
+
+function validGenreMix(profile){
+  var types = Object.keys(profile?.tracks ?? {});
+  if (!types.length || !profile.space || !GENRE_SPACE_FIELDS.every(key => Object.hasOwn(profile.space, key))) return false;
+  validateMasterMix({ ...profile.space, master: 1 });
+  return types.every(function(type){
+    var track = profile.tracks[type];
+    return GENRE_TRACK_TYPES.includes(type) && track &&
+      ['vol', ...SEND_KEYS].every(key => inRange(track[key], 0, 1)) && inRange(track.pan, -1, 1) &&
+      validEq(track.eq) && Array.isArray(track.eq.bands) && !!track.trackCompressor && validTrackCompressor(track.trackCompressor);
+  });
+}
+
+function applyGenreMix(profile, name){
+  var tracks = state.tracks.filter(track => Object.hasOwn(profile.tracks, genreTrackType(track)));
+  if (!tracks.length || tracks.some(track => freezePending.has(track))){
+    $('genrePresetStatus').value = tracks.length ? 'フリーズ処理が終わってから適用してください。' : '対象のトラックがありません。';
+    return;
+  }
+  var thaw = tracks.some(track => track.frozen);
+  if (thaw && playing) stopPlay();
+  editProject(function(){
+    Object.assign(state, mixFields(profile.space, GENRE_SPACE_FIELDS));
+    tracks.forEach(function(track){
+      if (track.frozen){
+        delete track.frozen;
+        delete track.freezeFader;
+        refreshAccompaniment(track, Object.keys(track.accompaniment ?? {}));
+        syncFreezeControls(track);
+      }
+      Object.assign(track, structuredClone(mixFields(profile.tracks[genreTrackType(track)], GENRE_TRACK_FIELDS)));
+    });
+    if (thaw){
+      syncTrackList();
+      syncMidiStatus();
+    }
+    refreshAutomation();
+    tracks.forEach(function(track){
+      var view = trackViews.get(track);
+      view.syncEq();
+      view.syncCompressor();
+      syncSourceControls(track);
+      SEND_KEYS.forEach(key => syncSendControl(track, key));
+    });
+    syncSpatialFxControls();
+  });
+  $('genrePresetStatus').value = '「' + name + '」を' + tracks.length + 'トラックに適用しました。';
+}
+
+function genreMasterProfile(genre){
+  var [targetLufs, ceiling, threshold, release] = genre.master;
+  var mastering = structuredClone(DEFAULT_MASTERING);
+  Object.assign(mastering, { targetLufs, applyToStems: true });
+  Object.assign(mastering.maximizer, { enabled: true, ceiling, threshold, release });
+  return { mastering, compressor: { ...DEFAULT_COMPRESSOR }, limiter: { ...DEFAULT_LIMITER, enabled: true } };
+}
+
+function captureGenreMaster(){
+  return structuredClone(mixFields(state, GENRE_MASTER_FIELDS));
+}
+
+function validGenreMaster(profile){
+  if (!profile || !GENRE_MASTER_FIELDS.every(key => profile[key])) return false;
+  validateMasterMix({ ...profile, master: 1 });
+  return true;
+}
+
+function syncMasterComparison(){
+  var compare = $('genreMasterCompare');
+  compare.disabled = !masterBefore;
+  compare.setAttribute('aria-pressed', String(!!masterPreview));
+  compare.textContent = masterPreview ? '適用後に戻す' : '適用前を試聴';
+}
+
+function syncLoudnessTarget(){
+  var target = (masterPreview?.mastering ?? state.mastering).targetLufs;
+  $('loudnessTarget').value = target === undefined ? '—' : formatLoudness(target, 'LUFS');
+  $('loudnessTargetDifference').value = target !== undefined && Number.isFinite(mixLoudness)
+    ? '目標との差 ' + formatLoudness(mixLoudness - target, 'LU') : '';
+}
+
+function refreshMasterAudition(){
+  graph?.applyFx();
+  setLoudnessSession(playing ? ctx.currentTime : null);
+}
+
+function applyGenreMaster(profile, name){
+  masterBefore = captureGenreMaster();
+  masterPreview = null;
+  editProject(function(){
+    Object.assign(state, structuredClone(mixFields(profile, GENRE_MASTER_FIELDS)));
+    syncMasterFxControls();
+    refreshMasterAudition();
+  });
+  $('genrePresetStatus').value = '「' + name + '」をマスターに適用しました。';
+}
+
+function bindGenrePresets(){
+  var status = $('genrePresetStatus');
+
+  function bindLibrary(id, build, capture, apply, validate){
+    var storageKey = 'muse-daw.' + id + '.v1';
+    var select = $(id + 'Select'), remove = $(id + 'Delete'), form = $(id + 'Save');
+    var input = form.querySelector('input');
+    var builtins = GENRE_SETTINGS.map(genre => ({ name: genre.name, profile: build(genre) }));
+    var custom = [];
+    try {
+      var saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
+      if (!Array.isArray(saved)) throw new Error();
+      custom = saved.filter(entry => typeof entry?.name === 'string' && entry.name.trim() &&
+        entry.name.length <= 80 && validate(entry.profile));
+    } catch {
+      status.value = '保存済みのプリセットを読み込めませんでした。';
+    }
+    function sync(index){
+      select.replaceChildren(...builtins.concat(custom).map(function(entry, i){
+        return new Option(entry.name + (i < builtins.length ? '' : '（自作）'), i);
+      }));
+      select.selectedIndex = index;
+      remove.disabled = index < builtins.length;
+    }
+    function store(next){
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+        custom = next;
+        return true;
+      } catch {
+        status.value = 'ブラウザに保存できませんでした。';
+        return false;
+      }
+    }
+    select.onchange = () => { remove.disabled = select.selectedIndex < builtins.length; };
+    $(id + 'Apply').onclick = function(){
+      var entry = builtins.concat(custom)[select.selectedIndex];
+      if (entry) apply(entry.profile, entry.name);
+    };
+    form.onsubmit = function(event){
+      event.preventDefault();
+      var name = input.value.trim();
+      if (!name || name.length > 80){
+        status.value = '名前を1〜80文字で入力してください。';
+        return;
+      }
+      if (custom.some(entry => entry.name === name)){
+        status.value = '同じ名前の設定が既にあります。';
+        return;
+      }
+      var profile = capture();
+      if (!validate(profile)){
+        status.value = '保存できる設定がありません。';
+        return;
+      }
+      if (!store([...custom, { name, profile }])) return;
+      sync(builtins.length + custom.length - 1);
+      input.value = '';
+      status.value = '「' + name + '」を保存しました。';
+    };
+    remove.onclick = function(){
+      var index = select.selectedIndex - builtins.length;
+      if (index < 0 || !custom[index]) return;
+      var name = custom[index].name;
+      if (!store(custom.filter((_, i) => i !== index))) return;
+      sync(0);
+      select.focus();
+      status.value = '「' + name + '」を削除しました。';
+    };
+    sync(0);
+  }
+
+  bindLibrary('genreMix', genreMixProfile, captureGenreMix, applyGenreMix, validGenreMix);
+  bindLibrary('genreMaster', genreMasterProfile, captureGenreMaster, applyGenreMaster, validGenreMaster);
+  $('genreMasterCompare').onclick = function(){
+    if (!masterBefore) return;
+    masterPreview = masterPreview ? null : masterBefore;
+    syncMasterComparison();
+    refreshMasterAudition();
+    $('genrePresetStatus').value = masterPreview ? '適用前のマスタリングを試聴中です。' : '適用後のマスタリングに戻しました。';
+  };
+}
+
 /* ---------- ミックススナップショット ---------- */
 var MAX_MIX_SNAPSHOTS = 64;
 var MIX_FADERS = ['vol', 'pan', 'mute', 'solo'];
@@ -10948,7 +11247,9 @@ function validMastering(settings){
   }
   var multiband = settings?.multiband;
   var maximizer = settings?.maximizer;
-  return validFields(multiband, CROSSOVER_FIELDS) && typeof multiband.enabled === 'boolean' &&
+  return (settings?.targetLufs === undefined || inRange(settings.targetLufs, -36, -5)) &&
+    (settings?.applyToStems === undefined || typeof settings.applyToStems === 'boolean') &&
+    validFields(multiband, CROSSOVER_FIELDS) && typeof multiband.enabled === 'boolean' &&
     multiband.lowHz < multiband.highHz && Array.isArray(multiband.bands) &&
     multiband.bands.length === MASTER_BANDS.length &&
     multiband.bands.every(band => validFields(band, BAND_FIELDS)) &&
@@ -13434,7 +13735,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
     renderPlugins = snapshotRenderPlugins(project)){
   var sr = routing !== 'freeze' && routing !== 'analysis' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
   var settings = project.mastering ?? DEFAULT_MASTERING;
-  var useMaximizer = routing === 'mix' && settings.maximizer.enabled;
+  var useMaximizer = usesMasterBus(project, routing) && settings.maximizer.enabled;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
   var audioProject = routing === 'stem' ? { ...project, tracks: tracks }
     : useMaximizer ? { ...project, mastering: structuredClone(settings) } : project;
@@ -13785,7 +14086,7 @@ async function exportStems(){
   button.disabled = true;
   try {
     // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
-    var project = { ...snapshotRenderProject(), quality: { ...state.quality } };
+    var project = { ...snapshotRenderProject(), ...captureGenreMaster(), quality: { ...state.quality } };
     var tracks = stemTracks(project);
     if (!tracks.length){
       setStatus('書き出せるトラックがありません。');
@@ -14050,6 +14351,15 @@ function mountMasteringControls(){
     bindFields(row, BAND_FIELDS, 'band' + index, () => state.mastering.multiband.bands[index]);
   });
   bindFields($('maximizerParameters'), MAXIMIZER_FIELDS, 'maximizer', () => state.mastering.maximizer);
+  $('targetLufs').onchange = trackEdit(function(){
+    if (!this.value && !this.validity.badInput) delete state.mastering.targetLufs;
+    else if (this.validity.valid) state.mastering.targetLufs = this.valueAsNumber;
+    else this.value = state.mastering.targetLufs ?? '';
+    syncLoudnessTarget();
+  });
+  $('masterStems').onchange = trackEdit(function(){
+    state.mastering.applyToStems = this.checked;
+  });
   ['multiband', 'maximizer'].forEach(function(effect){
     $(effect + 'Enabled').onchange = trackEdit(function(){
       state.mastering[effect].enabled = this.checked;
@@ -14064,6 +14374,10 @@ function syncMasteringControls(){
     fields.forEach(([key]) => { $(prefix + '-' + key).value = values[key]; });
   }
   var { multiband, maximizer } = state.mastering;
+  $('targetLufs').value = state.mastering.targetLufs ?? '';
+  $('masterStems').checked = state.mastering.applyToStems === true;
+  syncMasterComparison();
+  syncLoudnessTarget();
   $('multibandEnabled').checked = multiband.enabled;
   $('maximizerEnabled').checked = maximizer.enabled;
   $('compressorEnabled').disabled = $('compressorStrength').disabled = multiband.enabled;
@@ -16608,7 +16922,7 @@ function bindCommandPalette(){
 function canRunSpaceShortcut(active){
   if (active.closest('#btnAddFolder, .track-folder > .row, #launcher, #lyricsTrack, #tempoPanel, #projectSharing, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
-  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnVideoExport, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #audioRecordTakes button, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
+  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnVideoExport, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #genrePresets summary, #genrePresets button, #btnRecordStart, #btnRecordStop, #audioRecordTakes button, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
 }
 
@@ -16926,6 +17240,7 @@ function bindLauncher(){
 function bind(){
   bindLauncher();
   bindMixSnapshots();
+  bindGenrePresets();
   bindAiMix();
   bindHarmony();
   bindAiComposition();
