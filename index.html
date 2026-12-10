@@ -9531,6 +9531,7 @@ async function renderProjectList(){
         validateProjectPlugins(record.project);
         validateProjectShortcuts(record.project.shortcuts);
         validateMixSnapshots(record.project);
+        validateTrackFolders(record.project);
         validateChordTrack(record.project, record.project.stepCount ?? DEFAULT_STEPS);
         validateTempoMap(record.project.tempoMap, record.project.stepCount ?? DEFAULT_STEPS);
         record.project.tracks?.forEach(function(track){
@@ -12387,22 +12388,28 @@ function finishZip(files, directory, offset){
   return new Blob([...files, directoryBlob, end.buffer], { type: 'application/zip' });
 }
 
+/** @param {typeof state} project */
+function stemTracks(project){
+  var folderSolo = project.tracks.some(track => trackFolder(track, project)?.solo);
+  // フォルダをソロにしたときは、ミックスと同じトラックを個別に書き出す。
+  return folderSolo ? audibleTracks(project) : project.tracks.filter(track => !trackMuted(track, project));
+}
+
 async function exportStems(){
   finishTakeRecording();
   var button = $('btnExportStems');
-  var tracks = state.tracks.filter(track => !trackMuted(track, state));
-  if (!tracks.length){
-    setStatus('書き出せるトラックがありません。');
-    return;
-  }
   button.disabled = true;
   try {
+    // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
     var project = { ...snapshotRenderProject(), quality: { ...state.quality } };
+    var tracks = stemTracks(project);
+    if (!tracks.length){
+      setStatus('書き出せるトラックがありません。');
+      return;
+    }
     var format = project.audioFormat;
     if (format !== 'wav') project.wavFormat = 'legacy';
     var wavFormat = project.wavFormat === 'pcm24' ? 'pcm24' : 'float32';
-    // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
-    tracks = project.tracks.filter(track => !trackMuted(track, project));
     var triggers = tracks;
     var renderPlugins = snapshotRenderPlugins(project);
     var projectName = safeExportName(audioExportName());
