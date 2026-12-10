@@ -198,7 +198,7 @@
   .chord-controls [role=status]{color:var(--muted);font-size:13px}
   .scroll{overflow-x:auto}
   .score-controls{margin-bottom:8px}
-  .velocity-editor[hidden]{display:none}
+  .velocity-editor[hidden], .synth-waveform[hidden]{display:none}
   .score-controls button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
   .score-help{color:var(--muted);font-size:13px;margin:0 0 8px}
   .score-sheet{position:relative;width:max-content;background:#faf7ef;color:#182436}
@@ -790,7 +790,7 @@
   <section aria-label="シンセ">
     <h2><span class="track-name">シンセ</span> <small>— <span id="synthStepCount">16</span>ステップ</small></h2>
     <div class="row" style="margin-bottom:10px">
-      <div class="ctl"><label>波形</label>
+      <div class="ctl synth-waveform"><label>波形</label>
         <select id="waveform">
           <option value="sawtooth">ノコギリ波</option>
           <option value="square">矩形波</option>
@@ -1555,35 +1555,100 @@ var WIND_DEFAULTS = {
 /** @type {Record<string, {name: string, waveform: SynthWaveform, reverbSend: number, velocityCutoff: number, tone: Partial<WindTone>, quality?: Partial<typeof QUALITY_DEFAULTS & typeof UNISON_DEFAULTS>}>} */
 var WIND_PRESETS = {
   'orchestral-horn': {
-    name: 'Orchestral Horn', waveform: 'sawtooth', reverbSend: 0.42, velocityCutoff: 0.3,
+    name: 'オーケストラホルン', waveform: 'sawtooth', reverbSend: 0.42, velocityCutoff: 0.3,
     tone: { cutoff: 1550, attack: 75, layer: 48, filterAttack: 65 },
   },
   'orchestral-brass': {
-    name: 'Orchestral Brass Section', waveform: 'sawtooth', reverbSend: 0.32, velocityCutoff: 1,
+    name: 'オーケストラ金管セクション', waveform: 'sawtooth', reverbSend: 0.32, velocityCutoff: 1,
     tone: { cutoff: 5300, attack: 40, filterAttack: 36 },
     quality: { unison: true, voices: 5, detune: 23 },
   },
   'orchestral-flute': {
-    name: 'Orchestral Flute', waveform: 'sine', reverbSend: 0.24, velocityCutoff: 0.12,
+    name: 'オーケストラフルート', waveform: 'sine', reverbSend: 0.24, velocityCutoff: 0.12,
     tone: { cutoff: 5600, attack: 44, layer: 19, breath: 7, vibratoRate: 5.1,
             vibratoDepth: 18, vibratoDelay: 55, vibratoFade: 120 },
   },
   'orchestral-clarinet': {
-    name: 'Orchestral Clarinet', waveform: 'square', reverbSend: 0.22, velocityCutoff: 0.22,
+    name: 'オーケストラクラリネット', waveform: 'square', reverbSend: 0.22, velocityCutoff: 0.22,
     tone: { cutoff: 2050, attack: 43, layer: 20, filterAttack: 35 },
   },
   'rock-funk-horns': {
-    name: 'Rock / Funk Horn Section', waveform: 'sawtooth', reverbSend: 0.08, velocityCutoff: 0.65,
+    name: 'ロック／ファンクホーンセクション', waveform: 'sawtooth', reverbSend: 0.08, velocityCutoff: 0.65,
     tone: { cutoff: 3900, attack: 14, filterAttack: 15, resonance: 1.4 },
     quality: { unison: true, voices: 3, detune: 16, saturation: true, warmth: 78 },
   },
   'lead-saxophone': {
-    name: 'Lead Saxophone', waveform: 'sawtooth', reverbSend: 0.19, velocityCutoff: 0.85,
+    name: 'リードサックス', waveform: 'sawtooth', reverbSend: 0.19, velocityCutoff: 0.85,
     tone: { cutoff: 3450, attack: 26, layerWaveform: 'square', layer: 32, breath: 4,
             resonance: 1.8, vibratoRate: 5.6, vibratoDepth: 38, vibratoDelay: 60, vibratoFade: 155 },
     quality: { saturation: true, warmth: 47 },
   },
 };
+
+var INSTRUMENT_CONTROLS = {
+  cutoff: WIND_CONTROLS.cutoff,
+  resonance: WIND_CONTROLS.resonance,
+  attack: { ...WIND_CONTROLS.attack, min: 1 },
+  release: { label: 'リリース', min: 10, max: 1000, unit: ' ms' },
+  vibratoRate: WIND_CONTROLS.vibratoRate,
+  vibratoDepth: { ...WIND_CONTROLS.vibratoDepth, unit: ' セント' },
+};
+var INSTRUMENT_DEFAULTS = { resonance: 0.7, vibratoRate: 5, vibratoDepth: 0 };
+var INSTRUMENT_PACKS = { piano: 'ピアノ', strings: 'ストリングス', guitar: 'ギター' };
+// 倍音の振幅は基音から順に並べる。減衰時間は秒、サステインはピークに対する比率。
+var INSTRUMENT_PRESETS = {
+  'grand-piano': {
+    pack: 'piano', name: 'グランドピアノ',
+    harmonics: [1, 0.72, 0.42, 0.29, 0.23, 0.12, 0.09, 0.06, 0.04],
+    decay: 1.55, sustain: 0.035, filterDecay: 0.24, reverbSend: 0.16, velocityCutoff: 0.42,
+    tone: { cutoff: 7200, attack: 3, release: 170 },
+  },
+  'electric-piano': {
+    pack: 'piano', name: 'エレクトリックピアノ',
+    harmonics: [1, 0.08, 0.48, 0.025, 0.18, 0.02, 0.12, 0.015, 0.055],
+    decay: 1.75, sustain: 0.07, filterDecay: 0.15, reverbSend: 0.12, velocityCutoff: 0.32,
+    tone: { cutoff: 4700, attack: 7, release: 250 },
+  },
+  'strings-ensemble': {
+    pack: 'strings', name: 'ストリングスアンサンブル',
+    harmonics: [1, 0.53, 0.43, 0.33, 0.24, 0.17, 0.15, 0.11, 0.09, 0.07, 0.06, 0.05],
+    decay: 0.21, sustain: 0.86, reverbSend: 0.26, velocityCutoff: 0.21,
+    quality: { unison: true, voices: 5, detune: 17 },
+    tone: { cutoff: 5200, attack: 105, release: 370, vibratoRate: 4.7, vibratoDepth: 7 },
+  },
+  'solo-violin': {
+    pack: 'strings', name: 'ソロバイオリン',
+    harmonics: [1, 0.42, 0.58, 0.26, 0.33, 0.23, 0.31, 0.23, 0.15, 0.13, 0.11, 0.08],
+    decay: 0.16, sustain: 0.83, reverbSend: 0.19, velocityCutoff: 0.25,
+    tone: { cutoff: 7600, resonance: 1.8, attack: 62, release: 160, vibratoRate: 5.7, vibratoDepth: 23 },
+  },
+  'acoustic-guitar': {
+    pack: 'guitar', name: 'アコースティックギター',
+    harmonics: [1, 0.82, 0.56, 0.22, 0.045, 0.16, 0.21, 0.12, 0.05, 0.025, 0.05],
+    decay: 0.8, sustain: 0.025, filterDecay: 0.095, reverbSend: 0.13, velocityCutoff: 0.24,
+    tone: { cutoff: 6600, attack: 2, release: 115 },
+  },
+  'clean-electric-guitar': {
+    pack: 'guitar', name: 'エレキギター（クリーン）',
+    harmonics: [1, 0.54, 0.25, 0.13, 0.08, 0.045, 0.025, 0.035],
+    decay: 1.05, sustain: 0.075, filterDecay: 0.18, reverbSend: 0.11, velocityCutoff: 0.2,
+    tone: { cutoff: 3900, attack: 4, release: 145 },
+  },
+  'distorted-electric-guitar': {
+    pack: 'guitar', name: 'エレキギター（ディストーション）',
+    harmonics: [1, 0.29, 0.69, 0.18, 0.41, 0.13, 0.28, 0.1, 0.19, 0.06, 0.13],
+    decay: 1.3, sustain: 0.18, filterDecay: 0.29, reverbSend: 0.07, velocityCutoff: 0.14,
+    quality: { saturation: true, warmth: 100, oversample: '2x' },
+    tone: { cutoff: 4300, resonance: 1.1, attack: 5, release: 155 },
+  },
+};
+
+function validInstrumentTone(tone){
+  return tone === undefined || (tone && Object.hasOwn(INSTRUMENT_PRESETS, tone.preset) &&
+    Object.entries(INSTRUMENT_CONTROLS).every(function([key, { min, max }]){
+      return inRange(tone[key], min, max);
+    }));
+}
 
 /** @param {any} tone */
 function validWindTone(tone){
@@ -2199,6 +2264,23 @@ function synthWave(c, waveform, frequency, oversample){
   return wave;
 }
 
+function instrumentWave(c, id, frequency){
+  var waves = synthWaves.get(c);
+  if (!waves) synthWaves.set(c, waves = new Map());
+  var harmonics = INSTRUMENT_PRESETS[id].harmonics;
+  // ビブラートやピッチベンドでピッチが上がる場合の余裕を確保する。
+  var count = Math.max(1, Math.min(harmonics.length, Math.floor(c.sampleRate / (2.4 * frequency))));
+  var key = id + ':' + count;
+  if (waves.has(key)) return waves.get(key);
+  var real = new Float32Array(count + 1);
+  var imag = new Float32Array(count + 1);
+  imag.set(harmonics.slice(0, count), 1);
+  var wave = c.createPeriodicWave(real, imag);
+  if (waves.size >= 256) waves.delete(waves.keys().next().value);
+  waves.set(key, wave);
+  return wave;
+}
+
 /**
  * @param {BaseAudioContext} c
  * @param {AudioNode} dest
@@ -2213,7 +2295,8 @@ function synthWave(c, waveform, frequency, oversample){
  * @param {typeof QUALITY_DEFAULTS & typeof UNISON_DEFAULTS} quality
  * @param {WindTone} [tone]
  */
-function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality, tone, midiControls){
+function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality, tone, midiControls, instrumentTone){
+  var instrument = instrumentTone && INSTRUMENT_PRESETS[instrumentTone.preset];
   var level = velocity / DEFAULT_VELOCITY;
   var f = c.createBiquadFilter(), g = c.createGain();
   var count = quality.unison ? quality.voices : 1;
@@ -2244,7 +2327,9 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
     var oscillator = c.createOscillator();
     oscillator.frequency.value = frequency;
     oscillator.type = wave;
-    if (quality.oversample !== 'none' && wave !== 'sine'){
+    if (instrument){
+      oscillator.setPeriodicWave(instrumentWave(c, instrumentTone.preset, frequency));
+    } else if (quality.oversample !== 'none' && wave !== 'sine'){
       oscillator.setPeriodicWave(synthWave(c, wave, frequency, quality.oversample));
     }
     vibratoGain?.connect(oscillator.detune);
@@ -2281,7 +2366,10 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
     } else addOscillator(waveform, frequency, output);
   }
   f.type = 'lowpass'; f.frequency.value = cutoff; f.Q.value = resonance;
-  if (tone?.filterAttack){
+  if (instrument?.filterDecay){
+    f.frequency.setValueAtTime(cutoff, t);
+    f.frequency.setTargetAtTime(cutoff * 0.40, t + attack, instrument.filterDecay);
+  } else if (tone?.filterAttack){
     var sweep = tone.filterAttack / 1000;
     if (dur !== null) sweep = Math.min(sweep, dur);
     f.frequency.setValueAtTime(cutoff * 0.45, t);
@@ -2305,10 +2393,14 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
   if (tone && dur !== null) d = Math.min(d, (dur - attack) * 0.9);
   else if (dur !== null && attack > 0.008) d = Math.min(d, Math.max(0, dur - 0.03 - attack));
   var sustain = peak * (tone ? 0.78 : 0.45) * level;
-  var release = tone ? 0.075 : 0.05;
+  var release = instrument ? instrumentTone.release / 1000 : tone ? 0.075 : 0.05;
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(peak * level, t + attack);
-  g.gain.exponentialRampToValueAtTime(sustain, t + attack + d);
+  if (instrument){
+    g.gain.setTargetAtTime(peak * level * instrument.sustain, t + attack, instrument.decay / 3);
+  } else {
+    g.gain.exponentialRampToValueAtTime(sustain, t + attack + d);
+  }
   voiceGain?.connect(f); f.connect(g); g.connect(dest);
   voices[0].onended = function(){
     voices.forEach(function(voice){
@@ -2332,12 +2424,18 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
     return function(){
       var now = c.currentTime;
       g.gain.cancelAndHoldAtTime(now);
-      var fade = tone ? release : 0.04;
+      var fade = instrument || tone ? release : 0.04;
       g.gain.linearRampToValueAtTime(0, now + fade);
       stopVoices(now + fade + 0.005);
     };
   }
-  g.gain.setValueAtTime(sustain, t + Math.max(attack + d, dur - (tone ? 0 : 0.03)));
+  if (instrument){
+    var endLevel = instrument.sustain + (1 - instrument.sustain) *
+      Math.exp(-3 * (dur - attack) / instrument.decay);
+    g.gain.setValueAtTime(peak * level * endLevel, t + dur);
+  } else {
+    g.gain.setValueAtTime(sustain, t + Math.max(attack + d, dur - (tone ? 0 : 0.03)));
+  }
   g.gain.exponentialRampToValueAtTime(0.001 * level, t + dur + release);
   stopVoices(t + dur + release + 0.03);
 }
@@ -2573,7 +2671,10 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   }
   var bass = track.type === 'bass';
   var softness = (MAX_VELOCITY - velocity) / (MAX_VELOCITY - 1);
-  var tone = track.windTone;
+  var instrumentTone = track.instrumentTone;
+  var tone = instrumentTone
+    ? { ...WIND_DEFAULTS, filterAttack: 0, vibratoDelay: 60, ...instrumentTone }
+    : track.windTone;
   var cutoff = (tone?.cutoff ?? (bass ? 320 : 3200)) * 2 ** (-2 * softness * track.velocityCutoff);
   var extraAttack = 0.04 * softness * track.velocityAttack;
   // 短いノートでは、伸ばしたアタックがリリースに重ならないようにする。
@@ -2582,7 +2683,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   if (duration !== null) attack = Math.min(attack, duration * 0.8);
   return playSynth(c, dest, midi, time, duration,
                    bass ? 'triangle' : track.waveform, cutoff, tone?.resonance ?? (bass ? 0.7 : 4),
-                   velocity, attack, track.quality, tone, g.midiControls(track));
+                   velocity, attack, track.quality, tone, g.midiControls(track), instrumentTone);
 }
 
 function stereoMeter(c, source){
@@ -8869,7 +8970,8 @@ function pitchedSnapshot(track){
            ...(Object.keys(noteLengths).length && { noteLengths }), vol: track.vol, pan: track.pan,
            mute: track.mute, solo: track.solo,
            velocityCutoff: track.velocityCutoff, velocityAttack: track.velocityAttack,
-           ...(track.windTone && { windTone: { ...track.windTone } }) };
+           ...(track.windTone && { windTone: { ...track.windTone } }),
+           ...(track.instrumentTone && { instrumentTone: { ...track.instrumentTone } }) };
 }
 function projectSnapshot(project = state){
   return {
@@ -9129,6 +9231,7 @@ function applyProject(p, definitions = loadedPlugins){
       track.velocityCutoff = saved.velocityCutoff ?? 0;
       track.velocityAttack = saved.velocityAttack ?? 0;
       if (track.type === 'synth'){
+        if (saved.instrumentTone) track.instrumentTone = { ...saved.instrumentTone };
         if (saved.windTone) Object.assign(track, { windTone: { ...saved.windTone } });
         track.waveform = saved.waveform ?? track.waveform;
         track.octave = saved.octave ?? track.octave;
@@ -10063,7 +10166,8 @@ function validatePitchedTrack(track, type, storedPositions, tickFormat){
       !validVelocities(track.velocities, track.notes) ||
       (track.velocityCutoff !== undefined && !inRange(track.velocityCutoff, 0, 1)) ||
       (track.velocityAttack !== undefined && !inRange(track.velocityAttack, 0, 1)) ||
-      (synth && !validWindTone(track.windTone)) ||
+      (synth && (!validWindTone(track.windTone) || !validInstrumentTone(track.instrumentTone) ||
+                 (track.windTone && track.instrumentTone))) ||
       (synth && (!['sawtooth', 'square', 'triangle', 'sine'].includes(track.waveform) ||
                  ![-1, 0, 1].includes(track.octave)))){
     throw new Error(TRACK_NAMES[type] + 'トラックの形式が不正です。');
@@ -13494,40 +13598,15 @@ function mountQualityControls(container, owner, update, pitched = false){
   };
 }
 
-/**
- * @param {any} track
- * @param {Record<string, any>} controls
- * @param {() => void} syncExpression
- */
-function mountWindControls(track, controls, syncExpression){
-  var row = document.createElement('div');
-  row.className = 'row';
-  var label = document.createElement('label');
-  label.append('管楽器プリセット ');
-  var select = document.createElement('select');
-  select.add(new Option('標準シンセ', ''));
-  Object.entries(WIND_PRESETS).forEach(function([key, preset]){
-    select.add(new Option(preset.name, key));
-  });
-  label.append(select);
-  row.append(label);
-
-  var toneControls = document.createElement('details');
+function mountToneSettings(title, specs, getTone){
+  var details = document.createElement('details');
   var summary = document.createElement('summary');
-  summary.textContent = '管楽器の音色設定';
-  toneControls.append(summary);
+  summary.textContent = title;
   var settings = document.createElement('div');
   settings.className = 'row';
-  toneControls.append(settings);
-  var waveLabel = document.createElement('label');
-  waveLabel.append('補助波形 ');
-  var layerWave = /** @type {HTMLSelectElement} */ (controls.waveform.cloneNode(true));
-  layerWave.removeAttribute('id');
-  layerWave.onchange = trackEdit(function(){ track.windTone.layerWaveform = layerWave.value; });
-  waveLabel.append(layerWave);
-  settings.append(waveLabel);
+  details.append(summary, settings);
 
-  var syncTone = Object.entries(WIND_CONTROLS).map(function([key, spec]){
+  var syncControls = Object.entries(specs).map(function([key, spec]){
     var label = document.createElement('label');
     var output = document.createElement('output');
     var input = document.createElement('input');
@@ -13535,13 +13614,15 @@ function mountWindControls(track, controls, syncExpression){
     input.min = String(spec.min);
     input.max = String(spec.max);
     input.step = String(spec.step ?? 1);
-    function sync(){
-      input.value = String(track.windTone[key]);
+    function sync(tone){
+      input.value = String(tone[key]);
       output.value = input.value + (spec.unit ?? '');
     }
     bindRange(input, function(){
-      track.windTone[key] = input.valueAsNumber;
-      sync();
+      var tone = getTone();
+      if (!tone) return;
+      tone[key] = input.valueAsNumber;
+      sync(tone);
     });
     var control = document.createElement('div');
     label.append(spec.label + ' ', input);
@@ -13549,35 +13630,79 @@ function mountWindControls(track, controls, syncExpression){
     settings.append(control);
     return sync;
   });
+  return {
+    details, settings,
+    sync: function(){
+      var tone = getTone();
+      details.hidden = !tone;
+      if (tone) syncControls.forEach(function(syncControl){ syncControl(tone); });
+    },
+  };
+}
+
+/**
+ * @param {any} track
+ * @param {Record<string, any>} controls
+ * @param {() => void} syncExpression
+ */
+function mountInstrumentPresets(track, controls, syncExpression){
+  var row = document.createElement('div');
+  row.className = 'row';
+  var label = document.createElement('label');
+  label.append('楽器プリセット ');
+  var select = document.createElement('select');
+  select.setAttribute('aria-label', '楽器プリセット');
+  select.add(new Option('標準シンセ', ''));
+  function addPack(name, presets){
+    var group = document.createElement('optgroup');
+    group.label = name;
+    presets.forEach(function([key, preset]){ group.append(new Option(preset.name, key)); });
+    select.append(group);
+  }
+  addPack('管楽器プリセット', Object.entries(WIND_PRESETS));
+  Object.entries(INSTRUMENT_PACKS).forEach(function([pack, name]){
+    addPack(name, Object.entries(INSTRUMENT_PRESETS).filter(function([, preset]){ return preset.pack === pack; }));
+  });
+  label.append(select);
+  row.append(label);
+
+  var wind = mountToneSettings('管楽器の音色設定', WIND_CONTROLS, function(){ return track.windTone; });
+  var instrument = mountToneSettings('楽器の音色設定', INSTRUMENT_CONTROLS, function(){ return track.instrumentTone; });
+  var waveLabel = document.createElement('label');
+  waveLabel.append('補助波形 ');
+  var layerWave = /** @type {HTMLSelectElement} */ (controls.waveform.cloneNode(true));
+  layerWave.removeAttribute('id');
+  layerWave.onchange = trackEdit(function(){ track.windTone.layerWaveform = layerWave.value; });
+  waveLabel.append(layerWave);
+  wind.settings.prepend(waveLabel);
+
   function sync(){
-    select.value = track.windTone?.preset ?? '';
-    toneControls.hidden = !track.windTone;
-    if (track.windTone){
-      layerWave.value = track.windTone.layerWaveform;
-      syncTone.forEach(function(syncControl){ syncControl(); });
-    }
+    select.value = track.windTone?.preset ?? track.instrumentTone?.preset ?? '';
+    controls.waveform.parentElement.hidden = !!track.instrumentTone;
+    if (track.windTone) layerWave.value = track.windTone.layerWaveform;
+    wind.sync();
+    instrument.sync();
   }
   select.onchange = trackEdit(function(){
-    var preset = WIND_PRESETS[select.value];
-    if (preset){
-      track.windTone = { ...WIND_DEFAULTS, ...preset.tone, preset: select.value };
-      track.waveform = preset.waveform;
-      track.velocityCutoff = preset.velocityCutoff;
-      track.velocityAttack = 0;
-      Object.assign(track.quality, QUALITY_DEFAULTS, UNISON_DEFAULTS, preset.quality);
-      track.reverbSend = preset.reverbSend;
-      if (!state.reverbEnabled){
-        state.reverbEnabled = true;
-        state.reverbPreset = 'hall';
-        if (!state.reverbMix) state.reverbMix = 0.25;
-      }
-      syncSpatialFxControls();
-    } else {
-      delete track.windTone;
-      track.waveform = 'sawtooth';
-      track.velocityCutoff = track.velocityAttack = track.reverbSend = 0;
-      Object.assign(track.quality, QUALITY_DEFAULTS, UNISON_DEFAULTS);
+    var id = select.value;
+    var windPreset = WIND_PRESETS[id];
+    var instrumentPreset = INSTRUMENT_PRESETS[id];
+    var preset = windPreset ?? instrumentPreset;
+    delete track.windTone;
+    delete track.instrumentTone;
+    if (windPreset) track.windTone = { ...WIND_DEFAULTS, ...windPreset.tone, preset: id };
+    if (instrumentPreset) track.instrumentTone = { ...INSTRUMENT_DEFAULTS, ...instrumentPreset.tone, preset: id };
+    track.waveform = windPreset?.waveform ?? 'sawtooth';
+    track.velocityCutoff = preset?.velocityCutoff ?? 0;
+    track.velocityAttack = 0;
+    track.reverbSend = preset?.reverbSend ?? 0;
+    Object.assign(track.quality, QUALITY_DEFAULTS, UNISON_DEFAULTS, preset?.quality);
+    if (preset && !state.reverbEnabled){
+      state.reverbEnabled = true;
+      state.reverbPreset = 'hall';
+      if (!state.reverbMix) state.reverbMix = 0.25;
     }
+    if (preset) syncSpatialFxControls();
     controls.waveform.value = track.waveform;
     syncExpression();
     trackViews.get(track).syncQuality(true);
@@ -13585,7 +13710,7 @@ function mountWindControls(track, controls, syncExpression){
     refreshAutomationParam(track, 'reverbSend');
     sync();
   });
-  controls.synthVelocity.before(row, toneControls);
+  controls.synthVelocity.before(row, wind.details, instrument.details);
   sync();
 }
 
@@ -14586,7 +14711,7 @@ function mountVelocityExpression(track, controls){
   });
   function syncVelocityExpression(){ syncExpression.forEach(function(sync){ sync(); }); }
   controls[track.type + 'Velocity'].before(expression);
-  if (track.type === 'synth') mountWindControls(track, controls, syncVelocityExpression);
+  if (track.type === 'synth') mountInstrumentPresets(track, controls, syncVelocityExpression);
 }
 
 var folderViews = new WeakMap();
