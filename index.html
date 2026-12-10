@@ -11610,8 +11610,15 @@ function wavDuration(project, tracks, loop = null){
   var tail = 2.5;
   function hasSend(key){
     return tracks.some(function(track){
-      return !track.frozen && (track[key] > 0 ||
-        (project.automationEnabled && track.automation[key]?.some(function(point){ return point.value > 0; })));
+      if (track.frozen) return false;
+      if (track[key] > 0) return true;
+      return project.automationEnabled && track.automation[key]?.some(function(point, index, points){
+        if (point.value > 0) return true;
+        var next = points[index + 1];
+        // センドの値は非負なので、いずれかの制御点が正なら区間内でも正になる。
+        return point.interpolation === 'bezier' && next && point.tick < tickCount &&
+          next.tick > firstTick && point.handles.some(handle => handle.value > 0);
+      });
     });
   }
   if (project.reverbEnabled && project.reverbMix > 0 && hasSend('reverbSend')){
