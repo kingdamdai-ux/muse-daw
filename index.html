@@ -117,6 +117,7 @@
     background:var(--cell);border-radius:4px;padding:0;cursor:pointer;position:relative}
   .off-grid-hit{position:absolute;top:20%;bottom:20%;width:3px;border-radius:2px;
     background:#fff;transform:translateX(-50%);pointer-events:none}
+  .grid-step-number{text-align:center;font-size:11px;color:var(--muted)}
   .drum-grid .cell{border-radius:5px;font-size:10px;font-variant-numeric:tabular-nums}
   .drum-grid .step-expression{position:absolute;inset:auto 0 2px;pointer-events:none}
   .drum-kit,.sample-editor,.pattern-generator fieldset{min-width:0;margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
@@ -133,6 +134,7 @@
   .velocity-editor,.velocity-expression{margin-bottom:10px;gap:8px 16px}
   .track-folder{border-color:var(--accent2)}
   .track-folder-members{padding-inline-start:12px}
+  #tracks [data-track-type]{content-visibility:auto;contain:layout style paint;contain-intrinsic-block-size:auto 560px}
   #tracks .current-track{border-color:var(--accent2)}
   .cell.shortcut-selected::after{content:"";position:absolute;inset:2px;border:2px solid var(--accent2);
     border-radius:2px;pointer-events:none}
@@ -186,7 +188,12 @@
   .ms.on-m{background:var(--danger);color:#fff;border-color:var(--danger)}
   .ms.on-s{background:var(--accent2);color:#06121c;border-color:var(--accent2)}
   .mini{width:64px}
-  .pianorow{display:flex;align-items:center;gap:3px}
+  .pianorow,.virtual-grid-row{display:grid;align-items:center;gap:3px;
+    grid-template-columns:var(--grid-label-width) repeat(var(--grid-columns),minmax(22px,1fr))}
+  .pianorow,.virtual-grid-row{min-height:22px}
+  .virtual-grid-row + .virtual-grid-row{margin-top:3px}
+  .drum-grid{display:block}
+  .drum-grid .virtual-grid-row:first-child{min-height:0}
   .key{width:52px;text-align:right;padding-right:6px;font-size:11px;color:var(--muted);
     background:none;border:none;cursor:pointer;flex:none}
   .key.black{color:#6b7280}
@@ -587,7 +594,7 @@
       </fieldset>
       <p class="small">オンにすると、対応する従来のコンプレッサー／リミッターは自動でバイパスされます。</p>
       <div class="row">
-        <label>目標ラウドネス (LUFS) <input id="targetLufs" type="number" min="-36" max="-5" step="0.1" placeholder="未設定"></label>
+        <label>目標ラウドネス (LUFS) <input id="targetLufs" type="number" min="-36" max="-5" step="any" placeholder="未設定"></label>
         <label><input id="masterStems" type="checkbox"> マスター処理をステムにも適用</label>
       </div>
       <p class="small">目標はメーター上の目安です。ステムにマスター処理を適用すると、トラックごとにリミッターなどが動作します。</p>
@@ -2837,7 +2844,7 @@ function stereoMeter(c, source){
   source.connect(splitter);
   var channels = [0, 1].map(function(channel){
     var analyser = c.createAnalyser();
-    analyser.fftSize = 2048;
+    analyser.fftSize = METER_FFT_SIZE;
     splitter.connect(analyser, channel);
     return analyser;
   });
@@ -3763,8 +3770,8 @@ function ensureCtx(){
     }).catch(function(error){
       $('maximizerStatus').value = 'マキシマイザーを初期化できませんでした。' + error.message;
     });
-    requestAnimationFrame(updateMixerMeters);
   }
+  wakeMixerMeters();
   if (ctx.state === 'suspended') ctx.resume();
   return ctx;
 }
@@ -6468,9 +6475,7 @@ function recordMidiNote(track, midi, velocity, now){
   editProject(function(){
     track.notes[key] = velocity;
     var view = trackViews.get(track);
-    var update = view.updatePianoHit.get(midi + ':' + Math.floor(tick / snap) * snap);
-    if (update){
-      update(tick);
+    if (view.updatePianoHit(midi, tick)){
       if (view.score && !view.score.editor.hidden) view.score.draw();
     }
     else {
@@ -7503,6 +7508,7 @@ async function startPlay(recording = null){
     }
   }
   playing = true;
+  wakeMixerMeters();
   drumLoopPass = 0;
   scheduledPositions.length = 0;
   currentTick = pendingSeek ?? loopStartTick();
@@ -8086,23 +8092,101 @@ function mountDrumKit(track, editor){
   syncCurrent();
 }
 
+// Keep logical cell indices stable across scroll, playback and keyboard navigation.
+function mountGridWindow(track, grid, rows, labelWidth, header){
+  var view = trackViews.get(track);
+  var scroll = grid.parentElement;
+  var columns = gridColumnCount();
+  var cells = view.cells = new Array(rows.length * columns);
+  var handlers = new WeakMap();
+  var mounted = new Set();
+  var headings = new Map();
+  var first = -1, last = -1;
+  var minWidth = labelWidth + columns * 25;
+  grid.style.minWidth = minWidth + 'px';
+  grid.style.setProperty('--grid-label-width', labelWidth + 'px');
+  grid.style.setProperty('--grid-columns', columns);
+  grid.onclick = function(event){
+    var cell = event.target.closest('.cell');
+    handlers.get(cell)?.();
+  };
+
+  function insert(row, node, column){
+    node.style.gridColumn = column + 2;
+    node.style.gridRow = 1;
+    // Preserve DOM tab order when adding columns to the left of existing cells.
+    var next = Number(row.lastElementChild.dataset.gridColumn) > column
+      ? Array.from(row.children).find(child => Number(child.dataset.gridColumn) > column) : null;
+    node.dataset.gridColumn = column;
+    row.insertBefore(node, next ?? null);
+  }
+
+  view.getGridCell = function(index){
+    if (cells[index]) return cells[index];
+    var row = rows[Math.floor(index / columns)];
+    var column = index % columns;
+    var [cell, activate] = row.create(column * state.gridSnap);
+    cell.dataset.gridIndex = index;
+    cell.classList.toggle('now', Number(cell.dataset.tick) === markedColumn);
+    updateSelectionCell(track, cell, index);
+    handlers.set(cell, activate);
+    insert(row.element, cell, column);
+    mounted.add(index);
+    return cells[index] = cell;
+  };
+  function render(width, offset){
+    if (!width) return;
+    offset = Math.min(offset, Math.max(0, minWidth - width));
+    var pitch = (Math.max(width, minWidth) - labelWidth) / columns;
+    var start = Math.max(0, Math.floor((offset - labelWidth) / pitch) - 4);
+    var end = Math.min(columns, Math.ceil((offset + width - labelWidth) / pitch) + 4);
+    if (start === first && end === last) return;
+    first = start;
+    last = end;
+    mounted.forEach(function(index){
+      var column = index % columns;
+      var cell = cells[index];
+      if ((column >= first && column < last) || cell === document.activeElement ||
+          cell.classList.contains('velocity-selected')) return;
+      cell.remove();
+      delete cells[index];
+      mounted.delete(index);
+    });
+    headings.forEach(function(node, column){
+      if (column >= first && column < last) return;
+      node.remove();
+      headings.delete(column);
+    });
+    for (var column = first; column < last; column++){
+      if (header && !headings.has(column)){
+        var node = document.createElement('div');
+        node.className = 'grid-step-number';
+        node.textContent = String(column + 1);
+        insert(header, node, column);
+        headings.set(column, node);
+      }
+      rows.forEach((_, row) => view.getGridCell(row * columns + column));
+    }
+  }
+  view.resizeGrid = function(){
+    view.gridScrollLeft = scroll.scrollLeft;
+    render(scroll.clientWidth, view.gridScrollLeft);
+  };
+  view.mountedGridCells = mounted;
+  scroll.onscroll = view.resizeGrid;
+  // Use the viewport as an upper bound at mount time to avoid measuring each track.
+  render(window.innerWidth, view.gridScrollLeft ?? 0);
+}
+
 function buildDrumGrid(track, controls){
   var selectVelocity = resetVelocityEditor(controls.drumVelocity, true);
   var grid = controls.drumGrid;
   grid.innerHTML = '';
-  grid.style.gridTemplateColumns = '250px repeat(' + gridColumnCount() + ', minmax(22px, 1fr))';
-  // ヘッダ行
   var head = document.createElement('div');
-  head.className = 'rowhead';
-  head.innerHTML = '<span class="name">パート</span>';
+  head.className = 'virtual-grid-row';
+  head.innerHTML = '<div class="rowhead"><span class="name">パート</span></div>';
   grid.appendChild(head);
-  for (var tick = 0; tick < state.stepCount * TICKS_PER_STEP; tick += state.gridSnap){
-    var n = document.createElement('div');
-    n.style.cssText = 'text-align:center;font-size:11px;color:var(--muted)';
-    n.textContent = tick / state.gridSnap + 1;
-    grid.appendChild(n);
-  }
-  track.parts.forEach(function(d, di){
+  var rows = track.parts.map(function(d, di){
     var label = DRUMS[di].label;
 
     function getVelocity(position){ return drumVelocity(d, position); }
@@ -8135,53 +8219,56 @@ function buildDrumGrid(track, controls){
     bindSourceControls(d, { vol: vol, pan: pan }, editorMixerControls);
     rh.appendChild(nameBtn); rh.appendChild(muteBtn); rh.appendChild(soloBtn);
     rh.appendChild(vol); rh.appendChild(pan);
-    grid.appendChild(rh);
-    for (var pos = 0; pos < state.stepCount * TICKS_PER_STEP; pos += state.gridSnap){
-      (function(tick){
-        var c = document.createElement('button');
-        c.className = 'cell' + (isMeterBeat(tick, meterAt(state, tick)) ? ' beatcol' : '');
-        c.dataset.tick = tick;
-        c.dataset.voice = label;
-        var positions;
-        function repaint(){
-          positions = renderCellHits(c, hits, tick, 'on', getVelocity);
-          c.setAttribute('aria-pressed', d.steps[tick]);
-          var settings = positions.map(function(position){ return d.stepSettings[position]; }).filter(Boolean);
-          if (settings.length){
-            var detail = settings.map(function(step){
-              return step.chance + '%' + (step.roll > 1 ? ' ×' + step.roll : '');
-            }).join(' / ');
-            var marker = document.createElement('span');
-            marker.className = 'step-expression';
-            marker.setAttribute('aria-hidden', 'true');
-            marker.textContent = settings.length === 1
-              ? (settings[0].roll > 1 ? '×' + settings[0].roll : settings[0].chance + '%') : '•';
-            c.appendChild(marker);
-            c.title += '、発音確率・打数 ' + detail;
-            c.setAttribute('aria-label', c.title);
-          }
+    var row = document.createElement('div');
+    row.className = 'virtual-grid-row';
+    row.appendChild(rh);
+    grid.appendChild(row);
+    return { element: row, create };
+    function create(tick){
+      var c = document.createElement('button');
+      c.className = 'cell' + (isMeterBeat(tick, meterAt(state, tick)) ? ' beatcol' : '');
+      c.dataset.tick = tick;
+      c.dataset.voice = label;
+      var positions;
+      function repaint(){
+        positions = renderCellHits(c, hits, tick, 'on', getVelocity);
+        c.setAttribute('aria-pressed', d.steps[tick]);
+        var settings = positions.map(function(position){ return d.stepSettings[position]; }).filter(Boolean);
+        if (settings.length){
+          var detail = settings.map(function(step){
+            return step.chance + '%' + (step.roll > 1 ? ' ×' + step.roll : '');
+          }).join(' / ');
+          var marker = document.createElement('span');
+          marker.className = 'step-expression';
+          marker.setAttribute('aria-hidden', 'true');
+          marker.textContent = settings.length === 1
+            ? (settings[0].roll > 1 ? '×' + settings[0].roll : settings[0].chance + '%') : '•';
+          c.appendChild(marker);
+          c.title += '、発音確率・打数 ' + detail;
+          c.setAttribute('aria-label', c.title);
         }
-        repaint();
-        c.onclick = function(){
-          if (selectVelocity(c, positions, getVelocity, setVelocity, repaint, d)) return;
-          editProject(function(){
-            d.steps[tick] = !d.steps[tick];
-            if (d.steps[tick]){
-              hits.add(tick);
-              ensureCtx();
-              playKitPart(ctx, graph, track, graph.inputs.get(d).gain, d.id, ctx.currentTime + 0.02);
-            } else {
-              hits.delete(tick);
-              delete d.velocities[tick];
-              delete d.stepSettings[tick];
-            }
-            repaint();
-          });
-        };
-        grid.appendChild(c);
-      })(pos);
+      }
+      repaint();
+      function activate(){
+        if (selectVelocity(c, positions, getVelocity, setVelocity, repaint, d)) return;
+        editProject(function(){
+          d.steps[tick] = !d.steps[tick];
+          if (d.steps[tick]){
+            hits.add(tick);
+            ensureCtx();
+            playKitPart(ctx, graph, track, graph.inputs.get(d).gain, d.id, ctx.currentTime + 0.02);
+          } else {
+            hits.delete(tick);
+            delete d.velocities[tick];
+            delete d.stepSettings[tick];
+          }
+          repaint();
+        });
+      }
+      return [c, activate];
     }
   });
+  mountGridWindow(track, grid, rows, 250, head);
 }
 
 function buildSampleGrid(track, controls){
@@ -8523,7 +8610,8 @@ function buildPianoRoll(track, controls){
   var range = pianoRange(track);
   var view = trackViews.get(track);
   view.pianoRange = range;
-  view.updatePianoHit = new Map();
+  var rows = [];
+  var repaintCell = new WeakMap();
   var scaleEnabled = state.harmony.scale !== 'off';
   var scale = harmonyIntervals();
   var status = controls.harmonyStatus;
@@ -8549,7 +8637,9 @@ function buildPianoRoll(track, controls){
       writeTrackEvent(track, { midi: target, velocity, length }, tick, true);
       refreshTrackGrid(track);
     });
-    var cell = roll.querySelector('[data-midi="' + target + '"][data-tick="' + Math.floor(tick / state.gridSnap) * state.gridSnap + '"]');
+    var nextRange = view.pianoRange;
+    var index = (nextRange.top - target) * gridColumnCount() + Math.floor(tick / state.gridSnap);
+    var cell = view.getGridCell(index);
     cell?.click();
     if (cell){
       var positions = controls[track.type + 'Velocity'].querySelector('select');
@@ -8581,51 +8671,55 @@ function buildPianoRoll(track, controls){
         playMidiEffectInput(track, midi, ctx.currentTime + 0.02, 0.3, DEFAULT_VELOCITY);
       };
       row.appendChild(key);
-      for (var pos = 0; pos < state.stepCount * TICKS_PER_STEP; pos += state.gridSnap){
-        (function(tick){
-          var c = document.createElement('button');
-          c.className = 'cell' + (isMeterBeat(tick, meterAt(state, tick)) ? ' beatcol' : '');
-          c.dataset.tick = tick;
-          c.style.flex = '1';
-          c.dataset.voice = midiName(midi);
-          c.dataset.midi = midi;
-          var k = midi + ':' + tick;
-          var positions;
-          function repaint(){
-            positions = renderCellHits(c, hits, tick, 'synth-on', getVelocity);
+      rows.push({ element: row, create, hits });
+      roll.appendChild(row);
+      function create(tick){
+        var c = document.createElement('button');
+        c.className = 'cell' + (isMeterBeat(tick, meterAt(state, tick)) ? ' beatcol' : '');
+        c.dataset.tick = tick;
+        c.dataset.voice = midiName(midi);
+        c.dataset.midi = midi;
+        var k = midi + ':' + tick;
+        var positions;
+        function repaint(){
+          positions = renderCellHits(c, hits, tick, 'synth-on', getVelocity);
+        }
+        repaint();
+        repaintCell.set(c, repaint);
+        function activate(){
+          if (selectVelocity(c, positions, getVelocity, setVelocity, repaint)) return;
+          if (!track.notes[k] && scaleEnabled && !inScale){
+            status.textContent = midiName(midi) + ' はスケール外のため入力できません。';
+            return;
           }
-          repaint();
-          view.updatePianoHit.set(k, function(position){
-            hits.add(position);
+          status.textContent = '';
+          editProject(function(){
+            if (track.notes[k]){
+              delete track.notes[k];
+              if (track.noteLengths) delete track.noteLengths[k];
+              hits.delete(tick);
+            } else {
+              track.notes[k] = DEFAULT_VELOCITY;
+              hits.add(tick);
+              ensureCtx();
+              playMidiEffectInput(track, midi, ctx.currentTime + 0.02, 0.3, DEFAULT_VELOCITY);
+            }
             repaint();
           });
-          c.onclick = function(){
-            if (selectVelocity(c, positions, getVelocity, setVelocity, repaint)) return;
-            if (!track.notes[k] && scaleEnabled && !inScale){
-              status.textContent = midiName(midi) + ' はスケール外のため入力できません。';
-              return;
-            }
-            status.textContent = '';
-            editProject(function(){
-              if (track.notes[k]){
-                delete track.notes[k];
-                if (track.noteLengths) delete track.noteLengths[k];
-                hits.delete(tick);
-              } else {
-                track.notes[k] = DEFAULT_VELOCITY;
-                hits.add(tick);
-                ensureCtx();
-                playMidiEffectInput(track, midi, ctx.currentTime + 0.02, 0.3, DEFAULT_VELOCITY);
-              }
-              repaint();
-            });
-          };
-          row.appendChild(c);
-        })(pos);
+        }
+        return [c, activate];
       }
-      roll.appendChild(row);
     })(m);
   }
+  mountGridWindow(track, roll, rows, 52);
+  view.updatePianoHit = function(midi, tick){
+    var row = range.top - midi;
+    if (row < 0 || row >= rows.length) return false;
+    rows[row].hits.add(tick);
+    var cell = view.cells[row * gridColumnCount() + Math.floor(tick / state.gridSnap)];
+    repaintCell.get(cell)?.();
+    return true;
+  };
 }
 
 /* ---------- 楽譜 ---------- */
@@ -9427,9 +9521,11 @@ function refreshTrackGrid(track){
   var restoreFocus = document.activeElement.matches('.cell') && view.section.contains(document.activeElement);
   controls[track.type + 'StepCount'].textContent = gridColumnCount();
   if (track.type === 'drum') buildDrumGrid(track, controls);
-  else if (track.type === 'sample') buildSampleGrid(track, controls);
-  else buildPianoRoll(track, controls);
-  view.cells = Array.from(view.section.querySelectorAll('.cell'));
+  else if (track.type === 'sample'){
+    buildSampleGrid(track, controls);
+    view.cells = Array.from(controls.sampleGrid.querySelectorAll('.cell'));
+    view.cells.forEach((cell, index) => { cell.dataset.gridIndex = index; });
+  } else buildPianoRoll(track, controls);
   if (view.score && !view.score.editor.hidden) view.score.draw();
   syncFreezeControls(track);
   if (track === shortcutTrack){
@@ -9914,7 +10010,7 @@ function pitchedSnapshot(track){
            ...(track.windTone && { windTone: { ...track.windTone } }),
            ...(track.instrumentTone && { instrumentTone: { ...track.instrumentTone } }) };
 }
-function projectSnapshot(project = state){
+function projectSnapshot(project = state, clone = structuredClone){
   var recordingTrack = project === state ? project.tracks.indexOf(audioRecordingTarget) : project.audioRecordingTrack ?? -1;
   return {
     stepCount: project.stepCount,
@@ -9922,31 +10018,31 @@ function projectSnapshot(project = state){
     ...(recordingTrack >= 0 && { audioRecordingTrack: recordingTrack }),
     ticksPerStep: TICKS_PER_STEP,
     harmony: Object.assign({}, project.harmony),
-    ...(Object.keys(project.chordTrack).length && { chordTrack: structuredClone(project.chordTrack) }),
+    ...(Object.keys(project.chordTrack).length && { chordTrack: clone(project.chordTrack) }),
     automationEnabled: project.automationEnabled,
     midiEnabled: project.midiEnabled,
     gridSnap: project.gridSnap,
     loop: project.loop ? Object.assign({}, project.loop) : null,
     sections: project.sections.map(function(section){ return { ...section }; }),
     ...(project.plugins?.length && { plugins: project.plugins.map(copyPluginReference) }),
-    ...(project.lyrics?.length && { lyrics: structuredClone(project.lyrics) }),
+    ...(project.lyrics?.length && { lyrics: clone(project.lyrics) }),
     ...(project.comments.length && { comments: project.comments.slice() }),
     ...(project.videoReference && { videoReference: copyVideoReference(project.videoReference) }),
     ...(project.videoMarkers?.length && { videoMarkers: project.videoMarkers.map(({ name, seconds }) => ({ name, seconds })) }),
     ...(project.folders?.length && { folders: project.folders.map(folder => ({ ...folder })) }),
     scenes: project.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
     sectionLoop: project.sectionLoop,
-    mixSnapshots: structuredClone(project.mixSnapshots),
+    mixSnapshots: clone(project.mixSnapshots),
     mixAB: { ...project.mixAB },
-    ...(project.tempoMap?.length && { tempoMap: structuredClone(project.tempoMap) }),
-    ...(project.midiTempos && { midiTempos: structuredClone(project.midiTempos) }),
-    ...(project.midiMeters && { midiMeters: structuredClone(project.midiMeters) }),
+    ...(project.tempoMap?.length && { tempoMap: clone(project.tempoMap) }),
+    ...(project.midiTempos && { midiTempos: clone(project.midiTempos) }),
+    ...(project.midiMeters && { midiMeters: clone(project.midiMeters) }),
     bpm: project.bpm, swing: project.swing, humanize: project.humanize, master: project.master,
     groove: project.groove,
     grooveTemplates: project.grooveTemplates,
     ...(project.drumKits?.length && { drumKits: project.drumKits }),
     quality: { ...project.quality },
-    ...(project.aiComposition && { aiComposition: structuredClone(project.aiComposition) }),
+    ...(project.aiComposition && { aiComposition: clone(project.aiComposition) }),
     ...(project.aiPhrase && { aiPhrase: { ...project.aiPhrase } }),
     ...(project.templateId !== undefined && { templateId: project.templateId }),
     audioFormat: project.audioFormat,
@@ -9957,22 +10053,22 @@ function projectSnapshot(project = state){
     delayFeedback: project.delayFeedback, delayCutoff: project.delayCutoff,
     reverbPreset: project.reverbPreset, reverbMix: project.reverbMix, reverbEnabled: project.reverbEnabled,
     compressor: Object.assign({}, project.compressor),
-    mastering: structuredClone(project.mastering),
+    mastering: clone(project.mastering),
     limiter: Object.assign({}, project.limiter),
     chorus: Object.assign({}, project.chorus),
     tracks: project.tracks.map(function(track){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
-                   quality: { ...track.quality }, eq: structuredClone(track.eq), inserts: structuredClone(track.inserts), reverbSend: track.reverbSend, delaySend: track.delaySend,
+                   quality: { ...track.quality }, eq: clone(track.eq), inserts: clone(track.inserts), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    trackCompressor: { ...track.trackCompressor }, vol: track.vol, pan: track.pan,
-                   automation: structuredClone(track.automation) };
+                   automation: clone(track.automation) };
       if (track.folderId !== undefined) data.folderId = track.folderId;
       if (track.pluginEffects?.length) data.pluginEffects = track.pluginEffects.slice();
       if (track.pluginInstrument) data.pluginInstrument = track.pluginInstrument;
-      if (track.midiEffects) data.midiEffects = structuredClone(track.midiEffects);
-      if (track.takes?.length) data.takes = structuredClone(track.takes);
+      if (track.midiEffects) data.midiEffects = clone(track.midiEffects);
+      if (track.takes?.length) data.takes = clone(track.takes);
       if (track.comp && Object.keys(track.comp).length) data.comp = { ...track.comp };
       if (track.midiAutomation && Object.keys(track.midiAutomation).length){
-        data.midiAutomation = structuredClone(track.midiAutomation);
+        data.midiAutomation = clone(track.midiAutomation);
       }
       if (track.swing !== undefined) data.swing = track.swing;
       if (track.humanize) data.humanize = track.humanize;
@@ -9993,15 +10089,15 @@ function projectSnapshot(project = state){
         });
       } else if (track.type === 'sample'){
         data.sample = track.sample;
-        if (track.audioLayers?.length) data.audioLayers = copyAudioLayers(track.audioLayers);
+        if (track.audioLayers?.length) data.audioLayers = clone === structuredClone ? copyAudioLayers(track.audioLayers) : track.audioLayers;
         data.pitchCorrection = { ...track.pitchCorrection };
         if (track.pitchEdits?.length) data.pitchEdits = track.pitchEdits;
         if (track.sampleEdit) data.sampleEdit = { ...track.sampleEdit };
         data.hits = Object.assign({}, track.hits);
       } else {
         Object.assign(data, pitchedSnapshot(track));
-        if (track.bassGeneration) data.bassGeneration = structuredClone(track.bassGeneration);
-        if (track.accompaniment) data.accompaniment = structuredClone(track.accompaniment);
+        if (track.bassGeneration) data.bassGeneration = clone(track.bassGeneration);
+        if (track.accompaniment) data.accompaniment = clone(track.accompaniment);
         if (track.type === 'sampler') data.keymap = track.keymap;
         if (track.type === 'synth') Object.assign(data, { waveform: track.waveform, octave: track.octave });
       }
@@ -10203,6 +10299,7 @@ function applyProject(p, definitions = loadedPlugins){
   syncTrackList();
   refreshAutomation();
   syncControls();
+  refreshMasterAudition(false);
   refreshSequence();
   renderLyrics();
   syncVideo(true);
@@ -10284,7 +10381,8 @@ function captureGenreMix(){
 function validGenreMix(profile){
   var types = Object.keys(profile?.tracks ?? {});
   if (!types.length || !profile.space || !GENRE_SPACE_FIELDS.every(key => Object.hasOwn(profile.space, key))) return false;
-  validateMasterMix({ ...profile.space, master: 1 });
+  try { validateMasterMix({ ...mixFields(profile.space, GENRE_SPACE_FIELDS), master: 1 }); }
+  catch { return false; }
   return types.every(function(type){
     var track = profile.tracks[type];
     return GENRE_TRACK_TYPES.includes(type) && track &&
@@ -10301,6 +10399,7 @@ function applyGenreMix(profile, name){
   }
   var thaw = tracks.some(track => track.frozen);
   if (thaw && playing) stopPlay();
+  if (automationWriting) stopAutomationWrite();
   editProject(function(){
     Object.assign(state, mixFields(profile.space, GENRE_SPACE_FIELDS));
     tracks.forEach(function(track){
@@ -10325,6 +10424,7 @@ function applyGenreMix(profile, name){
       SEND_KEYS.forEach(key => syncSendControl(track, key));
     });
     syncSpatialFxControls();
+    syncAutomationControls();
   });
   $('genrePresetStatus').value = '「' + name + '」を' + tracks.length + 'トラックに適用しました。';
 }
@@ -10343,12 +10443,16 @@ function captureGenreMaster(){
 
 function validGenreMaster(profile){
   if (!profile || !GENRE_MASTER_FIELDS.every(key => profile[key])) return false;
-  validateMasterMix({ ...profile, master: 1 });
+  try { validateMasterMix({ ...mixFields(profile, GENRE_MASTER_FIELDS), master: 1 }); }
+  catch { return false; }
   return true;
 }
 
 function syncMasterComparison(){
   var compare = $('genreMasterCompare');
+  if (!masterPreview && compare.getAttribute('aria-pressed') === 'true'){
+    $('genrePresetStatus').textContent = '適用後のマスタリングに戻しました。';
+  }
   compare.disabled = !masterBefore;
   compare.setAttribute('aria-pressed', String(!!masterPreview));
   compare.textContent = masterPreview ? '適用後に戻す' : '適用前を試聴';
@@ -10361,24 +10465,37 @@ function syncLoudnessTarget(){
     ? '目標との差 ' + formatLoudness(mixLoudness - target, 'LU') : '';
 }
 
-function refreshMasterAudition(){
-  graph?.applyFx();
-  setLoudnessSession(playing ? ctx.currentTime : null);
+function refreshMasterAudition(applyFx = true){
+  if (applyFx) graph?.applyFx();
+  setLoudnessSession(playing ? Math.max(referenceStartTime, ctx.currentTime) : null);
+  syncLoudnessTarget();
+}
+
+function refreshEditedMaster(){
+  masterPreview = null;
+  syncMasterFxControls();
+  refreshMasterAudition();
 }
 
 function applyGenreMaster(profile, name){
-  masterBefore = captureGenreMaster();
-  masterPreview = null;
-  editProject(function(){
-    Object.assign(state, structuredClone(mixFields(profile, GENRE_MASTER_FIELDS)));
-    syncMasterFxControls();
-    refreshMasterAudition();
-  });
+  var before = captureGenreMaster();
+  var next = mixFields(profile, GENRE_MASTER_FIELDS);
+  if (!sameSnapshotData(before, next)){
+    editProject(function(){
+      masterBefore = before;
+      Object.assign(state, structuredClone(next));
+      refreshEditedMaster();
+    });
+  } else if (masterPreview){
+    refreshEditedMaster();
+  }
   $('genrePresetStatus').value = '「' + name + '」をマスターに適用しました。';
 }
 
+var MAX_CUSTOM_GENRE_PRESETS = 64;
+
 function bindGenrePresets(){
-  var status = $('genrePresetStatus');
+  var status = /** @type {HTMLOutputElement} */ ($('genrePresetStatus'));
 
   function bindLibrary(id, build, capture, apply, validate){
     var storageKey = 'muse-daw.' + id + '.v1';
@@ -10386,16 +10503,22 @@ function bindGenrePresets(){
     var input = form.querySelector('input');
     var builtins = GENRE_SETTINGS.map(genre => ({ name: genre.name, profile: build(genre) }));
     var custom = [];
+    var loadFailed = false;
+    function validProfile(profile){
+      try { return validate(profile); }
+      catch { return false; }
+    }
     try {
       var saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
       if (!Array.isArray(saved)) throw new Error();
       custom = saved.filter(entry => typeof entry?.name === 'string' && entry.name.trim() &&
-        entry.name.length <= 80 && validate(entry.profile));
+        entry.name.length <= 80 && validProfile(entry.profile));
     } catch {
+      loadFailed = true;
       status.value = '保存済みのプリセットを読み込めませんでした。';
     }
     function sync(index){
-      select.replaceChildren(...builtins.concat(custom).map(function(entry, i){
+      select.replaceChildren(...builtins.concat(custom.slice(0, MAX_CUSTOM_GENRE_PRESETS)).map(function(entry, i){
         return new Option(entry.name + (i < builtins.length ? '' : '（自作）'), i);
       }));
       select.selectedIndex = index;
@@ -10403,6 +10526,7 @@ function bindGenrePresets(){
     }
     function store(next){
       try {
+        if (loadFailed) throw new Error();
         localStorage.setItem(storageKey, JSON.stringify(next));
         custom = next;
         return true;
@@ -10427,8 +10551,12 @@ function bindGenrePresets(){
         status.value = '同じ名前の設定が既にあります。';
         return;
       }
+      if (custom.length >= MAX_CUSTOM_GENRE_PRESETS){
+        status.value = '自作設定は最大' + MAX_CUSTOM_GENRE_PRESETS + '件まで保存できます。';
+        return;
+      }
       var profile = capture();
-      if (!validate(profile)){
+      if (!validProfile(profile)){
         status.value = '保存できる設定がありません。';
         return;
       }
@@ -10449,8 +10577,15 @@ function bindGenrePresets(){
     sync(0);
   }
 
-  bindLibrary('genreMix', genreMixProfile, captureGenreMix, applyGenreMix, validGenreMix);
-  bindLibrary('genreMaster', genreMasterProfile, captureGenreMaster, applyGenreMaster, validGenreMaster);
+  var panel = /** @type {HTMLDetailsElement} */ ($('genrePresets'));
+  function loadLibraries(){
+    if (!panel.open) return;
+    panel.removeEventListener('toggle', loadLibraries);
+    bindLibrary('genreMix', genreMixProfile, captureGenreMix, applyGenreMix, validGenreMix);
+    bindLibrary('genreMaster', genreMasterProfile, captureGenreMaster, applyGenreMaster, validGenreMaster);
+  }
+  panel.addEventListener('toggle', loadLibraries);
+  loadLibraries();
   $('genreMasterCompare').onclick = function(){
     if (!masterBefore) return;
     masterPreview = masterPreview ? null : masterBefore;
@@ -10524,6 +10659,8 @@ function validateMixSnapshots(project){
 
 function applyMix(snapshot){
   var mix = structuredClone(snapshot);
+  masterBefore = null;
+  masterPreview = null;
   Object.assign(state, mixFields(mix.master, MIX_MASTER_FIELDS));
   mix.tracks.forEach(function(saved, index){
     if (!saved) return;
@@ -10559,6 +10696,7 @@ function applyMix(snapshot){
   syncMasterQualityControls();
   syncMasterFxControls();
   syncSpatialFxControls();
+  refreshMasterAudition(false);
   syncDuckControls();
   syncPerformanceGates();
   if (graph){
@@ -10689,9 +10827,9 @@ function historySnapshot(includeProjectDetails = false){
   };
 }
 
+var HISTORY_SHARED_FIELDS = new Set(['sample', 'frozen', 'drumKit', 'drumKits']);
+
 function recordEdit(entry){
-  var before = entry.project;
-  var after = projectSnapshot();
   var comparison = entry.comparison;
   var sameComparison = comparison ? aiComparison && comparison.notes === aiComparison.notes :
     !aiComparison;
@@ -10699,13 +10837,9 @@ function recordEdit(entry){
     [...entry.plugins].every(([id, plugin]) => loadedPlugins.get(id) === plugin);
   var sameDetails = !entry.details || (entry.details.name === $('projectName').value &&
     sameSnapshotData(entry.details.shortcuts, shortcutOverrides));
-  if (sameDetails && sameComparison && samePlugins && before.drumKits === after.drumKits && historyJson(before) === historyJson(after) && before.tracks.every(function(track, index){
-    var next = after.tracks[index];
-    return track.sample === next.sample && track.frozen === next.frozen && track.drumKit === next.drumKit &&
-      (track.audioLayers ?? []).every((layer, i) => layer.takes.every((take, j) =>
-        take.sample === next.audioLayers[i].takes[j].sample)) &&
-      (!track.keymap || track.keymap.every(function(zone, i){ return zone.sample === next.keymap[i].sample; }));
-  })) return;
+  // Compare synchronously against live nested values. Only the undo entry owns a copy.
+  if (sameDetails && sameComparison && samePlugins &&
+      sameSnapshotData(entry.project, projectSnapshot(state, value => value), HISTORY_SHARED_FIELDS)) return;
   undoStack.push(entry);
   if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
   redoStack.length = 0;
@@ -10809,7 +10943,7 @@ function restoreHistory(from, to, message){
     if (focusGrid && cursor){
       selectionAnchor = selectionCursor = cursor;
       clampSelection();
-      selectionCell().focus({ preventScroll: true });
+      selectionCell().focus();
       paintSelection();
     }
   }
@@ -10831,13 +10965,14 @@ function captureProjectVersion(){
   return { name: $('projectName').value.trim(), project: serializeProject() };
 }
 
-function sameSnapshotData(a, b){
+function sameSnapshotData(a, b, sharedFields){
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
   if (Array.isArray(a) !== Array.isArray(b) || (Array.isArray(a) && a.length !== b.length)) return false;
   var keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every(function(key){
-    return Object.hasOwn(b, key) && sameSnapshotData(a[key], b[key]);
+    return Object.hasOwn(b, key) && (sharedFields?.has(key) ? a[key] === b[key] :
+      sameSnapshotData(a[key], b[key], sharedFields));
   });
 }
 
@@ -13737,8 +13872,11 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var settings = project.mastering ?? DEFAULT_MASTERING;
   var useMaximizer = usesMasterBus(project, routing) && settings.maximizer.enabled;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
-  var audioProject = routing === 'stem' ? { ...project, tracks: tracks }
-    : useMaximizer ? { ...project, mastering: structuredClone(settings) } : project;
+  var audioProject = routing === 'stem' || useMaximizer ? {
+    ...project,
+    tracks: routing === 'stem' ? tracks : project.tracks,
+    ...(useMaximizer && { mastering: structuredClone(settings) }),
+  } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
   var g = buildGraph(off, false, audioProject, routing, insertsReady, renderPlugins);
@@ -14086,7 +14224,8 @@ async function exportStems(){
   button.disabled = true;
   try {
     // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
-    var project = { ...snapshotRenderProject(), ...captureGenreMaster(), quality: { ...state.quality } };
+    var project = { ...snapshotRenderProject(), ...captureGenreMaster(),
+      quality: { ...state.quality }, chorus: { ...state.chorus } };
     var tracks = stemTracks(project);
     if (!tracks.length){
       setStatus('書き出せるトラックがありません。');
@@ -14331,7 +14470,7 @@ function mountMasteringControls(){
           (key !== 'highHz' || candidate > values.lowHz);
         if (valid){
           values[key] = candidate;
-          if (graph) graph.applyFx();
+          refreshEditedMaster();
         } else {
           this.value = values[key];
         }
@@ -14351,20 +14490,25 @@ function mountMasteringControls(){
     bindFields(row, BAND_FIELDS, 'band' + index, () => state.mastering.multiband.bands[index]);
   });
   bindFields($('maximizerParameters'), MAXIMIZER_FIELDS, 'maximizer', () => state.mastering.maximizer);
-  $('targetLufs').onchange = trackEdit(function(){
-    if (!this.value && !this.validity.badInput) delete state.mastering.targetLufs;
-    else if (this.validity.valid) state.mastering.targetLufs = this.valueAsNumber;
-    else this.value = state.mastering.targetLufs ?? '';
-    syncLoudnessTarget();
+  var target = /** @type {HTMLInputElement} */ ($('targetLufs'));
+  target.onchange = trackEdit(function(){
+    if (!target.validity.valid){
+      target.value = String(state.mastering.targetLufs ?? '');
+      $('masteringStatus').textContent = '目標ラウドネスを -36〜-5 LUFS の範囲で入力してください。';
+      return;
+    }
+    if (target.value) state.mastering.targetLufs = target.valueAsNumber;
+    else delete state.mastering.targetLufs;
+    refreshEditedMaster();
   });
   $('masterStems').onchange = trackEdit(function(){
     state.mastering.applyToStems = this.checked;
+    refreshEditedMaster();
   });
   ['multiband', 'maximizer'].forEach(function(effect){
     $(effect + 'Enabled').onchange = trackEdit(function(){
       state.mastering[effect].enabled = this.checked;
-      syncMasterFxControls();
-      if (graph) graph.applyFx();
+      refreshEditedMaster();
     });
   });
 }
@@ -14691,8 +14835,17 @@ function bindAiMix(){
 /* ---------- ミキサー ---------- */
 var editorMixerControls = new WeakMap();
 var stripMixerControls = new Map();
-var meterSamples = new Float32Array(2048);
+var METER_FFT_SIZE = 512;
+var meterSamples = new Float32Array(METER_FFT_SIZE);
 var lastMeterFrame = 0;
+var meterFrame = 0;
+var meterAwakeUntil = 0;
+
+function wakeMixerMeters(){
+  if (!graph) return;
+  meterAwakeUntil = performance.now() + 500;
+  if (!meterFrame) meterFrame = requestAnimationFrame(updateMixerMeters);
+}
 
 function syncSourceControls(source){
   [editorMixerControls.get(source), stripMixerControls.get(source)].forEach(function(controls){
@@ -14884,15 +15037,20 @@ function readMeter(view, channels){
     for (var i = 0; i < meterSamples.length; i++) peak = Math.max(peak, Math.abs(meterSamples[i]));
   });
   var db = Math.round(Math.max(-60, Math.min(0, 20 * Math.log10(peak))));
-  view.value = Math.max(db, view.value - 3);
+  var next = Math.max(db, view.value - 3);
+  if (view.value !== next) view.value = next;
+  return next > -60;
 }
 
 function updateMixerMeters(time){
-  requestAnimationFrame(updateMixerMeters);
-  if (time - lastMeterFrame < 33) return;
+  meterFrame = 0;
+  if (time - lastMeterFrame < 33){
+    meterFrame = requestAnimationFrame(updateMixerMeters);
+    return;
+  }
   lastMeterFrame = time;
   if (playing) updateScorePlayhead();
-  readMeter($('masterMeter'), graph.masterMeter);
+  var audible = readMeter($('masterMeter'), graph.masterMeter);
   if (activeEqView?.details.open && activeEqView.details.isConnected){
     var analyser = graph.selectSpectrum(activeEqView.track);
     analyser.getFloatFrequencyData(eqSpectrum);
@@ -14901,8 +15059,10 @@ function updateMixerMeters(time){
     graph.selectSpectrum(null);
   }
   stripMixerControls.forEach(function(controls, source){
-    readMeter(controls.meter, graph.inputs.get(source)?.meter);
+    if (readMeter(controls.meter, graph.inputs.get(source)?.meter)) audible = true;
   });
+  if (audible) meterAwakeUntil = time + 500;
+  if (playing || takePreview || time < meterAwakeUntil) meterFrame = requestAnimationFrame(updateMixerMeters);
 }
 
 /* ---------- トラックの表示と操作 ---------- */
@@ -15143,20 +15303,25 @@ function mountTrackEq(track, effects){
     });
   }
 
+  function syncEditor(){
+    enabled.checked = track.eq.enabled;
+    renderBands();
+    updateEqCurve(view);
+    drawEqChart(view);
+  }
   details.ontoggle = function(){
     if (!details.open){
       if (activeEqView === view) activeEqView = null;
+      wakeMixerMeters();
       return;
     }
     activeEqView = view;
-    updateEqCurve(view);
-    drawEqChart(view);
+    syncEditor();
+    wakeMixerMeters();
   };
-  renderBands();
   trackViews.get(track).syncEq = function(){
-    enabled.checked = track.eq.enabled;
-    renderBands();
-    apply();
+    graph?.applyTrackFx(track);
+    if (details.open) syncEditor();
   };
 }
 
@@ -16272,14 +16437,14 @@ function mountTrack(track){
   if (!shortcutTrack) setShortcutTrack(track);
   section.addEventListener('focusin', function(e){
     setShortcutTrack(track);
-    if (!e.target.matches('.cell') || e.target === selectionCell()) return;
-    selectCell(view.cells.indexOf(e.target));
+    if (!e.target.matches('.cell') || e.target === selectionCell(false)) return;
+    selectCell(Number(e.target.dataset.gridIndex));
   });
   section.addEventListener('click', function(e){
     if (!section.isConnected) return;
     setShortcutTrack(track);
     var cell = e.target.closest('.cell');
-    if (cell) selectCell(view.cells.indexOf(cell));
+    if (cell) selectCell(Number(cell.dataset.gridIndex));
   });
 }
 
@@ -16492,9 +16657,11 @@ function clampSelection(){
   selectionCursor = clampCell(selectionCursor.row, selectionCursor.column);
 }
 
-function selectionCell(){
+function selectionCell(ensureVisibleCell = true){
   if (!selectionCursor) return null;
-  return trackViews.get(shortcutTrack).cells[selectionCursor.row * gridColumnCount() + selectionCursor.column];
+  var view = trackViews.get(shortcutTrack);
+  var index = selectionCursor.row * gridColumnCount() + selectionCursor.column;
+  return view.cells[index] ?? (ensureVisibleCell ? view.getGridCell?.(index) : null);
 }
 
 function selectCell(index){
@@ -16512,14 +16679,19 @@ function selectionContains(row, column){
     column <= Math.max(selectionAnchor.column, selectionCursor.column);
 }
 
-function paintSelection(){
+function updateSelectionCell(track, cell, index){
   var columns = gridColumnCount();
-  trackViews.get(shortcutTrack).cells?.forEach(function(cell, index){
-    var selected = selectAllEvents
-      ? cell.matches('.on, .synth-on') || cell.hasChildNodes()
-      : !!selectionContains(Math.floor(index / columns), index % columns);
-    cell.classList.toggle('shortcut-selected', selected);
-  });
+  var selected = track === shortcutTrack && (selectAllEvents
+    ? cell.matches('.on, .synth-on') || cell.hasChildNodes()
+    : !!selectionContains(Math.floor(index / columns), index % columns));
+  cell.classList.toggle('shortcut-selected', selected);
+}
+
+function paintSelection(){
+  var view = trackViews.get(shortcutTrack);
+  if (view.mountedGridCells){
+    view.mountedGridCells.forEach(index => updateSelectionCell(shortcutTrack, view.cells[index], index));
+  } else view.cells?.forEach((cell, index) => updateSelectionCell(shortcutTrack, cell, index));
 }
 
 function moveSelection(key, extend){
@@ -16919,11 +17091,28 @@ function bindCommandPalette(){
   syncCommandShortcuts();
 }
 
+function bindSpaceShortcutControls(){
+  var selectors = [
+    '#btnAddFolder', '#launcher', '#lyricsTrack', '#tempoPanel', '#projectSharing', '#btnUndo', '#btnRedo',
+    '#btnShortcutHelp', '#btnCommandPalette', '#chordTrackPanel summary', '#btnNewProject', '#newProjectDialog button',
+    '#btnVideoExport', '#btnProjectExport', '#btnProjectImport', '#btnImportMidi', '#aiPattern button', '#btnQuantize',
+    '#btnHumanize', '#btnGroove', '#btnExtractGroove', '#btnAiMix', '#patternRepeat button', '#chordTrack button',
+    '#btnSetLoop', '#btnClearLoop', '#arrangement', '#btnAddTrack', '#btnSampleBrowser', '#btnSampleImport',
+    '#loudnessControls button', '#mixSnapshots', '#genrePresets', '#btnRecordStart', '#btnRecordStop',
+    '#audioRecordTakes', '#btnMidiRecord', '#presetLibrary',
+  ];
+  document.querySelectorAll(selectors.join(',')).forEach(control => {
+    control.setAttribute('data-space-control', '');
+  });
+}
+
 function canRunSpaceShortcut(active){
-  if (active.closest('#btnAddFolder, .track-folder > .row, #launcher, #lyricsTrack, #tempoPanel, #projectSharing, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
-  if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
-  if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnVideoExport, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #genrePresets summary, #genrePresets button, #btnRecordStart, #btnRecordStop, #audioRecordTakes button, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
-  return true;
+  if (active.closest('[data-space-control], .track-folder > .row, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
+  if (active.matches('.cell')) return !active.closest('section').querySelector('.velocity-editor input').checked;
+  if (active.matches('input, select')) return false;
+  return !active.matches('button, summary') ||
+    !active.closest('.track-actions, .midi-lane, .take-editor, .sample-editor, .track-eq, .chord-controls, .track-inserts > summary') &&
+    !active.matches('.ms, [id$="samplePreview"]');
 }
 
 function handleShortcut(e){
@@ -17452,14 +17641,17 @@ function bind(){
   ['compressor', 'chorus', 'limiter'].forEach(function(effect){
     $(effect + 'Enabled').onchange = trackEdit(function(){
       state[effect].enabled = this.checked;
-      if (graph) graph.applyFx();
+      if (effect === 'chorus') graph?.applyFx();
+      else refreshEditedMaster();
     });
   });
   masterFxSliders.forEach(function(slider){
     bindRange($(slider.id), function(){
       state[slider.effect][slider.key] = +this.value;
-      syncMasterFxControls();
-      if (graph) graph.applyFx();
+      if (slider.effect === 'chorus'){
+        syncMasterFxControls();
+        graph?.applyFx();
+      } else refreshEditedMaster();
     });
   });
 
@@ -17512,7 +17704,11 @@ function bind(){
   bindPlugins();
   bindProjectSharing();
   bindCommandPalette();
+  bindSpaceShortcutControls();
   document.addEventListener('keydown', handleShortcut);
+  window.addEventListener('resize', function(){
+    state.tracks.forEach(track => trackViews.get(track)?.resizeGrid?.());
+  });
 }
 
 renderProjectList();
