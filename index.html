@@ -5516,6 +5516,8 @@ function libraryLoopTrack(item, step){
   var start = step * TICKS_PER_STEP;
   track.name = item.name;
   if (item.type === 'drum'){
+    // キック、スネア、クラップの重なりに備えてヘッドルームを残す。
+    track.vol = 0.4;
     track.drumKit = { preset: item.kit, samples: {} };
     var style = DRUM_GENERATION_GENRES[item.genre];
     var hits = style ? generateDrumPattern({ genre: item.genre, bpm: style.bpm, bars: 1, variant: 0 })
