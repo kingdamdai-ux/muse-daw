@@ -203,6 +203,14 @@
   #projectList li{display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
   #projectList li .pname{flex:1}
   #projectList li .pdate{color:var(--muted);font-size:12px}
+  #projectSharing{margin-top:12px}
+  #projectSharing h3{margin:12px 0 6px;font-size:14px}
+  #projectShareUrl,#projectComment{width:100%;max-width:36rem}
+  #projectShareResult{margin-top:8px}
+  #projectComment{resize:vertical;background:var(--bg);color:var(--text);
+    border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+  #projectCommentList li{margin:6px 0}
+  #projectCommentList span{white-space:pre-wrap;overflow-wrap:anywhere;margin-inline-end:8px}
   footer{padding:0 20px 24px;color:var(--muted);font-size:12px}
   @media (max-width:640px){ .rowhead .name{width:60px} .mini{width:48px} }
   .track-actions { margin-bottom: 8px; }
@@ -970,6 +978,27 @@
     </div>
     <div class="status" id="projectFileStatus" role="status"></div>
     <ul id="projectList"></ul>
+    <div id="projectSharing">
+      <h3>プロジェクト共有</h3>
+      <button id="btnProjectShare" type="button">共有リンクを発行</button>
+      <div id="projectShareResult" hidden>
+        <label for="projectShareUrl">共有リンク</label>
+        <div class="row">
+          <input id="projectShareUrl" type="text" readonly spellcheck="false">
+          <button id="btnProjectShareCopy" type="button">リンクをコピー</button>
+        </div>
+      </div>
+      <div class="status" id="projectShareStatus" role="status"></div>
+      <h3>コメント</h3>
+      <ul id="projectCommentList" aria-label="コメント一覧"></ul>
+      <form id="projectCommentForm">
+        <label class="ctl">コメント本文
+          <textarea id="projectComment" rows="2" required></textarea>
+        </label>
+        <button type="submit">コメントを追加</button>
+      </form>
+      <div class="status" id="projectCommentStatus" role="status"></div>
+    </div>
   </section>
 
   <section id="plugins" aria-labelledby="pluginsTitle">
@@ -1803,6 +1832,7 @@ function createEmptyProject(){
     gridSnap: TICKS_PER_STEP,
     sections: [],
     lyrics: [],
+    comments: [],
     videoMarkers: [],
     mixSnapshots: [],
     mixAB: { A: null, B: null },
@@ -8700,6 +8730,7 @@ function projectSnapshot(project = state){
     sections: project.sections.map(function(section){ return { ...section }; }),
     ...(project.plugins?.length && { plugins: project.plugins.map(copyPluginReference) }),
     ...(project.lyrics?.length && { lyrics: structuredClone(project.lyrics) }),
+    ...(project.comments.length && { comments: project.comments.slice() }),
     ...(project.videoReference && { videoReference: copyVideoReference(project.videoReference) }),
     ...(project.videoMarkers?.length && { videoMarkers: project.videoMarkers.map(({ name, seconds }) => ({ name, seconds })) }),
     scenes: project.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
@@ -8828,6 +8859,8 @@ function applyProject(p, definitions = loadedPlugins){
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
   state.sections = (p.sections ?? []).map(function(section){ return { ...section }; });
   state.lyrics = structuredClone(p.lyrics ?? []);
+  state.comments = (p.comments ?? []).slice();
+  renderProjectComments();
   restoreVideoProject(p);
   state.scenes = structuredClone(p.scenes ?? []);
   state.mixSnapshots = structuredClone(p.mixSnapshots ?? []);
@@ -9330,6 +9363,7 @@ async function renderProjectList(){
         var record = await projectStorage('readonly', function(store){ return store.get(name); });
         if (!record) throw new Error('保存データが見つかりません。');
         validateLyrics(record.project.lyrics);
+        validateProjectComments(record.project.comments);
         validateVideoProject(record.project);
         validateProjectPlugins(record.project);
         validateProjectShortcuts(record.project.shortcuts);
@@ -9587,7 +9621,10 @@ function validateChordTrack(project, steps){
 }
 
 function parseProject(json){
-  var project = JSON.parse(json);
+  return validateProject(JSON.parse(json));
+}
+
+function validateProject(project){
   if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 4, 1000)){
     throw new Error('テンポの設定が不正です。');
   }
@@ -9595,6 +9632,7 @@ function parseProject(json){
     throw new Error('AIフレーズ生成の設定が不正です。');
   }
   validateLyrics(project.lyrics);
+  validateProjectComments(project.comments);
   validateVideoProject(project);
   validateProjectPlugins(project);
   validateProjectShortcuts(project.shortcuts);
@@ -9909,6 +9947,175 @@ async function importProject(file){
   resetReferenceForProject();
   status.textContent = 'JSONをインポートしました。';
   restoreProjectShortcuts(project);
+}
+
+/* ---------- プロジェクト共有・コメント ---------- */
+var PROJECT_COMMENT_LIMIT = 100;
+var PROJECT_COMMENT_LENGTH = 1000;
+var PROJECT_SHARE_HASH = '#muse-project=';
+var PROJECT_SHARE_VERSION = 'v1.';
+var PROJECT_SHARE_URL_LIMIT = 32768;
+var PROJECT_SHARE_DATA_LIMIT = 8 * 1024 * 1024;
+var PROJECT_SHARE_TOO_LONG = '共有リンクが長すぎます。JSONエクスポートを使用してください。';
+var PROJECT_SHARE_INVALID = '共有プロジェクトのデータが不正です。';
+
+function validProjectComment(text){
+  return typeof text === 'string' && text.length <= PROJECT_COMMENT_LENGTH && !!text.trim();
+}
+
+function validateProjectComments(comments){
+  if (comments !== undefined && (!Array.isArray(comments) || comments.length > PROJECT_COMMENT_LIMIT ||
+      !comments.every(validProjectComment))){
+    throw new Error('プロジェクトのコメントが不正です。');
+  }
+}
+
+function renderProjectComments(){
+  var list = $('projectCommentList');
+  list.replaceChildren();
+  list.hidden = !state.comments.length;
+  $('projectCommentStatus').textContent = state.comments.length ? '' : 'コメントはまだありません。';
+  state.comments.forEach(function(comment, index){
+    var item = document.createElement('li');
+    var text = document.createElement('span');
+    text.textContent = comment;
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'small danger';
+    remove.textContent = '削除';
+    remove.setAttribute('aria-label', (index + 1) + '件目のコメントを削除');
+    remove.onclick = function(){
+      editProject(function(){ state.comments.splice(index, 1); });
+      renderProjectComments();
+      (list.querySelectorAll('button')[index] ?? $('projectComment')).focus();
+      $('projectCommentStatus').textContent = 'コメントを削除しました。';
+    };
+    item.append(text, remove);
+    list.appendChild(item);
+  });
+}
+
+async function issueProjectShareLink(){
+  var button = $('btnProjectShare');
+  var status = $('projectShareStatus');
+  var result = $('projectShareResult');
+  button.disabled = true;
+  result.hidden = true;
+  status.textContent = '共有リンクを作成しています…';
+  try {
+    finishTakeRecording();
+    var project = validateProject(projectSnapshot());
+    var name = $('projectName').value.trim();
+    var data = new Blob([JSON.stringify({ name: name, project: project })]);
+    if (data.size > PROJECT_SHARE_DATA_LIMIT) throw new Error(PROJECT_SHARE_TOO_LONG);
+    var compressed = data.stream().pipeThrough(new CompressionStream('gzip'));
+    var bytes = new Uint8Array(await new Response(compressed).arrayBuffer());
+    var url = new URL(location.href);
+    url.search = '';
+    url.hash = PROJECT_SHARE_HASH + PROJECT_SHARE_VERSION;
+    if (url.href.length + Math.ceil(bytes.length * 4 / 3) > PROJECT_SHARE_URL_LIMIT){
+      throw new Error(PROJECT_SHARE_TOO_LONG);
+    }
+    url.hash += btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+    $('projectShareUrl').value = url.href;
+    result.hidden = false;
+    status.textContent = location.protocol === 'file:'
+      ? '共有リンクを発行しました。この端末の同じファイルから開けます。'
+      : '発行時点のプロジェクトとコメントを含む共有リンクを作成しました。';
+  } catch (err){
+    status.textContent = err.message === PROJECT_SHARE_TOO_LONG ? PROJECT_SHARE_TOO_LONG :
+      '共有リンクを発行できませんでした。';
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function copyProjectShareLink(){
+  var field = $('projectShareUrl');
+  var status = $('projectShareStatus');
+  try {
+    await navigator.clipboard.writeText(field.value);
+    status.textContent = '共有リンクをコピーしました。';
+  } catch {
+    field.focus();
+    field.select();
+    status.textContent = '自動コピーできませんでした。選択したリンクをコピーしてください。';
+  }
+}
+
+async function decodeProjectShareData(encoded){
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error(PROJECT_SHARE_INVALID);
+  var binary = atob(encoded.replaceAll('-', '+').replaceAll('_', '/'));
+  var compressed = Uint8Array.from(binary, byte => byte.charCodeAt(0));
+  var reader = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+  var decoder = new TextDecoder('utf-8', { fatal: true });
+  var chunks = [], size = 0;
+  try {
+    for (;;) {
+      var { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > PROJECT_SHARE_DATA_LIMIT) throw new Error(PROJECT_SHARE_TOO_LONG);
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+  } finally {
+    await reader.cancel();
+  }
+  return JSON.parse(chunks.join(''));
+}
+
+async function loadSharedProject(){
+  var hash = location.hash;
+  if (!hash.startsWith(PROJECT_SHARE_HASH)) return;
+  var status = $('projectShareStatus');
+  var request = ++projectLoadRequest;
+  status.textContent = '共有プロジェクトを読み込んでいます…';
+  try {
+    if (location.href.length > PROJECT_SHARE_URL_LIMIT) throw new Error(PROJECT_SHARE_TOO_LONG);
+    var prefix = PROJECT_SHARE_HASH + PROJECT_SHARE_VERSION;
+    if (!hash.startsWith(prefix)) throw new Error(PROJECT_SHARE_INVALID);
+    var shared = await decodeProjectShareData(hash.slice(prefix.length));
+    if (typeof shared?.name !== 'string') throw new Error(PROJECT_SHARE_INVALID);
+    var project = validateProject(shared.project);
+    await prepareProjectAudio(project);
+    if (request !== projectLoadRequest || hash !== location.hash) return;
+    if (playing) stopPlay();
+    editProject(function(){ applyProject(project, new Map()); });
+    resetReferenceForProject();
+    $('projectName').value = shared.name;
+    status.textContent = '共有プロジェクトを読み込みました。';
+    setStatus(status.textContent);
+  } catch (err){
+    if (request !== projectLoadRequest || hash !== location.hash) return;
+    status.textContent = err.message === PROJECT_SHARE_TOO_LONG ? PROJECT_SHARE_TOO_LONG : PROJECT_SHARE_INVALID;
+    setStatus(status.textContent);
+  }
+}
+
+function bindProjectSharing(){
+  $('btnProjectShare').onclick = issueProjectShareLink;
+  $('btnProjectShareCopy').onclick = copyProjectShareLink;
+  var input = $('projectComment');
+  input.maxLength = PROJECT_COMMENT_LENGTH;
+  $('projectCommentForm').onsubmit = function(event){
+    event.preventDefault();
+    var text = input.value.trim();
+    var status = $('projectCommentStatus');
+    if (!validProjectComment(text)){
+      status.textContent = 'コメントは1〜' + PROJECT_COMMENT_LENGTH + '文字で入力してください。';
+      return;
+    }
+    if (state.comments.length >= PROJECT_COMMENT_LIMIT){
+      status.textContent = 'コメントは' + PROJECT_COMMENT_LIMIT + '件まで追加できます。';
+      return;
+    }
+    editProject(function(){ state.comments.push(text); });
+    input.value = '';
+    renderProjectComments();
+    status.textContent = 'コメントを追加しました。';
+  };
+  window.addEventListener('hashchange', loadSharedProject);
 }
 
 /* ---------- MIDIファイル読み込み ---------- */
@@ -14181,7 +14388,7 @@ function bindCommandPalette(){
 }
 
 function canRunSpaceShortcut(active){
-  if (active.closest('#launcher, #lyricsTrack, #tempoPanel, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
+  if (active.closest('#launcher, #lyricsTrack, #tempoPanel, #projectSharing, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
   if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
@@ -14219,7 +14426,7 @@ function handleShortcut(e){
     if (!e.repeat) $('btnShortcutHelp').click();
     return;
   }
-  if (active.closest('#launcher, #lyricsTrack, #tempoPanel, .sampler-map, .drum-kit, .pattern-generator')) return;
+  if (active.closest('#launcher, #lyricsTrack, #tempoPanel, #projectSharing, .sampler-map, .drum-kit, .pattern-generator')) return;
   if (plain && !e.shiftKey && ['j', 'k', 'l'].includes(key) && !active.matches('select, input')){
     e.preventDefault();
     if (!e.repeat){
@@ -14740,6 +14947,7 @@ function bind(){
   };
 
   bindPlugins();
+  bindProjectSharing();
   bindCommandPalette();
   document.addEventListener('keydown', handleShortcut);
 }
@@ -14748,6 +14956,7 @@ renderProjectList();
 bind();
 mountMasteringControls();
 loadDemo();
+loadSharedProject();
 </script>
 </body>
 </html>
