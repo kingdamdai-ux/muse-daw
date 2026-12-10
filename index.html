@@ -769,6 +769,20 @@
             <option value="minor">マイナー</option>
           </select></label>
         </div>
+        <details class="audio-note-editor">
+          <summary>ノート単位のピッチ編集（単音向け）</summary>
+          <div class="row">
+            <label>編集する音声 <select name="pitchSource"></select></label>
+            <button type="button" class="detect-audio-notes">ノートを検出</button>
+          </div>
+          <div class="row">
+            <label>ノート <select name="pitchNote" disabled></select></label>
+            <label>ピッチの変化（セント） <input name="pitchCents" type="number" min="-1200" max="1200" step="1" disabled></label>
+            <button type="button" class="snap-audio-note" disabled>最寄りの半音に補正</button>
+            <button type="button" class="reset-audio-note" disabled>元に戻す</button>
+          </div>
+          <div role="status"></div>
+        </details>
       </fieldset>
       <div id="sampleVelocity" class="row velocity-editor"></div>
       <div class="scroll"><div id="sampleGrid" class="grid"></div></div>
@@ -4085,6 +4099,8 @@ var MAX_RECORD_SECONDS = 30;
 var sampleBuffers = new WeakMap();
 var editedSampleBuffers = new WeakMap();
 var DEFAULT_PITCH_CORRECTION = { enabled: false, strength: 100, key: 0, scale: 'chromatic' };
+var MAX_AUDIO_NOTE_EDITS = 1200;
+var MAX_AUDIO_NOTE_CENTS = 1200;
 var samplePitchAnalyses = new WeakMap();
 var correctedSampleBuffers = new WeakMap();
 var samplerClipBuffers = new WeakMap();
@@ -4098,8 +4114,8 @@ function sampleFrameRange(buffer, edit){
   return { first: first, length: Math.max(1, end - first) };
 }
 
-function sampleClipBuffer(sample, edit, correction){
-  var original = correctedSampleBuffer(sampleBuffers.get(sample), correction);
+function sampleClipBuffer(sample, edit, correction, pitchEdits){
+  var original = correctedSampleBuffer(sampleBuffers.get(sample), correction, pitchEdits);
   if (!edit) return original;
   var key = JSON.stringify(edit);
   var cached = editedSampleBuffers.get(original);
@@ -4232,6 +4248,7 @@ function mountSampleEditor(track, editor){
   reset.onclick = function(){ update('peakDb', null); };
   sync();
   mountPitchCorrection(track, editor, buffer);
+  return mountAudioNoteEditor(track, editor.querySelector('.audio-note-editor'));
 }
 
 function mountPitchCorrection(track, editor, buffer){
@@ -4256,7 +4273,7 @@ function mountPitchCorrection(track, editor, buffer){
         return;
       }
       var settings = { enabled: enabled.checked, strength: strength.valueAsNumber, key: Number(key.value), scale: scale.value };
-      correctedSampleBuffer(buffer, settings);
+      correctedSampleBuffer(buffer, settings, track.pitchEdits);
       editProject(function(){
         track.pitchCorrection = settings;
         stopSamples(sourceTrack => sourceTrack === track);
@@ -4265,7 +4282,7 @@ function mountPitchCorrection(track, editor, buffer){
     };
   });
   sync();
-  if (!track.frozen) correctedSampleBuffer(buffer, track.pitchCorrection);
+  if (!track.frozen) correctedSampleBuffer(buffer, track.pitchCorrection, track.pitchEdits);
 }
 
 function samplerZone(keymap, midi){
@@ -4393,7 +4410,7 @@ function renderSamplerClip(original, stretch, pitchRatio){
   return buffer;
 }
 
-function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain, duration = null, buffer = sampleClipBuffer(sample, track.sampleEdit, track.pitchCorrection), offset = null){
+function playSample(c, g, track, time, velocity, sample = track.sample, dest = g.inputs.get(track).gain, duration = null, buffer = sampleClipBuffer(sample, track.sampleEdit, track.pitchCorrection, track.pitchEdits), offset = null){
   var source = c.createBufferSource();
   source.buffer = buffer;
   var gain = c.createGain();
@@ -4620,12 +4637,12 @@ function analyzeSamplePitch(buffer){
   return analysis;
 }
 
-function correctedSampleBuffer(original, settings){
-  if (!settings?.enabled || !settings.strength) return original;
+function correctedSampleBuffer(original, settings, pitchEdits){
+  var automatic = settings?.enabled && settings.strength;
+  if (!automatic && !pitchEdits?.length) return original;
   var cached = correctedSampleBuffers.get(original);
-  var key = JSON.stringify(settings);
-  if (cached?.key === key) return cached.buffer;
-  var { hop, frames } = analyzeSamplePitch(original);
+  if (cached && cached.settings === settings && cached.pitchEdits === pitchEdits) return cached.buffer;
+  var { hop, frames } = automatic ? analyzeSamplePitch(original) : { hop: 1, frames: [] };
   var rate = original.sampleRate;
   var output = new AudioBuffer({ length: original.length, sampleRate: rate, numberOfChannels: original.numberOfChannels });
   var inputs = Array.from({ length: original.numberOfChannels }, (_, ch) => original.getChannelData(ch));
@@ -4635,14 +4652,35 @@ function correctedSampleBuffer(original, settings){
     return samples;
   });
 
-  for (var first = 0; first < frames.length;){
-    if (!frames[first]) { first++; continue; }
-    var end = first + 1;
-    while (frames[end] && Math.abs(frames[end].note - frames[end - 1].note) < 3) end++;
-    if (end - first >= 3) renderVoicedRun(first, end);
-    first = end;
+  var excluded = new Uint8Array(frames.length);
+  for (var edit of pitchEdits ?? []){
+    var first = Math.round(edit.start * rate);
+    var end = Math.min(original.length, Math.round(edit.end * rate));
+    excluded.fill(1, Math.floor(first / hop + 0.5), Math.ceil(end / hop + 0.5));
+    if (!edit.cents || end <= first) continue;
+    var clip = new AudioBuffer({ length: end - first, sampleRate: rate, numberOfChannels: inputs.length });
+    inputs.forEach((input, ch) => clip.copyToChannel(input.subarray(first, end), ch));
+    var shifted = renderSamplerClip(clip, 1, 2 ** (edit.cents / 1200));
+    var fade = Math.min(Math.round(rate * 0.005), (end - first) / 2);
+    outputs.forEach(function(output, ch){
+      var samples = shifted.getChannelData(ch);
+      for (var i = 0; i < samples.length; i++){
+        var wet = Math.min(1, i / fade, (samples.length - 1 - i) / fade);
+        var dry = inputs[ch][first + i];
+        output[first + i] = dry + wet * (samples[i] - dry);
+      }
+    });
   }
-  correctedSampleBuffers.set(original, { key, buffer: output });
+  if (automatic){
+    for (var first = 0; first < frames.length;){
+      if (!frames[first] || excluded[first]) { first++; continue; }
+      var end = first + 1;
+      while (frames[end] && !excluded[end] && Math.abs(frames[end].note - frames[end - 1].note) < 3) end++;
+      if (end - first >= 3) renderVoicedRun(first, end);
+      first = end;
+    }
+  }
+  correctedSampleBuffers.set(original, { settings, pitchEdits, buffer: output });
   return output;
 
   function renderVoicedRun(first, end){
@@ -4693,6 +4731,137 @@ function correctedSampleBuffer(original, settings){
       }
     }
   }
+}
+
+function detectedAudioNotes(buffer, duration = buffer.duration){
+  var { frames, hop } = analyzeSamplePitch(buffer);
+  var limit = Math.min(frames.length, Math.ceil(duration * buffer.sampleRate / hop));
+  var notes = [];
+  for (var first = 0; first < limit;){
+    var frame = frames[first], end = first + 1;
+    if (frame){
+      var sum = frame.note;
+      while (end < limit && frames[end]?.midi === frame.midi) sum += frames[end++].note;
+      if (end - first >= 5){
+        notes.push({
+          start: Math.max(0, (first - 0.5) * hop / buffer.sampleRate),
+          end: Math.min(duration, (end - 0.5) * hop / buffer.sampleRate),
+          pitch: sum / (end - first),
+        });
+      }
+    }
+    first = end;
+  }
+  return notes;
+}
+
+function mountAudioNoteEditor(track, editor){
+  var source = editor.querySelector('[name=pitchSource]');
+  var note = editor.querySelector('[name=pitchNote]');
+  var cents = editor.querySelector('[name=pitchCents]');
+  var snap = editor.querySelector('.snap-audio-note');
+  var reset = editor.querySelector('.reset-audio-note');
+  var status = editor.querySelector('[role=status]');
+  var sources = [], notes = [];
+
+  function syncNote(){
+    var selected = notes[note.selectedIndex];
+    var item = sources[source.selectedIndex];
+    var saved = item?.pitchEdits?.find(edit => edit.start === selected?.start && edit.end === selected?.end);
+    cents.disabled = snap.disabled = reset.disabled = !selected;
+    cents.value = selected ? saved?.cents ?? 0 : '';
+  }
+
+  function clear(){
+    notes = [];
+    note.replaceChildren();
+    note.disabled = true;
+    status.textContent = '';
+    syncNote();
+  }
+
+  function syncSources(){
+    editor.inert = !!sampleCapture;
+    var items = [track];
+    var labels = ['元のクリップ'];
+    (track.audioLayers ?? []).forEach(function(layer, index){
+      layer.takes.forEach(function(take, takeIndex){
+        items.push(take);
+        labels.push('録音区間 ' + (index + 1) + ' ／ テイク ' + (takeIndex + 1) +
+          (takeIndex === layer.active ? '（使用中）' : ''));
+      });
+    });
+    var selected = items.indexOf(sources[source.selectedIndex]);
+    var changed = selected < 0;
+    sources = items;
+    source.replaceChildren(...labels.map(label => new Option(label)));
+    source.selectedIndex = Math.max(0, selected);
+    if (changed) clear();
+  }
+
+  function update(value){
+    var selected = notes[note.selectedIndex];
+    var item = sources[source.selectedIndex];
+    if (sampleCapture || track.frozen || freezePending.has(track) || !selected ||
+        !Number.isInteger(value) || !inRange(value, -MAX_AUDIO_NOTE_CENTS, MAX_AUDIO_NOTE_CENTS)) return syncNote();
+    var prior = item.pitchEdits ?? [];
+    var saved = prior.find(edit => edit.start === selected.start && edit.end === selected.end);
+    if ((saved?.cents ?? 0) === value) return syncNote();
+    var edits = prior.filter(edit => edit.end <= selected.start || edit.start >= selected.end);
+    if (value) edits.push({ start: selected.start, end: selected.end, cents: value });
+    if (edits.length > MAX_AUDIO_NOTE_EDITS){
+      status.textContent = 'ピッチを編集できるノート数が上限に達しました。';
+      return syncNote();
+    }
+    edits.sort((a, b) => a.start - b.start);
+    editProject(function(){
+      var settings = item === track ? track.pitchCorrection : undefined;
+      correctedSampleBuffer(sampleBuffers.get(item.sample), settings, edits);
+      if (playing) stopPlay();
+      else stopSamples(sourceTrack => sourceTrack === track);
+      if (item === track) track.pitchEdits = edits;
+      else {
+        // テイクを置き換え、履歴と書き出しが保持する音声や編集データを共有する。
+        var layer = track.audioLayers.find(layer => layer.takes.includes(item));
+        layer.takes[layer.takes.indexOf(item)] = sources[source.selectedIndex] = { ...item, pitchEdits: edits };
+      }
+    });
+    syncNote();
+  }
+
+  function detectNotes(){
+    var item = sources[source.selectedIndex];
+    var buffer = sampleBuffers.get(item.sample);
+    notes = detectedAudioNotes(buffer, Math.min(item.duration ?? buffer.duration, buffer.duration));
+    // 読み込んだ編集区間も表示し、再解析時に境界が異なる場合でも編集を解除できる。
+    for (var edit of item.pitchEdits ?? []){
+      if (notes.some(note => note.start === edit.start && note.end === edit.end)) continue;
+      notes = notes.filter(note => note.end <= edit.start || note.start >= edit.end);
+      var { frames, hop } = analyzeSamplePitch(buffer);
+      var pitch = frames[Math.round((edit.start + edit.end) * buffer.sampleRate / (2 * hop))]?.note;
+      notes.push({ start: edit.start, end: edit.end, pitch });
+    }
+    notes.sort((a, b) => a.start - b.start);
+    note.replaceChildren(...notes.map(function(entry){
+      var name = entry.pitch === undefined ? '編集済み' : midiName(Math.round(entry.pitch));
+      return new Option(name + ' ／ ' + entry.start.toFixed(3) + '–' + entry.end.toFixed(3) + ' 秒');
+    }));
+    note.disabled = !notes.length;
+    status.textContent = notes.length ? notes.length + ' ノート' : 'ノートを検出できませんでした。単音の音声を選んでください。';
+    syncNote();
+  }
+
+  source.onchange = clear;
+  note.onchange = syncNote;
+  editor.querySelector('.detect-audio-notes').onclick = detectNotes;
+  cents.onchange = () => update(cents.valueAsNumber);
+  snap.onclick = function(){
+    var pitch = notes[note.selectedIndex]?.pitch;
+    if (pitch !== undefined) update(Math.round((Math.round(pitch) - pitch) * 100));
+  };
+  reset.onclick = () => update(0);
+  syncSources();
+  return syncSources;
 }
 
 async function transcribeAudio(buffer, capture){
@@ -4904,6 +5073,10 @@ function validateAudioRecording(project){
   }
   if (!Array.isArray(project.tracks)) return;
   project.tracks.forEach(function(track){
+    if (track?.pitchEdits !== undefined){
+      if (track.type !== 'sample') throw new Error('ピッチ編集データの形式が不正です。');
+      validateAudioNoteEdits(track.pitchEdits);
+    }
     var layers = track?.audioLayers;
     if (layers === undefined) return;
     if (track.type !== 'sample' || !Array.isArray(layers) || layers.length > MAX_AUDIO_LAYERS ||
@@ -4914,7 +5087,24 @@ function validateAudioRecording(project){
             validSampleData(take.sample)))){
       throw new Error('オーディオテイクの形式が不正です。');
     }
+    layers.forEach(layer => layer.takes.forEach(take => validateAudioNoteEdits(take.pitchEdits, take.duration)));
   });
+}
+
+function validateAudioNoteEdits(edits, duration = MAX_SAMPLE_SECONDS){
+  if (edits === undefined) return;
+  var end = 0;
+  if (!Array.isArray(edits) || edits.length > MAX_AUDIO_NOTE_EDITS || !edits.every(function(edit){
+    if (!edit || Array.isArray(edit) || !inRange(edit.start, end, duration) ||
+        !inRange(edit.end, edit.start, duration) || edit.end <= edit.start ||
+        !Number.isInteger(edit.cents) || !inRange(edit.cents, -MAX_AUDIO_NOTE_CENTS, MAX_AUDIO_NOTE_CENTS)){
+      return false;
+    }
+    end = edit.end;
+    return true;
+  })){
+    throw new Error('ピッチ編集データの形式が不正です。');
+  }
 }
 
 function recordingBeatTick(bar, beat){
@@ -4971,7 +5161,9 @@ function syncAudioRecordingControls(){
   if (!targets.includes(audioRecordingTarget)) audioRecordingTarget = null;
   $('audioRecordTargetRow').hidden = !bounded && !targets.some(track => track.audioLayers?.length);
   targets.forEach(function(track){
-    var button = trackViews.get(track)?.audioTakesButton;
+    var view = trackViews.get(track);
+    view?.syncAudioNoteSources?.();
+    var button = view?.audioTakesButton;
     if (button){
       button.hidden = !track.audioLayers?.length;
       button.disabled = !!sampleCapture;
@@ -5240,7 +5432,7 @@ function scheduleSampleTimeline(c, g, track, tick, time, project, firstTick, end
   var layers = track.audioLayers ?? [];
   // 新しい録音区間が重なる部分だけを置き換える。再生位置は元音声のオフセットから復元する。
   var segments = [];
-  var original = sampleClipBuffer(track.sample, track.sampleEdit, track.pitchCorrection);
+  var original = sampleClipBuffer(track.sample, track.sampleEdit, track.pitchCorrection, track.pitchEdits);
   function overlay(first, last, sample, buffer, velocity){
     segments = segments.flatMap(function(segment){
       if (segment.end <= first || segment.start >= last) return [segment];
@@ -5253,7 +5445,8 @@ function scheduleSampleTimeline(c, g, track, tick, time, project, firstTick, end
   }
   layers.forEach(function(layer){
     var take = layer.takes[layer.active];
-    overlay(layer.start, layer.start + take.duration, take.sample, sampleBuffers.get(take.sample), DEFAULT_VELOCITY);
+    var buffer = correctedSampleBuffer(sampleBuffers.get(take.sample), undefined, take.pitchEdits);
+    overlay(layer.start, layer.start + take.duration, take.sample, buffer, DEFAULT_VELOCITY);
   });
   var overlays = segments.sort((a, b) => a.start - b.start);
   function emit(segment){
@@ -7482,7 +7675,7 @@ function gridColumnCount(){
   return Math.ceil(state.stepCount * TICKS_PER_STEP / state.gridSnap);
 }
 
-function resetVelocityEditor(editor, drumEditor = false){
+function resetVelocityEditor(editor, drumEditor = false, transpose){
   if (!editor.firstChild){
     editor.appendChild($('velocityEditor').content.cloneNode(true));
   }
@@ -7491,6 +7684,22 @@ function resetVelocityEditor(editor, drumEditor = false){
   var slider = editor.querySelector('[type=range]');
   var output = editor.querySelector('output');
   var selectedCell, read, write, paint, part;
+  var pitchButtons = [];
+  if (transpose){
+    mode.parentElement.lastChild.textContent = ' ノート編集';
+    pitchButtons = [-1, 1].map(function(semitone){
+      var button = editor.querySelector('[data-transpose="' + semitone + '"]');
+      if (!button){
+        button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.transpose = semitone;
+        button.textContent = semitone < 0 ? '半音下げる' : '半音上げる';
+        editor.append(button);
+      }
+      button.onclick = () => transpose(Number(selectedCell.dataset.midi), Number(positions.value), semitone);
+      return button;
+    });
+  }
   var chance, roll;
   if (drumEditor){
     if (!editor.querySelector('.drum-chance')){
@@ -7512,6 +7721,7 @@ function resetVelocityEditor(editor, drumEditor = false){
     var tick = Number(positions.value);
     slider.value = read(tick);
     output.value = slider.value;
+    pitchButtons.forEach(button => { button.disabled = false; });
     if (drumEditor){
       chance.value = part.stepSettings[tick]?.chance ?? DEFAULT_DRUM_CHANCE;
       roll.value = part.stepSettings[tick]?.roll ?? 1;
@@ -7526,6 +7736,7 @@ function resetVelocityEditor(editor, drumEditor = false){
     positions.replaceChildren();
     positions.disabled = slider.disabled = true;
     output.value = '—';
+    pitchButtons.forEach(button => { button.disabled = true; });
     if (drumEditor) chance.disabled = roll.disabled = true;
   }
 
@@ -8174,7 +8385,6 @@ function pianoRange(track){
 }
 
 function buildPianoRoll(track, controls){
-  var selectVelocity = resetVelocityEditor(controls[track.type + 'Velocity']);
   var roll = controls[track.type === 'synth' ? 'pianoRoll' : track.type + 'Roll'];
   var range = pianoRange(track);
   var view = trackViews.get(track);
@@ -8185,6 +8395,36 @@ function buildPianoRoll(track, controls){
   var status = controls.harmonyStatus;
   status.textContent = '';
   roll.innerHTML = '';
+  var selectVelocity = resetVelocityEditor(controls[track.type + 'Velocity'], false, transpose);
+  function transpose(midi, tick, semitone){
+    if (track.frozen || freezePending.has(track)) return;
+    var target = midi + semitone;
+    var velocity = track.notes[midi + ':' + tick];
+    if (velocity === undefined) return;
+    if (!inRange(target, 0, 127) || track.notes[target + ':' + tick] !== undefined){
+      status.textContent = '移動先の音が入力済みか、音域外です。';
+      return;
+    }
+    if (scaleEnabled && !scale.includes((target - state.harmony.root + 12) % 12)){
+      status.textContent = midiName(target) + ' はスケール外のため入力できません。';
+      return;
+    }
+    var length = noteLength(track, midi, tick);
+    editProject(function(){
+      writeTrackEvent(track, { midi }, tick, false);
+      writeTrackEvent(track, { midi: target, velocity, length }, tick, true);
+      refreshTrackGrid(track);
+    });
+    var cell = roll.querySelector('[data-midi="' + target + '"][data-tick="' + Math.floor(tick / state.gridSnap) * state.gridSnap + '"]');
+    cell?.click();
+    if (cell){
+      var positions = controls[track.type + 'Velocity'].querySelector('select');
+      positions.value = String(tick);
+      positions.onchange();
+    }
+    status.textContent = midiName(target) + ' に変更しました。';
+  }
+
   var positionsByMidi = new Map();
   forEachNote(track, function(midi, tick){
     if (!positionsByMidi.has(midi)) positionsByMidi.set(midi, []);
@@ -8214,6 +8454,7 @@ function buildPianoRoll(track, controls){
           c.dataset.tick = tick;
           c.style.flex = '1';
           c.dataset.voice = midiName(midi);
+          c.dataset.midi = midi;
           var k = midi + ':' + tick;
           var positions;
           function repaint(){
@@ -9599,6 +9840,7 @@ function projectSnapshot(project = state){
         data.sample = track.sample;
         if (track.audioLayers?.length) data.audioLayers = copyAudioLayers(track.audioLayers);
         data.pitchCorrection = { ...track.pitchCorrection };
+        if (track.pitchEdits?.length) data.pitchEdits = track.pitchEdits;
         if (track.sampleEdit) data.sampleEdit = { ...track.sampleEdit };
         data.hits = Object.assign({}, track.hits);
       } else {
@@ -9775,6 +10017,7 @@ function applyProject(p, definitions = loadedPlugins){
       track.sample = saved.sample;
       if (saved.audioLayers) track.audioLayers = copyAudioLayers(saved.audioLayers);
       if (saved.pitchCorrection) track.pitchCorrection = { ...saved.pitchCorrection };
+      if (saved.pitchEdits) track.pitchEdits = saved.pitchEdits;
       if (saved.sampleEdit) track.sampleEdit = { ...saved.sampleEdit };
       track.hits = Object.assign({}, saved.hits);
     } else {
@@ -10763,8 +11006,14 @@ async function prepareProjectAudio(project){
   for (var track of project.tracks || []){
     if (track.type === 'sample'){
       await decodeSample(track.sample);
+      validateAudioNoteEdits(track.pitchEdits, sampleBuffers.get(track.sample).duration);
       for (var layer of track.audioLayers ?? []){
-        for (var take of layer.takes) await decodeSample(take.sample);
+        for (var take of layer.takes){
+          await decodeSample(take.sample);
+          // A recorded take can be resampled when it is loaded from storage.
+          var buffer = sampleBuffers.get(take.sample);
+          validateAudioNoteEdits(take.pitchEdits, Math.min(take.duration, buffer.duration + 1 / buffer.sampleRate));
+        }
       }
     }
     if (track.type === 'sampler'){
@@ -12268,11 +12517,12 @@ function snapshotRenderProject(){
 }
 
 /** @template T
- *  @param {T & { sample?: any, keymap?: any, frozen?: any, drumKit?: any }} source
+ *  @param {T & { sample?: any, keymap?: any, frozen?: any, drumKit?: any, audioLayers?: any }} source
  *  @returns {T} */
 function copyRenderTrack(source){
-  var { sample, keymap, frozen, drumKit, ...track } = source;
-  return /** @type {T} */ (Object.assign(structuredClone(track), { sample, keymap, frozen, drumKit }));
+  var { sample, keymap, frozen, drumKit, audioLayers, ...track } = source;
+  return /** @type {T} */ (Object.assign(structuredClone(track), { sample, keymap, frozen, drumKit },
+    audioLayers && { audioLayers: copyAudioLayers(audioLayers) }));
 }
 
 async function freezeWav(buffer){
@@ -12433,7 +12683,7 @@ function syncFreezeControls(track){
   trackViews.get(track).midiLane?.sync();
   trackViews.get(track).automationLane?.sync();
   trackViews.get(track).takeEditor?.sync();
-  section.querySelectorAll('input[type=range], select:not(.eq-type, .sampler-map select, .drum-kit select, .track-folder-select), [id$=samplePreview]').forEach(function(control){
+  section.querySelectorAll('input[type=range], select:not(.eq-type, .sampler-map select, .drum-kit select, .track-folder-select, .audio-note-editor select), [id$=samplePreview]').forEach(function(control){
     if (!control.closest('.scroll, .velocity-editor, .midi-lane, .midi-effects')) control.disabled = frozen;
   });
   trackViews.get(track).syncPlugins();
@@ -15224,7 +15474,7 @@ function mountTrack(track){
   bindTrackToggle(controls[track.type + 'Mute'], track, 'mute', 'on-m');
   bindTrackToggle(controls[track.type + 'Solo'], track, 'solo', 'on-s');
   if (track.type === 'sample'){
-    mountSampleEditor(track, section.querySelector('.sample-editor'));
+    view.syncAudioNoteSources = mountSampleEditor(track, section.querySelector('.sample-editor'));
     var audioTakesButton = view.audioTakesButton = document.createElement('button');
     audioTakesButton.type = 'button';
     audioTakesButton.textContent = '録音テイクを表示';
