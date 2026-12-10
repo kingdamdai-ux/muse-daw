@@ -89,11 +89,11 @@
     background:#fff;transform:translateX(-50%);pointer-events:none}
   .drum-grid .cell{border-radius:5px;font-size:10px;font-variant-numeric:tabular-nums}
   .drum-grid .step-expression{position:absolute;inset:auto 0 2px;pointer-events:none}
-  .drum-kit,.sample-editor,.drum-generator fieldset{min-width:0;margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .drum-kit,.sample-editor,.pattern-generator fieldset{min-width:0;margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
   .drum-kit .row,.sample-editor .row{gap:8px 12px;margin-top:8px}
-  .drum-generator summary{cursor:pointer}
-  .drum-generator input{width:6em}
-  .drum-generator li{margin-top:6px}
+  .pattern-generator summary{cursor:pointer}
+  .pattern-generator input{width:6em}
+  .pattern-generator li{margin-top:6px}
   .drum-kit summary{cursor:pointer;margin-top:8px}
   .drum-kit output{overflow-wrap:anywhere}
   .drum-kit input[type=file]{max-width:100%}
@@ -647,7 +647,7 @@
       <button id="drumMute" class="ms">ミュート</button>
       <button id="drumSolo" class="ms">ソロ</button>
     </div>
-    <details class="drum-generator">
+    <details class="drum-generator pattern-generator">
       <summary>ドラムパターンAI生成</summary>
       <fieldset>
         <legend>生成条件</legend>
@@ -724,6 +724,23 @@
       <button id="bassMute" class="ms">ミュート</button>
       <button id="bassSolo" class="ms">ソロ</button>
     </div>
+    <details class="bass-generator pattern-generator">
+      <summary>ベースライン自動生成</summary>
+      <fieldset>
+        <legend>生成条件</legend>
+        <form>
+          <div class="row">
+            <label>コード進行 <select name="progression"></select></label>
+            <label>BPM <input name="bpm" type="number" min="4" max="1000" required></label>
+            <label>小節数 <input name="bars" type="number" min="1" required></label>
+            <button type="submit">3案を生成</button>
+          </div>
+          <p>コードなしの小節は休符になります。生成用BPMで音の長さを調整し、選んだ案のノートを追加します。</p>
+          <div role="status"></div>
+          <ol></ol>
+        </form>
+      </fieldset>
+    </details>
     <div id="bassVelocity" class="row velocity-editor"></div>
     <div class="scroll"><div id="bassRoll"></div></div>
   </section>
@@ -7797,6 +7814,7 @@ function projectSnapshot(project = state){
         data.hits = Object.assign({}, track.hits);
       } else {
         Object.assign(data, pitchedSnapshot(track));
+        if (track.bassGeneration) data.bassGeneration = structuredClone(track.bassGeneration);
         if (track.accompaniment) data.accompaniment = structuredClone(track.accompaniment);
         if (track.type === 'sampler') data.keymap = track.keymap;
         if (track.type === 'synth') Object.assign(data, { waveform: track.waveform, octave: track.octave });
@@ -7946,6 +7964,7 @@ function applyProject(p){
       track.hits = Object.assign({}, saved.hits);
     } else {
       track.notes = restoreNotes(saved, tickScale);
+      if (saved.bassGeneration) track.bassGeneration = structuredClone(saved.bassGeneration);
       if (saved.accompaniment) track.accompaniment = structuredClone(saved.accompaniment);
       if (saved.noteLengths) track.noteLengths = { ...saved.noteLengths };
       if (track.type === 'sampler') track.keymap = saved.keymap;
@@ -8347,6 +8366,7 @@ async function renderProjectList(){
         validateChordTrack(record.project, record.project.stepCount ?? DEFAULT_STEPS);
         validateTempoMap(record.project.tempoMap, record.project.stepCount ?? DEFAULT_STEPS);
         record.project.tracks?.forEach(function(track){
+          validateBassGeneration(track);
           validateMidiEffects(track);
           validateTrackInserts(track.inserts);
           if (track.type === 'sample') validatePitchCorrection(track.pitchCorrection);
@@ -8679,6 +8699,7 @@ function parseProject(json){
       if (!validQuality(track.quality, track.type === 'synth' || track.type === 'bass')){
         throw new Error('トラックの音質設定が不正です。');
       }
+      validateBassGeneration(track);
       validateMidiEffects(track);
       validateTrackInserts(track.inserts);
       validateTrackCompressor(track.trackCompressor);
@@ -8734,6 +8755,7 @@ function parseProject(json){
     validateMidiEffects({ ...project.synth, type: 'synth' });
     validatePitchedTrack(project.synth, 'synth', storedPositions, tickFormat);
     if (project.bass !== undefined){
+      validateBassGeneration({ ...project.bass, type: 'bass' });
       validateMidiEffects({ ...project.bass, type: 'bass' });
       validatePitchedTrack(project.bass, 'bass', storedPositions, tickFormat);
     }
@@ -9605,6 +9627,145 @@ function mountDrumGenerator(track, editor){
   };
 }
 
+/* ---------- ベースライン自動生成 ---------- */
+var BASS_GENERATION_STYLES = [
+  { label: 'ルート中心', steps: [0, 8], tones: [0, 0], gate: 0.95 },
+  { label: 'シンコペーション', steps: [0, 3, 7, 10, 14], tones: [0, 0, 2, 0, 2], gate: 0.65 },
+  { label: 'コードトーン', steps: [0, 4, 8, 12], tones: [0, 1, 2, 3], gate: 0.85 },
+];
+
+function validBassGeneration(settings){
+  return !!settings && validChordBar(settings.start, MAX_STEPS) &&
+    Number.isInteger(settings.bpm) && inRange(settings.bpm, 4, 1000) &&
+    Array.isArray(settings.chords) && settings.chords.length > 0 &&
+    validChordBar(settings.start + settings.chords.length - 1, MAX_STEPS) &&
+    settings.chords.some(validChord) && settings.chords.every(chord => chord === null || validChord(chord));
+}
+
+function validateBassGeneration(track){
+  if (track.bassGeneration !== undefined && (track.type !== 'bass' || !validBassGeneration(track.bassGeneration))){
+    throw new Error('ベースラインの生成条件が不正です。');
+  }
+}
+
+function generateBassline(settings, style){
+  var gate = style.gate * (0.6 + 0.4 * settings.bpm / (settings.bpm + 80));
+  return settings.chords.flatMap(function(chord, bar){
+    if (!chord) return [];
+    var first = (settings.start - 1 + bar) * TICKS_PER_BAR;
+    var intervals = CHORD_TYPES[chord.type].intervals;
+    return style.steps.map(function(step, index){
+      var interval = intervals[style.tones[index]] ?? 12;
+      var midi = BASS_BASE_MIDI + chord.root + interval;
+      var tick = first + step * TICKS_PER_STEP;
+      var next = style.steps[index + 1] ?? DEFAULT_STEPS;
+      return { key: midi + ':' + tick, length: (next - step) * TICKS_PER_STEP * gate,
+        velocity: index === 0 ? 104 : 88 };
+    });
+  });
+}
+
+function placeBassline(track, settings, notes){
+  var added = 0;
+  var end = (settings.start + settings.chords.length - 1) * DEFAULT_STEPS;
+  if (end > state.stepCount && playing) stopPlay();
+  editProject(function(){
+    notes.forEach(function(note){
+      if (Object.hasOwn(track.notes, note.key)) return;
+      track.notes[note.key] = note.velocity;
+      (track.noteLengths ??= {})[note.key] = note.length;
+      added++;
+    });
+    if (end > state.stepCount){
+      var previous = state.stepCount;
+      state.stepCount = end;
+      resizeArrangement();
+      if (previous % DEFAULT_STEPS) state.tracks.forEach(other => refreshAccompaniment(other, [barCount(previous)]));
+      refreshSequence();
+    } else {
+      refreshTrackGrid(track);
+    }
+  });
+  return added;
+}
+
+function mountBassGenerator(track, editor){
+  var form = editor.querySelector('form');
+  var progression = form.elements.namedItem('progression');
+  var bpm = form.elements.namedItem('bpm');
+  var bars = form.elements.namedItem('bars');
+  var candidates = editor.querySelector('ol');
+  var status = editor.querySelector('[role=status]');
+  var saved;
+
+  function clear(){
+    candidates.replaceChildren();
+    status.textContent = '';
+  }
+
+  function loadProgressions(){
+    saved = track.bassGeneration;
+    var count = barCount(state.stepCount);
+    progression.replaceChildren();
+    if (saved) progression.add(new Option('保存したコード進行', 'saved'));
+    for (let bar = 1; bar <= count; bar++){
+      progression.add(new Option('コードトラックの' + bar + '小節目から', bar));
+    }
+    syncRange();
+    clear();
+  }
+
+  function syncRange(){
+    var useSaved = progression.value === 'saved';
+    var max = useSaved ? saved.chords.length : Math.max(1, barCount(state.stepCount) - Number(progression.value) + 1);
+    bars.readOnly = useSaved;
+    bars.max = String(max);
+    bars.value = String(max);
+    bpm.value = String(useSaved ? saved.bpm : Math.round(tempoAtTick(state, (Number(progression.value) - 1) * TICKS_PER_BAR)));
+  }
+
+  editor.ontoggle = function(){ if (editor.open) loadProgressions(); };
+  progression.onchange = function(){ syncRange(); clear(); };
+  form.oninput = clear;
+  form.onsubmit = function(event){
+    event.preventDefault();
+    clear();
+    if (!chordEditable(track)) return;
+    var useSaved = progression.value === 'saved';
+    var start = useSaved ? saved.start : Number(progression.value);
+    var end = start + bars.valueAsNumber - 1;
+    if (!useSaved && (!validChordBar(start, state.stepCount) || !validChordBar(end, state.stepCount) || end < start)){
+      status.textContent = 'コードトラックの範囲内で開始小節と小節数を選んでください。';
+      return;
+    }
+    var chords = useSaved ? saved.chords : Array.from({ length: bars.valueAsNumber }, (_, i) => state.chordTrack[start + i] ?? null);
+    const settings = { start, bpm: bpm.valueAsNumber, chords: structuredClone(chords) };
+    if (!validBassGeneration(settings)){
+      status.textContent = '選んだ範囲にコードを設定し、有効なBPMを入力してください。';
+      return;
+    }
+    editProject(function(){ track.bassGeneration = settings; });
+    BASS_GENERATION_STYLES.forEach(function(style){
+      var notes = generateBassline(settings, style);
+      var item = document.createElement('li');
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = style.label + 'を配置';
+      button.onclick = function(){
+        if (!state.tracks.includes(track) || !chordEditable(track)) return;
+        var added = placeBassline(track, settings, notes);
+        status.textContent = added
+          ? style.label + 'の' + added + '音を追加しました。'
+          : '同じ位置・音高にノートがあるため、追加できる音がありません。';
+      };
+      item.append(button, ' ' + notes.length + '音');
+      candidates.append(item);
+    });
+    var names = settings.chords.map(chord => chord ? NOTE_NAMES[chord.root] + CHORD_TYPES[chord.type].suffix : '休符');
+    status.textContent = names.join(' → ') + '。配置する案を選んでください。';
+  };
+}
+
 /* ---------- AIフレーズ生成 ---------- */
 var AI_PHRASE_MOODS = {
   bright: { label: '明るい', progressions: [[0, 4, 5, 3], [0, 3, 1, 4], [0, 5, 3, 4]], velocity: 94, motion: 2 },
@@ -9931,8 +10092,8 @@ function syncFreezeControls(track){
   section.querySelectorAll('.scroll, .velocity-editor, .chord-controls, .sampler-map').forEach(function(editor){
     editor.inert = frozen;
   });
-  var drumGenerator = /** @type {HTMLFieldSetElement | null} */ (section.querySelector('.drum-generator fieldset'));
-  if (drumGenerator) drumGenerator.disabled = frozen || pending;
+  var patternGenerator = /** @type {HTMLFieldSetElement | null} */ (section.querySelector('.pattern-generator fieldset'));
+  if (patternGenerator) patternGenerator.disabled = frozen || pending;
   var drumKit = section.querySelector('.drum-kit');
   if (drumKit) drumKit.disabled = frozen || pending;
   var sampleEditor = section.querySelector('.sample-editor');
@@ -12117,6 +12278,7 @@ function mountTrack(track){
     mountDrumGenerator(track, section.querySelector('.drum-generator'));
   } else {
     bindPitchedControls(track, controls);
+    if (track.type === 'bass') mountBassGenerator(track, section.querySelector('.bass-generator'));
     var chordControls = $('chordControls').content.firstElementChild.cloneNode(true);
     var place = chordControls.querySelector('button');
     controls.harmonyStatus = chordControls.querySelector('[role=status]');
@@ -12646,7 +12808,7 @@ function bindCommandPalette(){
 }
 
 function canRunSpaceShortcut(active){
-  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .drum-generator, .score-controls')) return false;
+  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
   if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
@@ -12684,7 +12846,7 @@ function handleShortcut(e){
     if (!e.repeat) $('btnShortcutHelp').click();
     return;
   }
-  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .drum-generator')) return;
+  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .pattern-generator')) return;
   if (plain && !e.shiftKey && ['j', 'k', 'l'].includes(key) && !active.matches('select, input')){
     e.preventDefault();
     if (!e.repeat){
