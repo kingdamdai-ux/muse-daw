@@ -73,6 +73,17 @@
   .arrangement-bar{color:var(--muted);text-align:center;border-bottom:1px solid var(--line)}
   .arrangement-marker{min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;
     white-space:nowrap;border-left:5px solid var(--marker-color)}
+  #lyricsGuide{max-height:13rem;overflow:auto;position:relative;margin:0 0 10px;padding:0;list-style:none}
+  #lyricsGuide button{display:flex;gap:12px;width:100%;text-align:left;background:var(--panel2)}
+  #lyricsGuide button:hover,#lyricsGuide button[aria-pressed=true]{border-color:var(--muted)}
+  #lyricsGuide [aria-current=true] button{background:var(--accent);color:#1a1405;font-weight:bold}
+  #lyricsGuide button span:first-child{flex:0 0 auto;font-variant-numeric:tabular-nums}
+  #lyricsGuide button span:last-child{overflow-wrap:anywhere}
+  #lyricsTrack .row{gap:8px 12px}
+  #lyricsEditActions[hidden]{display:none}
+  #lyricsEditActions{margin-top:8px}
+  #lyricsText{flex:1;min-width:0}
+  #lyricsTrack input[type=number]{width:9ch}
   #videoPreview{width:min(100%, 480px);max-height:270px;background:#000;margin:8px 0}
   #videoSync input[type=number]{width:10ch}
   #videoMarkerLane[hidden]{display:none}
@@ -377,6 +388,34 @@
     </details>
     <div class="steps" id="stepDots" aria-label="ステップ表示"></div>
     <div class="status" id="status" role="status"></div>
+  </section>
+
+  <section id="lyricsTrack" aria-labelledby="lyricsTitle">
+    <h2 id="lyricsTitle">歌詞トラック <small>ボーカルガイド</small></h2>
+    <p id="lyricsEmpty" class="small">歌詞行がありません。</p>
+    <ol id="lyricsGuide" aria-label="歌詞行（選択して編集）"></ol>
+    <form id="lyricsForm" novalidate>
+      <div class="row">
+        <label for="lyricsText">歌詞</label>
+        <input id="lyricsText" type="text" maxlength="500" required>
+        <label for="lyricsUnit">開始時刻</label>
+        <select id="lyricsUnit">
+          <option value="musical">小節・拍</option>
+          <option value="seconds">秒</option>
+        </select>
+        <label id="lyricsBarField">小節 <input id="lyricsBar" type="number" min="1" step="1" value="1"></label>
+        <label id="lyricsBeatField">拍 <input id="lyricsBeat" type="number" min="1" step="any" value="1"></label>
+        <label id="lyricsSecondsField" hidden>秒 <input id="lyricsSeconds" type="number" min="0" step="any" value="0" disabled></label>
+        <button id="lyricsSave" type="submit">歌詞行を追加</button>
+      </div>
+      <div class="row" id="lyricsEditActions" hidden>
+        <button id="lyricsNew" type="button">新しい行を入力</button>
+        <button id="lyricsUp" type="button">上へ移動</button>
+        <button id="lyricsDown" type="button">下へ移動</button>
+        <button id="lyricsDelete" type="button" class="danger">行を削除</button>
+      </div>
+    </form>
+    <output id="lyricsStatus" role="status"></output>
   </section>
 
   <section id="launcher" aria-labelledby="launcherTitle">
@@ -1705,6 +1744,7 @@ function createEmptyProject(){
     aiPhrase: /** @type {AiPhraseSettings | undefined} */ (undefined),
     gridSnap: TICKS_PER_STEP,
     sections: [],
+    lyrics: [],
     videoMarkers: [],
     mixSnapshots: [],
     mixAB: { A: null, B: null },
@@ -5407,7 +5447,7 @@ function loadVideo(file){
   element.src = source.url;
 }
 
-function videoTransportSeconds(){
+function transportPosition(){
   var now = ctx?.currentTime ?? 0;
   var position;
   if (playing && !countingIn){
@@ -5427,7 +5467,7 @@ function syncVideo(force = false, seekTick = null){
   var source = videoSource;
   if (!source) return;
   var video = source.element;
-  var position = videoTransportSeconds();
+  var position = transportPosition();
   var seconds = seekTick === null ? position.seconds : secondsBetweenTicks(state, 0, seekTick);
   if (playing && !position.running && seekTick === null) return;
   var target = Math.min(seconds, video.duration);
@@ -5620,6 +5660,162 @@ function bindVideoControls(){
   });
 }
 
+/* ---------- 歌詞トラック ---------- */
+var selectedLyric = -1, activeLyric = -1;
+var lyricTiming = null;
+
+function validLyric(line){
+  return !!line && typeof line.text === 'string' && !!line.text.trim() && line.text.length <= 500 &&
+    (line.unit === 'seconds' ? Number.isFinite(line.seconds) && line.seconds >= 0 :
+      line.unit === 'musical' && Number.isSafeInteger(line.bar) && line.bar >= 1 &&
+      Number.isFinite(line.beat) && line.beat >= 1);
+}
+
+function validateLyrics(lines){
+  if (lines !== undefined && (!Array.isArray(lines) || !lines.every(validLyric))){
+    throw new Error('歌詞または開始時刻の形式が不正です。');
+  }
+}
+
+function lyricTick(line, measures){
+  var measure = measures[line.bar - 1];
+  if (!measure) return null;
+  var tick = measure.tick + (line.beat - 1) * measure.beat;
+  return tick < measure.end ? tick : null;
+}
+
+function lyricStartTimes(){
+  var { lyrics, bpm, tempoMap, midiTempos, midiMeters } = state;
+  if (lyricTiming?.lyrics === lyrics && lyricTiming.bpm === bpm &&
+      lyricTiming.tempoMap === tempoMap && lyricTiming.midiTempos === midiTempos &&
+      lyricTiming.midiMeters === midiMeters) return lyricTiming.starts;
+  var measures = scoreMeasures(MAX_TICKS);
+  var starts = lyrics.map(function(line){
+    if (line.unit === 'seconds') return line.seconds;
+    var tick = lyricTick(line, measures);
+    return tick === null ? Infinity : secondsBetweenTicks(state, 0, tick);
+  });
+  lyricTiming = { lyrics, bpm, tempoMap, midiTempos, midiMeters, starts };
+  return starts;
+}
+
+function updateLyricsPlayback(){
+  var next = -1;
+  if (playing && state.lyrics.length){
+    var position = transportPosition();
+    if (position.running){
+      var latest = -Infinity;
+      lyricStartTimes().forEach(function(seconds, index){
+        if (seconds <= position.seconds && seconds >= latest){
+          latest = seconds;
+          next = index;
+        }
+      });
+    }
+  }
+  if (next === activeLyric) return;
+  var guide = $('lyricsGuide');
+  guide.children[activeLyric]?.removeAttribute('aria-current');
+  activeLyric = next;
+  var row = guide.children[next];
+  if (!row) return;
+  row.setAttribute('aria-current', 'true');
+  if (row.offsetTop < guide.scrollTop || row.offsetTop + row.offsetHeight > guide.scrollTop + guide.clientHeight){
+    guide.scrollTop = row.offsetTop;
+  }
+}
+
+function syncLyricUnit(){
+  var seconds = $('lyricsUnit').value === 'seconds';
+  [['lyricsBar', seconds], ['lyricsBeat', seconds], ['lyricsSeconds', !seconds]].forEach(function([id, hidden]){
+    var input = $(id);
+    input.disabled = input.parentElement.hidden = hidden;
+  });
+}
+
+function selectLyric(index){
+  selectedLyric = index;
+  var line = state.lyrics[index];
+  $('lyricsText').value = line?.text ?? '';
+  $('lyricsUnit').value = line?.unit ?? 'musical';
+  $('lyricsBar').value = line?.bar ?? 1;
+  $('lyricsBeat').value = line?.beat ?? 1;
+  $('lyricsSeconds').value = line?.seconds ?? 0;
+  syncLyricUnit();
+  $('lyricsSave').textContent = line ? '変更を保存' : '歌詞行を追加';
+  $('lyricsEditActions').hidden = !line;
+  $('lyricsUp').disabled = index <= 0;
+  $('lyricsDown').disabled = index >= state.lyrics.length - 1;
+  Array.from($('lyricsGuide').children).forEach(function(row, i){
+    row.firstElementChild.setAttribute('aria-pressed', String(i === index));
+  });
+  $('lyricsStatus').textContent = '';
+}
+
+function renderLyrics(index = -1){
+  var guide = $('lyricsGuide'), scroll = guide.scrollTop;
+  guide.replaceChildren();
+  state.lyrics.forEach(function(line, i){
+    var row = document.createElement('li'), button = document.createElement('button');
+    var time = document.createElement('span'), text = document.createElement('span');
+    time.textContent = line.unit === 'seconds' ? line.seconds + '秒' : line.bar + '小節・' + line.beat + '拍';
+    text.textContent = line.text;
+    button.type = 'button';
+    button.append(time, text);
+    button.onclick = function(){ selectLyric(i); };
+    row.appendChild(button);
+    guide.appendChild(row);
+  });
+  guide.scrollTop = scroll;
+  $('lyricsEmpty').hidden = state.lyrics.length > 0;
+  activeLyric = -1;
+  selectLyric(index);
+  updateLyricsPlayback();
+}
+
+function changeLyrics(lines, index, message){
+  editProject(function(){ state.lyrics = lines; });
+  renderLyrics(index);
+  $('lyricsStatus').textContent = message;
+}
+
+function bindLyrics(){
+  $('lyricsUnit').onchange = syncLyricUnit;
+  $('lyricsForm').onsubmit = function(event){
+    event.preventDefault();
+    var text = $('lyricsText').value.trim(), unit = $('lyricsUnit').value;
+    var line = unit === 'seconds' ? { text, unit, seconds: $('lyricsSeconds').valueAsNumber } :
+      { text, unit, bar: $('lyricsBar').valueAsNumber, beat: $('lyricsBeat').valueAsNumber };
+    if (!validLyric(line) || (unit === 'musical' && lyricTick(line, scoreMeasures(MAX_TICKS)) === null)){
+      $('lyricsStatus').textContent = '歌詞を入力し、開始時刻に有効な小節・拍または0以上の秒数を指定してください。';
+      return;
+    }
+    var lines = state.lyrics.slice();
+    var adding = selectedLyric < 0;
+    lines[adding ? lines.length : selectedLyric] = line;
+    changeLyrics(lines, selectedLyric, adding ? '歌詞行を追加しました。' : '歌詞行を更新しました。');
+    if (adding) $('lyricsText').focus();
+  };
+  $('lyricsNew').onclick = function(){
+    selectLyric(-1);
+    $('lyricsText').focus();
+  };
+  $('lyricsDelete').onclick = function(){
+    var lines = state.lyrics.slice();
+    lines.splice(selectedLyric, 1);
+    changeLyrics(lines, -1, '歌詞行を削除しました。');
+    $('lyricsText').focus();
+  };
+  [['lyricsUp', -1], ['lyricsDown', 1]].forEach(function([id, delta]){
+    $(id).onclick = function(){
+      var lines = state.lyrics.slice(), next = selectedLyric + delta;
+      [lines[selectedLyric], lines[next]] = [lines[next], lines[selectedLyric]];
+      changeLyrics(lines, next, '歌詞行を移動しました。');
+      $('lyricsGuide').children[next].firstElementChild.focus();
+    };
+  });
+}
+
 /* ---------- スケジューラ ---------- */
 var playing = false, currentTick = 0, nextTime = 0, timer = null;
 var countingIn = false;
@@ -5805,6 +6001,7 @@ async function startPlay(){
   syncVideo(true, performanceMode ? 0 : currentTick);
   timer = setInterval(function(){
     schedulerTick();
+    updateLyricsPlayback();
     syncVideo();
   }, 25);
   syncMidiStatus();
@@ -5837,6 +6034,7 @@ function stopPlay(){
     clickVolume.disconnect();
     clickVolume = metronomeGate = null;
   }
+  updateLyricsPlayback();
   $('btnPlay').textContent = '▶ 再生';
   clearStepMarks();
   finishRangeEdit();
@@ -8124,6 +8322,7 @@ function projectSnapshot(project = state){
     gridSnap: project.gridSnap,
     loop: project.loop ? Object.assign({}, project.loop) : null,
     sections: project.sections.map(function(section){ return { ...section }; }),
+    ...(project.lyrics?.length && { lyrics: structuredClone(project.lyrics) }),
     ...(project.videoReference && { videoReference: copyVideoReference(project.videoReference) }),
     ...(project.videoMarkers?.length && { videoMarkers: project.videoMarkers.map(({ name, seconds }) => ({ name, seconds })) }),
     scenes: project.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
@@ -8241,6 +8440,7 @@ function applyProject(p){
   state.gridSnap = GRID_SNAP_OPTIONS.includes(p.gridSnap) ? p.gridSnap : TICKS_PER_STEP;
   state.loop = validLoop(p.loop, state.stepCount) ? Object.assign({}, p.loop) : null;
   state.sections = (p.sections ?? []).map(function(section){ return { ...section }; });
+  state.lyrics = structuredClone(p.lyrics ?? []);
   restoreVideoProject(p);
   state.scenes = structuredClone(p.scenes ?? []);
   state.mixSnapshots = structuredClone(p.mixSnapshots ?? []);
@@ -8359,6 +8559,7 @@ function applyProject(p){
   refreshAutomation();
   syncControls();
   refreshSequence();
+  renderLyrics();
   syncVideo(true);
 }
 /* ---------- ミックススナップショット ---------- */
@@ -8735,6 +8936,7 @@ async function renderProjectList(){
       try {
         var record = await projectStorage('readonly', function(store){ return store.get(name); });
         if (!record) throw new Error('保存データが見つかりません。');
+        validateLyrics(record.project.lyrics);
         validateVideoProject(record.project);
         validateProjectShortcuts(record.project.shortcuts);
         validateMixSnapshots(record.project);
@@ -8992,6 +9194,7 @@ function parseProject(json){
   if (project.aiPhrase !== undefined && !validAiPhraseSettings(project.aiPhrase)){
     throw new Error('AIフレーズ生成の設定が不正です。');
   }
+  validateLyrics(project.lyrics);
   validateVideoProject(project);
   validateProjectShortcuts(project.shortcuts);
   validateMasterMix(project);
@@ -13184,7 +13387,7 @@ function bindCommandPalette(){
 }
 
 function canRunSpaceShortcut(active){
-  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
+  if (active.closest('#launcher, #lyricsTrack, #tempoPanel, .sampler-map, .drum-kit, .pattern-generator, .score-controls')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
   if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleBrowser, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
@@ -13222,7 +13425,7 @@ function handleShortcut(e){
     if (!e.repeat) $('btnShortcutHelp').click();
     return;
   }
-  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .pattern-generator')) return;
+  if (active.closest('#launcher, #lyricsTrack, #tempoPanel, .sampler-map, .drum-kit, .pattern-generator')) return;
   if (plain && !e.shiftKey && ['j', 'k', 'l'].includes(key) && !active.matches('select, input')){
     e.preventDefault();
     if (!e.repeat){
@@ -13532,6 +13735,7 @@ function bind(){
   bindSampleCapture();
   bindSampleBrowser();
   bindReferenceControls();
+  bindLyrics();
   bindVideoControls();
   bindMidiInput();
   bindMidiFileImport();
