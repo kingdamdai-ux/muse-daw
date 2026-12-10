@@ -160,6 +160,16 @@
   #chordTrack input{width:5em}
   .chord-controls [role=status]{color:var(--muted);font-size:13px}
   .scroll{overflow-x:auto}
+  .score-controls{margin-bottom:8px}
+  .velocity-editor[hidden]{display:none}
+  .score-controls button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+  .score-help{color:var(--muted);font-size:13px;margin:0 0 8px}
+  .score-sheet{position:relative;width:max-content;background:#faf7ef;color:#182436}
+  .score-sheet canvas{display:block;cursor:crosshair;touch-action:pan-x}
+  .score-sheet canvas:focus-visible{outline:2px solid #087a9d;outline-offset:-2px}
+  .score-playhead,.score-cursor{position:absolute;pointer-events:none}
+  .score-playhead{inset-block:0;width:2px;background:#087a9d}
+  .score-cursor{width:14px;height:10px;border:2px solid #087a9d;border-radius:50%;transform:translate(-50%,-50%)}
   .status{margin-top:8px;color:var(--muted);font-size:13px;min-height:1.2em}
   #projectList{list-style:none;padding:0;margin:10px 0 0}
   #projectList li{display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
@@ -651,7 +661,7 @@
   </template>
   <template id="synthTrackTemplate">
   <section aria-label="シンセ">
-    <h2><span class="track-name">シンセ</span> <small>— ピアノロール（2オクターブ × <span id="synthStepCount">16</span>ステップ）</small></h2>
+    <h2><span class="track-name">シンセ</span> <small>— <span id="synthStepCount">16</span>ステップ</small></h2>
     <div class="row" style="margin-bottom:10px">
       <div class="ctl"><label>波形</label>
         <select id="waveform">
@@ -680,7 +690,7 @@
   </template>
   <template id="bassTrackTemplate">
   <section aria-label="ベース">
-    <h2><span class="track-name">ベース</span> <small>— ピアノロール（C2〜B3 × <span id="bassStepCount">16</span>ステップ）</small></h2>
+    <h2><span class="track-name">ベース</span> <small>— <span id="bassStepCount">16</span>ステップ</small></h2>
     <div class="row" style="margin-bottom:10px">
       <div class="ctl"><label>音量 <output id="bassVolVal">60%</output></label>
         <input type="range" id="bassVol" aria-label="ベース音量" min="0" max="100" value="60"></div>
@@ -4656,7 +4666,10 @@ function recordMidiNote(track, midi, velocity, now){
     track.notes[key] = velocity;
     var view = trackViews.get(track);
     var update = view.updatePianoHit.get(midi + ':' + Math.floor(tick / snap) * snap);
-    if (update) update(tick);
+    if (update){
+      update(tick);
+      if (view.score && !view.score.editor.hidden) view.score.draw();
+    }
     else {
       var shift = Math.max(0, midi - view.pianoRange.top);
       if (selectionCursor){
@@ -5059,6 +5072,7 @@ function seekToStep(step){
   markPosition(tick);
   if (!playing){
     pendingSeek = tick;
+    updateScorePlayhead();
     return;
   }
   disconnectSequenceBuses();
@@ -5466,6 +5480,7 @@ function clearStepMarks(){
     el.classList.remove(el.classList.contains('cell') ? 'now' : 'on');
   });
   markedStep = markedColumn = -1;
+  updateScorePlayhead();
 }
 
 function gridColumnCount(){
@@ -6243,6 +6258,397 @@ function buildPianoRoll(track, controls){
   }
 }
 
+/* ---------- 楽譜 ---------- */
+var SCORE_NATURALS = [0, 2, 4, 5, 7, 9, 11];
+var SCORE_ACCIDENTALS = ['♭', '♮', '♯'];
+var SCORE_TICK_WIDTH = 9;
+var SCORE_DURATIONS = [48, 24, 12, 6, 3, 1.5, 0.75].flatMap((ticks, index) =>
+  [1, 1.5, 2 / 3].map(ratio => ({ ticks: ticks * ratio, index, ratio })));
+
+// 五度圏から異名同音のうち調号の少ない方を選ぶ。
+function scoreKey(){
+  var { root, scale } = state.harmony;
+  var fifths = scale === 'off' ? 0 : ((7 * (root + (scale === 'minor' ? 3 : 0)) + 5) % 12) - 5;
+  var letters = (fifths < 0 ? [6, 2, 5, 1, 4, 0, 3] : [3, 0, 4, 1, 5, 2, 6]).slice(0, Math.abs(fifths));
+  var alterations = SCORE_NATURALS.map((_, letter) => letters.includes(letter) ? Math.sign(fifths) : 0);
+  var tonic = scale === 'off' ? 0 : root;
+  var name = NOTE_NAMES[tonic].replace('#', '♯');
+  if (fifths < 0 && name.endsWith('♯')) name = NOTE_NAMES[(tonic + 1) % 12] + '♭';
+  return {
+    alterations, letters, fifths,
+    label: scale === 'off' ? '調号なし' : name + (scale === 'minor' ? '短調' : '長調')
+      + (fifths ? '（' + SCORE_ACCIDENTALS[Math.sign(fifths) + 1] + Math.abs(fifths) + '）' : ''),
+  };
+}
+
+function scoreNatural(position){
+  return 12 * Math.floor(position / 7) + SCORE_NATURALS[((position % 7) + 7) % 7];
+}
+
+function scorePitch(midi, key){
+  var position = Math.floor(midi / 12) * 7;
+  var candidates = [];
+  for (var line = position - 1; line <= position + 7; line++){
+    var alteration = midi - scoreNatural(line);
+    if (Math.abs(alteration) <= 1) candidates.push({ line, alteration });
+  }
+  return candidates.find(pitch => pitch.alteration === key.alterations[((pitch.line % 7) + 7) % 7])
+    ?? candidates.find(pitch => pitch.alteration === 0)
+    ?? candidates.find(pitch => pitch.alteration === (key.fifths < 0 ? -1 : 1));
+}
+
+function scoreMeasures(end){
+  var measures = [];
+  var changes = state.midiMeters ?? [];
+  for (var tick = 0; tick < end;){
+    var meter = meterAt(state, tick);
+    var beat = TICKS_PER_BEAT * 4 / meter.denominator;
+    var next = changes[midiTimelinePoint(changes, tick)]?.tick ?? end;
+    var limit = Math.min(end, next, tick + meter.numerator * beat);
+    var previous = measures.at(-1)?.meter;
+    measures.push({ tick, end: limit, beat, meter, showMeter: !previous || previous !== meter &&
+      (previous.numerator !== meter.numerator || previous.denominator !== meter.denominator) });
+    tick = limit;
+  }
+  return measures;
+}
+
+function mountScoreEditor(track, view){
+  var velocity = view.controls[track.type + 'Velocity'];
+  var roll = view.controls[track.type === 'synth' ? 'pianoRoll' : 'bassRoll'].parentElement;
+  var editor = document.createElement('div');
+  editor.hidden = true;
+  editor.innerHTML = `
+    <div class="row score-controls">
+      <output class="score-timing"></output>
+      <label>入力の臨時記号 <select>
+        <option value="key">調号に従う</option>
+        <option value="0">♮ ナチュラル</option>
+        <option value="1">♯ シャープ</option>
+        <option value="-1">♭ フラット</option>
+      </select></label>
+      <button type="button" aria-pressed="false">削除モード</button>
+    </div>
+    <p class="score-help">クリックで追加、ドラッグで移動、右クリックで削除。キーボードでは矢印キーで位置を選び、Enterで追加、Deleteで削除。</p>
+    <div class="scroll"><div class="score-sheet">
+      <canvas tabindex="0" aria-label="五線譜の音符編集"></canvas>
+      <div class="score-playhead" hidden></div>
+      <div class="score-cursor" hidden></div>
+    </div></div>
+    <div class="status" role="status"></div>`;
+  var switcher = document.createElement('div');
+  switcher.className = 'row score-controls';
+  switcher.innerHTML = `<button type="button" aria-pressed="true">ピアノロール</button>
+    <button type="button" aria-pressed="false">楽譜</button>`;
+  var [pianoButton, scoreButton] = switcher.children;
+  velocity.before(switcher);
+  roll.after(editor);
+  var canvas = editor.querySelector('canvas');
+  var ctx2d = canvas.getContext('2d');
+  var playhead = editor.querySelector('.score-playhead');
+  var cursor = editor.querySelector('.score-cursor');
+  var accidental = editor.querySelector('select');
+  var timing = editor.querySelector('.score-timing');
+  var deleteMode = editor.querySelector('button');
+  deleteMode.onclick = function(){
+    this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') === 'false'));
+  };
+  var status = editor.querySelector('[role=status]');
+  var bass = track.type === 'bass';
+  var bottom = bass ? 25 : 37; // 下の線は G2 / E4。
+  var key, end, low, high, origin, notes;
+  var tickLabel, gesture, keyboard, touchNote;
+
+  function x(tick){ return origin + tick * SCORE_TICK_WIDTH; }
+  function y(line){ return 36 + (high - line) * 6; }
+  function line(x1, y1, x2, y2){
+    ctx2d.beginPath();
+    ctx2d.moveTo(x1, y1);
+    ctx2d.lineTo(x2, y2);
+    ctx2d.stroke();
+  }
+  function ellipse(cx, cy, rx, ry, rotation, fill){
+    ctx2d.beginPath();
+    ctx2d.ellipse(cx, cy, rx, ry, rotation, 0, 2 * Math.PI);
+    if (fill) ctx2d.fill();
+    else ctx2d.stroke();
+  }
+
+  function drawNote(note, altered){
+    var { tick, length, pitch } = note;
+    var cx = x(tick), cy = y(pitch.line);
+    var ticks = length ?? TICKS_PER_STEP;
+    var duration = SCORE_DURATIONS.reduce((a, b) => Math.abs(b.ticks - ticks) < Math.abs(a.ticks - ticks) ? b : a);
+    var up = pitch.line < bottom + 4;
+    var stemX = cx + (up ? 5 : -5), stemY = cy + (up ? -30 : 30);
+    ctx2d.strokeStyle = ctx2d.fillStyle = '#182436';
+    ctx2d.lineWidth = 1.4;
+    for (var ledger = bottom - 2; ledger >= pitch.line; ledger -= 2) line(cx - 9, y(ledger), cx + 9, y(ledger));
+    for (var ledger = bottom + 10; ledger <= pitch.line; ledger += 2) line(cx - 9, y(ledger), cx + 9, y(ledger));
+    var letter = pitch.line % 7;
+    var previous = altered.get(pitch.line) ?? key.alterations[letter];
+    if (pitch.alteration !== previous){
+      ctx2d.font = '17px serif';
+      ctx2d.fillText(SCORE_ACCIDENTALS[pitch.alteration + 1], cx - 17, cy + 5);
+    }
+    altered.set(pitch.line, pitch.alteration);
+    ellipse(cx, cy, 5.6, 4, -0.3, duration.index >= 2);
+    if (duration.index){
+      line(stemX, cy, stemX, stemY);
+      for (var flag = 0; flag < duration.index - 2; flag++){
+        var fy = stemY + flag * (up ? 5 : -5);
+        ctx2d.beginPath();
+        ctx2d.moveTo(stemX, fy);
+        ctx2d.quadraticCurveTo(stemX + 10, fy + (up ? 6 : -6), stemX + 6, fy + (up ? 13 : -13));
+        ctx2d.stroke();
+      }
+    }
+    if (duration.ratio === 1.5) ellipse(cx + 9, cy - 2, 1.6, 1.6, 0, true);
+    if (duration.ratio < 1 || Math.abs(duration.ticks - (length ?? TICKS_PER_STEP)) > 1e-6){
+      ctx2d.font = '10px sans-serif';
+      ctx2d.fillText(Math.abs(duration.ticks - ticks) > 1e-6 ? '≈' : '3', cx + 8, cy + 10);
+    }
+  }
+
+  function draw(){
+    key = scoreKey();
+    origin = 100 + 12 * key.letters.length;
+    end = state.stepCount * TICKS_PER_STEP;
+    var range = pianoRange(track);
+    low = Math.min(bottom - 3, scorePitch(range.bottom, key).line - 1);
+    high = Math.max(bottom + 11, scorePitch(range.top, key).line + 1);
+    notes = trackEvents(track).filter(note => note.tick < end).map(note => ({
+      ...note, pitch: scorePitch(note.midi, key),
+    })).sort((a, b) => a.tick - b.tick || a.midi - b.midi);
+
+    canvas.width = Math.ceil(x(end) + 14);
+    canvas.height = y(low) + 40;
+    ctx2d.strokeStyle = '#5c6574';
+    for (var staff = bottom; staff <= bottom + 8; staff += 2) line(12, y(staff), x(end), y(staff));
+    ctx2d.fillStyle = '#182436';
+    ctx2d.font = 'bold 12px sans-serif';
+    ctx2d.fillText(bass ? 'ヘ音記号' : 'ト音記号', 12, y(bottom + 8) - 14);
+    // Music glyphs may be missing on some systems. The clef label remains visible.
+    ctx2d.font = '48px "Noto Music", "Segoe UI Symbol", serif';
+    ctx2d.fillText(bass ? '𝄢' : '𝄞', 14, y(bottom + (bass ? 3 : 1)) + 9);
+    ctx2d.font = '18px serif';
+    var signatureRows = key.fifths < 0 ? [4, 7, 3, 6, 2, 5, 1] : [8, 5, 9, 6, 3, 7, 4];
+    key.letters.forEach(function(_, index){
+      ctx2d.fillText(SCORE_ACCIDENTALS[Math.sign(key.fifths) + 1],
+        46 + index * 12, y(bottom + signatureRows[index] - (bass ? 2 : 0)) + 5);
+    });
+    touchNote = null;
+    var noteIndex = 0;
+    scoreMeasures(end).forEach(function(measure, index){
+      var boundaryX = x(measure.tick) - 6;
+      ctx2d.strokeStyle = '#5c6574';
+      ctx2d.lineWidth = 1;
+      line(boundaryX, y(bottom + 8), boundaryX, y(bottom));
+      ctx2d.fillStyle = '#182436';
+      ctx2d.font = '12px sans-serif';
+      if (index === 0 || (measure.end - measure.tick) * SCORE_TICK_WIDTH >= 22) ctx2d.fillText(String(index + 1), boundaryX, 16);
+      var beatCount = Math.min(measure.meter.numerator, Math.ceil((measure.end - measure.tick) / measure.beat));
+      for (var beat = 1; beat < beatCount; beat++){
+        var beatX = x(measure.tick + beat * measure.beat);
+        if (measure.beat * SCORE_TICK_WIDTH >= 5) line(beatX, 21, beatX, 25);
+      }
+      if (measure.showMeter){
+        var meterX = index ? boundaryX + 3 : origin - 34;
+        ctx2d.font = index ? 'bold 12px sans-serif' : 'bold 16px sans-serif';
+        if (index) ctx2d.fillText(measure.meter.numerator + '/' + measure.meter.denominator, meterX, 30);
+        else {
+          ctx2d.fillText(measure.meter.numerator, meterX, y(bottom + 5) + 5);
+          ctx2d.fillText(measure.meter.denominator, meterX, y(bottom + 1) + 5);
+        }
+      }
+      var altered = new Map();
+      while (notes[noteIndex]?.tick < measure.end) drawNote(notes[noteIndex++], altered);
+    });
+    ctx2d.strokeStyle = '#5c6574';
+    line(x(end), y(bottom + 8), x(end), y(bottom));
+    tickLabel = '';
+    updateScorePlayhead();
+    showCursor(keyboard ?? touchNote);
+  }
+
+  function paintPosition(tick){
+    playhead.hidden = tick == null || tick >= end;
+    if (!playhead.hidden) playhead.style.left = x(tick) + 'px';
+    var position = tick ?? 0;
+    var meter = meterAt(state, position);
+    var label = '拍子 ' + meter.numerator + '/' + meter.denominator + ' ／ '
+      + key.label + ' ／ ♩ ' + Number(tempoAtTick(state, position).toFixed(1)) + ' BPM';
+    if (label !== tickLabel) timing.textContent = tickLabel = label;
+  }
+
+  function inputPitch(line){
+    var alteration = accidental.value === 'key' ? key.alterations[((line % 7) + 7) % 7] : +accidental.value;
+    return scoreNatural(line) + alteration;
+  }
+
+  function point(event){
+    var bounds = canvas.getBoundingClientRect();
+    var rawTick = (event.clientX - bounds.left - origin) / SCORE_TICK_WIDTH;
+    var cy = event.clientY - bounds.top;
+    var note = null, distance = Infinity;
+    for (var item of notes){
+      var dx = Math.abs(item.tick - rawTick) * SCORE_TICK_WIDTH;
+      var dy = Math.abs(y(item.pitch.line) - cy);
+      if (dx <= 8 && dy <= 5 && dx + dy < distance){
+        note = item;
+        distance = dx + dy;
+      }
+      if (item.tick > rawTick + 1) break;
+    }
+    var tick = Math.max(0, Math.min((gridColumnCount() - 1) * state.gridSnap,
+      Math.round(rawTick / state.gridSnap) * state.gridSnap));
+    var line = high - Math.round((cy - 36) / 6);
+    return { tick, line, note, inside: rawTick >= -0.9 && rawTick < end && line >= low && line <= high };
+  }
+
+  function showCursor(point){
+    cursor.hidden = !point || point.line < low || point.line > high || point.tick >= end;
+    if (cursor.hidden) return;
+    cursor.style.left = x(point.tick) + 'px';
+    cursor.style.top = y(point.line) + 'px';
+  }
+
+  function change(from, to){
+    if (track.frozen || !view.section.isConnected) return;
+    if (to && !inRange(to.midi, 0, 127)){
+      status.textContent = 'MIDIノートの音域内を選んでください。';
+      return;
+    }
+    var sourceKey = from && from.midi + ':' + from.tick;
+    var targetKey = to && to.midi + ':' + to.tick;
+    if (sourceKey === targetKey || from && !Object.hasOwn(track.notes, sourceKey)) return;
+    if (to && Object.hasOwn(track.notes, targetKey)){
+      status.textContent = '移動先または入力位置に同じ音がすでにあります。';
+      return;
+    }
+    if (to && to.midi !== from?.midi && state.harmony.scale !== 'off' &&
+        !harmonyIntervals().includes((to.midi - state.harmony.root + 12) % 12)){
+      status.textContent = midiName(to.midi) + ' はスケール外のため入力できません。';
+      return;
+    }
+    var velocity = from ? track.notes[sourceKey] : DEFAULT_VELOCITY;
+    var length = from ? noteLength(track, from.midi, from.tick) : undefined;
+    editProject(function(){
+      if (from) writeTrackEvent(track, from, from.tick, false);
+      if (to) writeTrackEvent(track, { ...to, velocity, length }, to.tick, true);
+      refreshTrackGrid(track);
+      markedColumn = -1;
+    });
+    status.textContent = midiName((to ?? from).midi) + (to ? from ? ' を移動しました。' : ' を追加しました。' : ' を削除しました。');
+  }
+
+  canvas.onpointerdown = function(event){
+    if (event.button !== 0 || gesture || track.frozen) return;
+    var start = point(event);
+    if (!start.inside && !start.note) return;
+    canvas.setPointerCapture(event.pointerId);
+    gesture = { start, pointer: event.pointerId, clientX: event.clientX, clientY: event.clientY };
+    keyboard = null;
+    showCursor(start);
+  };
+  function destination(event){
+    var target = point(event);
+    var note = gesture.start.note;
+    if (note){
+      target.line = note.pitch.line + target.line - gesture.start.line;
+      if (target.tick === gesture.start.tick) target.tick = note.tick;
+    }
+    return target;
+  }
+  canvas.onpointermove = function(event){
+    if (gesture?.pointer === event.pointerId) showCursor(destination(event));
+  };
+  canvas.onpointerup = function(event){
+    if (gesture?.pointer !== event.pointerId) return;
+    var note = gesture.start.note;
+    var target = destination(event);
+    var moved = Math.hypot(event.clientX - gesture.clientX, event.clientY - gesture.clientY) >= 4;
+    gesture = null;
+    if (deleteMode.getAttribute('aria-pressed') === 'true'){
+      touchNote = null;
+      if (note && !moved) change(note, null);
+    } else if (event.pointerType === 'touch' && !moved){
+      if (note){
+        touchNote = touchNote?.note === note ? null : { note, tick: note.tick, line: note.pitch.line };
+        if (touchNote) status.textContent = '移動先をタップしてください。';
+      } else if (target.inside){
+        var source = touchNote?.note;
+        touchNote = null;
+        var midi = source && target.line === source.pitch.line ? source.midi : inputPitch(target.line);
+        change(source, { tick: target.tick, midi });
+      }
+    } else if (target.inside && (!note || moved)){
+      touchNote = null;
+      var midi = note && target.line === note.pitch.line ? note.midi : inputPitch(target.line);
+      change(note, { tick: target.tick, midi });
+    }
+  };
+  canvas.onlostpointercapture = function(){
+    gesture = null;
+    showCursor(keyboard ?? touchNote);
+  };
+  canvas.oncontextmenu = function(event){
+    event.preventDefault();
+    var note = point(event).note;
+    if (note) change(note, null);
+  };
+
+  canvas.onkeydown = function(event){
+    if (event.ctrlKey || event.altKey || event.metaKey || track.frozen) return;
+    var offsets = arrowOffsets[event.key];
+    if (!offsets && !['Enter', 'Delete', 'Backspace'].includes(event.key)) return;
+    event.preventDefault();
+    keyboard ??= { tick: 0, line: bottom + 4 };
+    if (offsets){
+      keyboard.tick = Math.max(0, Math.min((gridColumnCount() - 1) * state.gridSnap,
+        keyboard.tick + offsets[1] * state.gridSnap));
+      keyboard.line = Math.max(low, Math.min(high, keyboard.line - offsets[0]));
+    } else if (!event.repeat){
+      var midi = inputPitch(keyboard.line);
+      if (event.key === 'Enter') change(null, { tick: keyboard.tick, midi });
+      else {
+        var note = notes.find(note => note.tick === keyboard.tick && note.midi === midi)
+          ?? notes.find(note => Math.floor(note.tick / state.gridSnap) * state.gridSnap === keyboard.tick &&
+            note.pitch.line === keyboard.line);
+        if (note) change(note, null);
+      }
+    }
+    showCursor(keyboard);
+    var scroll = editor.querySelector('.scroll');
+    if (x(keyboard.tick) < scroll.scrollLeft || x(keyboard.tick) > scroll.scrollLeft + scroll.clientWidth - 20){
+      scroll.scrollLeft = Math.max(0, x(keyboard.tick) - 40);
+    }
+    var pitch = inputPitch(keyboard.line);
+    if (offsets) status.textContent = '位置 ' + (keyboard.tick / TICKS_PER_STEP + 1).toFixed(2)
+      + ' ／ ' + (inRange(pitch, 0, 127) ? midiName(pitch) : '音域外');
+  };
+  canvas.onblur = function(){ showCursor(null); };
+
+  function switchEditor(showScore){
+    if (showScore === !editor.hidden) return;
+    editor.hidden = !showScore;
+    roll.hidden = velocity.hidden = showScore;
+    pianoButton.setAttribute('aria-pressed', String(!showScore));
+    scoreButton.setAttribute('aria-pressed', String(showScore));
+    if (showScore) draw();
+  }
+  pianoButton.onclick = function(){ switchEditor(false); };
+  scoreButton.onclick = function(){ switchEditor(true); };
+  return { editor, draw, paintPosition, switchEditor };
+}
+
+function updateScorePlayhead(){
+  var scores = state.tracks.map(track => trackViews.get(track)?.score).filter(score => score && !score.editor.hidden);
+  if (!scores.length) return;
+  var tick = playing && !countingIn && !performanceMode ? audiblePosition(ctx.currentTime)?.tick : pendingSeek;
+  scores.forEach(score => score.paintPosition(tick));
+}
+
 /* ---------- デモパターンとプリセット ---------- */
 // 1小節分の0始まりのステップ。音程の組は [ステップ, MIDIノート番号]。
 var PRESETS = [
@@ -6654,6 +7060,7 @@ function refreshTrackGrid(track){
   else if (track.type === 'sample') buildSampleGrid(track, controls);
   else buildPianoRoll(track, controls);
   view.cells = Array.from(view.section.querySelectorAll('.cell'));
+  if (view.score && !view.score.editor.hidden) view.score.draw();
   syncFreezeControls(track);
   if (track === shortcutTrack){
     clampSelection();
@@ -7640,6 +8047,10 @@ function restoreHistory(from, to, message){
     var lane = trackViews.get(track).midiLane;
     return lane?.editor.open ? { type: track.type, controller: lane.controller.value } : null;
   });
+  var openScores = state.tracks.map(function(track){
+    return trackViews.get(track).score?.editor.hidden === false ? track.type : null;
+  });
+  var focusScore = document.activeElement.matches('.score-sheet canvas');
   var focusGrid = document.activeElement.matches('.cell');
   var cursor = selectionCursor;
   var trackType = shortcutTrack?.type;
@@ -7649,6 +8060,11 @@ function restoreHistory(from, to, message){
   state.tracks.forEach(function(track, index){
     if (openTakeEditors[index] && supportsTakes(track)) trackViews.get(track).takeEditor.editor.open = true;
     if (openTrackInserts[index]) trackViews.get(track).section.querySelector('.track-inserts').open = true;
+    if (openScores[index] === track.type){
+      var score = trackViews.get(track).score;
+      score.switchEditor(true);
+      if (focusScore && index === trackIndex) score.editor.querySelector('canvas').focus({ preventScroll: true });
+    }
   });
   openMidiLanes.forEach(function(saved, index){
     var track = state.tracks[index];
@@ -9905,6 +10321,7 @@ function syncMidiTimingControls(){
   bpm.max = String(Math.max(180, state.bpm));
   bpm.value = String(state.bpm);
   $('bpmVal').textContent = state.bpm + (state.tempoMap.length || state.midiTempos?.length > 1 ? '（テンポ変更あり）' : '');
+  updateScorePlayhead();
 }
 
 function syncControls(){
@@ -10377,6 +10794,7 @@ function updateMixerMeters(time){
   requestAnimationFrame(updateMixerMeters);
   if (time - lastMeterFrame < 33) return;
   lastMeterFrame = time;
+  if (playing) updateScorePlayhead();
   readMeter($('masterMeter'), graph.masterMeter);
   if (activeEqView?.details.open && activeEqView.details.isConnected){
     var analyser = graph.selectSpectrum(activeEqView.track);
@@ -11330,7 +11748,10 @@ function mountTrack(track){
     place.onclick = trackEdit(function(){ placeChordProgression(track, controls.harmonyStatus); });
     controls[track.type + 'Velocity'].before(chordControls);
     if (track.type === 'sampler') mountSamplerKeymap(track, controls);
-    else mountVelocityExpression(track, controls);
+    else {
+      mountVelocityExpression(track, controls);
+      view.score = mountScoreEditor(track, view);
+    }
     mountMidiLane(track, view);
   }
   syncTrackName(track, view);
@@ -11850,7 +12271,7 @@ function bindCommandPalette(){
 }
 
 function canRunSpaceShortcut(active){
-  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit')) return false;
+  if (active.closest('#launcher, #tempoPanel, .sampler-map, .drum-kit, .score-controls')) return false;
   if (active.matches('.cell') && active.closest('section').querySelector('.velocity-editor input').checked) return false;
   if (active.matches('input, select, #btnUndo, #btnRedo, #btnShortcutHelp, #btnCommandPalette, #chordTrackPanel summary, #btnNewProject, #newProjectDialog button, #btnProjectExport, #btnProjectImport, #btnImportMidi, #aiPattern button, #btnQuantize, #btnHumanize, #btnGroove, #btnExtractGroove, #btnAiMix, #patternRepeat button, #chordTrack button, #btnSetLoop, #btnClearLoop, #arrangement button, #btnAddTrack, #btnSampleImport, #loudnessControls button, #mixSnapshots summary, #mixSnapshots button, #btnRecordStart, #btnRecordStop, #btnMidiRecord, [id$="samplePreview"], #tracks .track-actions button, #tracks .midi-lane summary, #tracks .midi-lane button, #tracks .take-editor summary, #tracks .take-editor button, .sample-editor button, #tracks .track-eq summary, #tracks .track-eq button, #tracks .track-inserts summary, .chord-controls button, #tracks .ms, #presetLibrary button')) return false;
   return true;
@@ -11882,6 +12303,7 @@ function handleShortcut(e){
   var command = e.ctrlKey !== e.metaKey;
   var plain = !e.ctrlKey && !e.metaKey;
   var key = e.key.toLowerCase();
+  var pianoShortcuts = shortcutTrack && !shortcutTrack.frozen && trackViews.get(shortcutTrack).score?.editor.hidden !== false;
   if (binding === '?' || binding === 'Shift+?'){
     e.preventDefault();
     if (!e.repeat) $('btnShortcutHelp').click();
@@ -11894,10 +12316,10 @@ function handleShortcut(e){
       if (key === 'l') toggleSectionLoop();
       else jumpAdjacentSection(key === 'j' ? -1 : 1);
     }
-  } else if (shortcutTrack && !shortcutTrack.frozen && plain && Object.hasOwn(arrowOffsets, e.key) && !active.matches('select, input')){
+  } else if (pianoShortcuts && plain && Object.hasOwn(arrowOffsets, e.key) && !active.matches('select, input')){
     e.preventDefault();
     moveSelection(e.key, e.shiftKey);
-  } else if (shortcutTrack && !shortcutTrack.frozen && !e.shiftKey &&
+  } else if (pianoShortcuts && !e.shiftKey &&
              (command && (key === 'a' || key === 'd') ||
               plain && (key === 'delete' || key === 'backspace'))){
     e.preventDefault();
