@@ -102,9 +102,13 @@
   .video-marker{position:absolute;top:0;padding:2px 5px;color:var(--accent2)}
   #videoMarkerList{max-width:100%}
   #sectionDialog{width:min(460px, calc(100% - 48px))}
-  #videoExportDialog{width:min(480px, calc(100% - 32px));background:var(--panel);
+  #audioExportDialog,#videoExportDialog{width:min(480px, calc(100% - 32px));background:var(--panel);
     color:var(--text);border:1px solid var(--line);border-radius:10px;padding:18px}
-  #videoExportDialog::backdrop{background:#0009}
+  #audioExportDialog::backdrop,#videoExportDialog::backdrop{background:#0009}
+  #audioExportDialog{width:min(620px, calc(100% - 48px))}
+  #exportDiagnosisResults{max-height:40vh;overflow:auto;padding-left:1.6em;overflow-wrap:anywhere}
+  #exportDiagnosisResults li+li{margin-top:8px}
+  #exportDiagnosisWarning{color:#ffb3ad}
   #videoExportFields{display:grid;gap:12px;padding:0;margin:0;border:0}
   #videoExportSteps input{width:6em}
   #videoExportProgress{width:100%;accent-color:var(--accent)}
@@ -404,8 +408,8 @@
           <option value="pcm24">24 bit PCM／48 kHz</option>
         </select>
       </label>
-      <button id="btnExport">WAV書き出し</button>
-      <button id="btnExportStems">ステム書き出し</button>
+      <button id="btnExport" aria-haspopup="dialog">WAV書き出し</button>
+      <button id="btnExportStems" aria-haspopup="dialog">ステム書き出し</button>
       <button id="btnVideoExport" aria-haspopup="dialog">動画付き書き出し</button>
       <button id="btnImportMidi" aria-haspopup="dialog" title=".mid ファイルをドラッグ＆ドロップでも読み込めます">MIDI読み込み</button>
       <input type="file" id="midiFile" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
@@ -895,7 +899,7 @@
       <button id="btnSectionAdd">セクションを追加</button>
       <button id="btnSectionEdit" disabled>セクションを編集</button>
       <button id="btnSectionLoop" aria-pressed="false" disabled>セクションループ</button>
-      <button id="btnSectionWav" disabled>セクションをWAV出力</button>
+      <button id="btnSectionWav" aria-haspopup="dialog" disabled>セクションをWAV出力</button>
     </div>
   </section>
   <div id="tracks" tabindex="-1"></div>
@@ -1485,6 +1489,19 @@
       <button id="btnSectionCancel" type="button">キャンセル</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="audioExportDialog" aria-labelledby="audioExportTitle">
+  <h2 id="audioExportTitle"></h2>
+  <h3>書き出し前診断</h3>
+  <p id="exportDiagnosisStatus" role="status"></p>
+  <ul id="exportDiagnosisResults" aria-label="診断結果" tabindex="0" hidden></ul>
+  <p id="exportDiagnosisWarning" role="alert" hidden></p>
+  <div class="row">
+    <button id="btnRunExportDiagnosis" autofocus>診断を実行</button>
+    <button id="btnConfirmAudioExport" class="primary">書き出す</button>
+    <button id="btnCloseAudioExport">閉じる</button>
+  </div>
 </dialog>
 
 <dialog id="videoExportDialog" aria-labelledby="videoExportTitle">
@@ -14800,7 +14817,10 @@ var AUDIO_FORMATS = ['wav', 'mp3', 'flac'];
 
 function syncAudioExportControls(){
   $('wavFormat').disabled = state.audioFormat !== 'wav';
-  $('btnExport').textContent = state.audioFormat.toUpperCase() + '書き出し';
+  var button = $('btnExport');
+  button.textContent = state.audioFormat.toUpperCase() + '書き出し';
+  if (state.audioFormat === 'wav') button.setAttribute('aria-haspopup', 'dialog');
+  else button.removeAttribute('aria-haspopup');
 }
 
 function encodeWav(buffer, format = 'pcm16'){
@@ -15014,7 +15034,7 @@ function wavDuration(project, tracks, loop = null){
 }
 
 async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, triggers = tracks,
-    renderPlugins = snapshotRenderPlugins(project)){
+    renderPlugins = snapshotRenderPlugins(project), yieldDuringScheduling = false){
   var sr = routing !== 'freeze' && routing !== 'analysis' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
   var settings = project.mastering ?? DEFAULT_MASTERING;
   var useMaximizer = usesMasterBus(project, routing) && settings.maximizer.enabled;
@@ -15036,6 +15056,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
     startFrozenSource(off, g, track, project, firstTick, 0, end, !!useLoop);
   });
   var sources = new Set(triggers);
+  var sliceStarted = performance.now();
   for (var tick = firstTick; tick < end; tick++){
     var time = secondsBetweenTicks(project, firstTick, tick);
     if (routing === 'mix' || routing === 'stem'){
@@ -15044,6 +15065,10 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
     scheduleAutomation(g, tick, time, audioProject);
     scheduleMidiAutomation(g, tick, time, audioProject);
     scheduleTick(off, g, tick, time, project, tracks, firstTick, end);
+    if (yieldDuringScheduling && performance.now() - sliceStarted >= 8){
+      await new Promise(resolve => setTimeout(resolve, 0));
+      sliceStarted = performance.now();
+    }
   }
   if (!useMaximizer && !insertsReady) return off.startRendering();
   var maximizer = useMaximizer ? await createMaximizer(off) : null;
@@ -15074,22 +15099,246 @@ function safeExportName(name){
   return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
 }
 
+var EXPORT_DIAGNOSIS = {
+  peak: 10 ** (-1 / 20),
+  silence: 10 ** (-60 / 20),
+  quiet: 10 ** (-40 / 20),
+  dc: 10 ** (-40 / 20),
+  minimumGapSeconds: 0.5,
+};
+
+async function inspectExportAudio(buffer, arrangementSeconds, track = null){
+  var isMix = track === null;
+  var rate = buffer.sampleRate;
+  var arrangementEnd = Math.min(buffer.length, Math.round(arrangementSeconds * rate));
+  var channels = Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel));
+  var totals = channels.map(() => 0);
+  var windowSize = Math.round(rate / 10);
+  var findings = [];
+  var last = {};
+  var hasSignal = false;
+  var firstSignal = arrangementEnd, lastSignal = 0, loudestWindow = 0;
+  function record(kind, first, end, value = 0, peakFrame = first){
+    var previous = last[kind];
+    if (previous?.end === first){
+      previous.end = end;
+      if (value > previous.value) Object.assign(previous, { value, peakFrame });
+    } else {
+      last[kind] = { kind, first, end, value, peakFrame, track, rate };
+      findings.push(last[kind]);
+    }
+  }
+
+  for (var first = 0, windowIndex = 0; first < buffer.length; windowIndex++){
+    var limit = first < arrangementEnd ? arrangementEnd : buffer.length;
+    var end = Math.min(limit, first + windowSize);
+    var peak = 0, peakFrame = first, rms = 0;
+    channels.forEach(function(samples, channel){
+      var squares = 0, sum = 0;
+      for (var frame = first; frame < end; frame++){
+        var sample = samples[frame];
+        var amplitude = Math.abs(sample);
+        if (amplitude > peak){
+          peak = amplitude;
+          peakFrame = frame;
+        }
+        squares += sample * sample;
+        sum += sample;
+      }
+      totals[channel] += sum;
+      rms = Math.max(rms, Math.sqrt(squares / (end - first)));
+    });
+    if (peak >= EXPORT_DIAGNOSIS.peak) record('peak', first, end, peak, peakFrame);
+    if (first < arrangementEnd){
+      if (peak <= EXPORT_DIAGNOSIS.silence) record('silence', first, end);
+      else if (rms <= EXPORT_DIAGNOSIS.quiet) record('quiet', first, end);
+      if (peak > 0.0000001){
+        firstSignal = Math.min(firstSignal, first);
+        lastSignal = end;
+        loudestWindow = Math.max(loudestWindow, rms);
+      }
+    }
+    hasSignal ||= peak > EXPORT_DIAGNOSIS.silence;
+    first = end;
+    // 長い書き出しでも、サンプルの走査中にライブ再生のスケジューラーへ制御を戻す。
+    if (windowIndex % 10 === 9) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  var dc = Math.max(...totals.map(sum => Math.abs(sum / buffer.length)));
+  if (dc >= EXPORT_DIAGNOSIS.dc) record('dc', 0, buffer.length, dc);
+  var quietTrack = !isMix && lastSignal > firstSignal && loudestWindow <= EXPORT_DIAGNOSIS.quiet;
+  if (quietTrack) record('quiet-track', firstSignal, lastSignal, loudestWindow);
+  return findings.filter(function(item){
+    if (item.kind === 'silence' && !isMix && (hasSignal || quietTrack)) return false;
+    if (item.kind === 'quiet' && quietTrack) return false;
+    return item.kind === 'peak' || item.kind === 'dc' || item.kind === 'quiet-track' ||
+      item.end - item.first >= EXPORT_DIAGNOSIS.minimumGapSeconds * rate;
+  }).sort((a, b) => a.first - b.first);
+}
+
+function showExportDiagnosis(findings, project, range, renderPlugins){
+  var firstTick = (range?.start ?? 0) * TICKS_PER_STEP;
+  var endTick = (range ? range.end + 1 : project.stepCount) * TICKS_PER_STEP;
+  var firstBar = Math.floor(firstTick / TICKS_PER_BAR) + 1;
+  var lastBar = Math.ceil(endTick / TICKS_PER_BAR);
+  var barStarts = Array.from({ length: lastBar - firstBar + 1 }, (_, index) =>
+    secondsBetweenTicks(project, firstTick, (firstBar + index - 1) * TICKS_PER_BAR));
+  var offset = secondsBetweenTicks(project, 0, firstTick);
+  function barAt(time){
+    return firstBar + Math.max(0, barStarts.findLastIndex(start => start <= time));
+  }
+  function seconds(time){ return (time + offset).toFixed(3) + '秒'; }
+  var items = findings.map(function(item){
+    var start = item.first / item.rate, end = item.end / item.rate;
+    var fromBar = barAt(start), toBar = barAt((item.end - 1) / item.rate);
+    var measure = '第' + fromBar + (fromBar === toBar ? '' : '〜' + toBar) + '小節';
+    var location = (item.track ?? 'マスター出力') + ' ／ ' + measure + ' ／ ' + seconds(start) + '〜' + seconds(end);
+    var title, hint;
+    if (item.kind === 'peak'){
+      var db = 20 * Math.log10(item.value);
+      title = (item.value >= 1 ? 'クリッピングの恐れ' : '0 dBFS に近いピーク') +
+        '（' + db.toFixed(2) + ' dBFS、' + seconds(item.peakFrame / item.rate) + '）';
+      hint = (item.track === null ? 'マスター音量やエフェクトの出力' : 'トラック音量やエフェクトの出力') + 'を下げてください。';
+    } else if (item.kind === 'silence'){
+      title = '無音区間';
+      hint = '意図した無音か確認してください。';
+    } else if (item.kind === 'quiet' || item.kind === 'quiet-track'){
+      title = item.kind === 'quiet-track' ? '音量が小さいトラック' : '音量が小さい区間';
+      hint = 'トラックやマスターの音量、オートメーションを確認してください。';
+    } else {
+      title = 'DCオフセット';
+      hint = '音源やエフェクトを確認し、必要に応じて低域カットを適用してください。';
+    }
+    var row = document.createElement('li');
+    var heading = document.createElement('strong');
+    heading.textContent = title;
+    row.append(heading, document.createElement('br'), location, document.createElement('br'), hint);
+    return row;
+  });
+  var results = $('exportDiagnosisResults');
+  results.replaceChildren(...items);
+  results.hidden = items.length === 0;
+  $('exportDiagnosisStatus').textContent = (items.length ? items.length + '件の問題が見つかりました。' :
+    '問題は見つかりませんでした') + pluginBypassStatus(renderPlugins);
+}
+
+function openAudioExport(stems, section = null){
+  var dialog = $('audioExportDialog');
+  if (dialog.open) return;
+  var report = $('exportDiagnosisStatus'), warning = $('exportDiagnosisWarning'), results = $('exportDiagnosisResults');
+  var diagnose = $('btnRunExportDiagnosis'), submit = $('btnConfirmAudioExport'), close = $('btnCloseAudioExport');
+  var format = stems ? state.audioFormat : 'wav';
+  var title = stems ? 'ステム書き出し' : 'WAV書き出し';
+  $('audioExportTitle').textContent = title + (section ? '（' + section.name + '）' : '');
+  var pendingExport = null;
+  var busy = false;
+  function setBusy(value){
+    busy = value;
+    diagnose.disabled = submit.disabled = close.disabled = value;
+  }
+  async function run(write){
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (write && pendingExport){
+        await pendingExport();
+        return;
+      }
+      warning.hidden = results.hidden = true;
+      results.replaceChildren();
+      submit.textContent = '書き出す';
+      pendingExport = null;
+      var project = { ...snapshotRenderProject(), ...captureGenreMaster(),
+        quality: { ...state.quality }, chorus: { ...state.chorus } };
+      if (format !== 'wav') project.wavFormat = 'legacy';
+      var range = section ? sectionRange(section, project.stepCount) : null;
+      var mixTracks = audibleTracks(project);
+      var tracks = stems ? stemTracks(project) : mixTracks;
+      if (stems && !tracks.length) throw new Error('書き出せるトラックがありません。');
+      var renderPlugins = snapshotRenderPlugins(project);
+      var name = safeExportName(audioExportName() + (section ? '_' + section.name : ''));
+      var end = (range ? range.end + 1 : project.stepCount) * TICKS_PER_STEP;
+      var arrangement = secondsBetweenTicks(project, (range?.start ?? 0) * TICKS_PER_STEP, end);
+      var mixDuration = wavDuration(project, mixTracks, range);
+      report.textContent = 'マスター出力を診断しています…';
+      var mix = await renderWav(project, mixTracks, mixDuration, 'mix', range, mixTracks, renderPlugins, true);
+      var findings = await inspectExportAudio(mix, arrangement);
+      if (stems) mix = null;
+      var stemDuration = stems ? wavDuration(project, tracks) : mixDuration;
+      for (var track of tracks){
+        report.textContent = '診断中（' + track.name + '）…';
+        var trackAudio = await renderWav(project, [track], stemDuration, 'stem', range, tracks, renderPlugins, true);
+        var trackFindings = await inspectExportAudio(trackAudio, arrangement, track.name);
+        findings.push(...trackFindings);
+        trackAudio = null;
+      }
+      showExportDiagnosis(findings, project, range, renderPlugins);
+      pendingExport = async function(){
+        finishTakeRecording();
+        report.textContent = title + 'を処理しています…';
+        if (stems){
+          await exportStems(project, tracks, stemDuration, name, renderPlugins);
+        } else {
+          var filename = name + '.wav';
+          downloadAudioExport(encodeWav(mix, project.wavFormat === 'pcm24' ? 'pcm24' : 'pcm16'), filename);
+          setStatus('WAVを書き出しました（' + filename + '、約' + mixDuration.toFixed(1) + '秒）。' +
+            pluginBypassStatus(renderPlugins));
+        }
+        dialog.close();
+      };
+      if (findings.length){
+        warning.textContent = '診断で問題が見つかりました。このまま書き出す場合は「警告を確認して書き出す」を選択してください。';
+        warning.hidden = false;
+        submit.textContent = '警告を確認して書き出す';
+      } else if (write) {
+        await pendingExport();
+      }
+    } catch (err){
+      pendingExport = null;
+      results.hidden = true;
+      submit.textContent = '書き出す';
+      report.textContent = '';
+      warning.textContent = title + 'の処理に失敗しました。' + err.message;
+      warning.hidden = false;
+    } finally {
+      setBusy(false);
+      if (dialog.open) (warning.hidden ? diagnose : close).focus();
+    }
+  }
+  diagnose.onclick = () => void run(false);
+  submit.onclick = () => void run(true);
+  close.onclick = () => dialog.close();
+  dialog.oncancel = function(event){ if (busy) event.preventDefault(); };
+  dialog.onclose = function(){
+    if (dialog.open) return;
+    pendingExport = null;
+    diagnose.onclick = submit.onclick = close.onclick = null;
+  };
+  report.textContent = warning.textContent = '';
+  warning.hidden = results.hidden = true;
+  results.replaceChildren();
+  submit.textContent = '書き出す';
+  dialog.showModal();
+}
+
 async function exportMaster(section = null, format = state.audioFormat){
+  if (format === 'wav'){
+    openAudioExport(false, section);
+    return;
+  }
   finishTakeRecording();
   var label = format.toUpperCase();
   if (!section) $('btnExport').disabled = true;
   setStatus(label + 'を書き出しています…');
   try {
     var project = snapshotRenderProject();
-    if (format !== 'wav') project.wavFormat = 'legacy';
+    project.wavFormat = 'legacy';
     var renderPlugins = snapshotRenderPlugins(project);
     var tracks = audibleTracks(project);
     var range = section ? sectionRange(section, project.stepCount) : null;
     var totalSec = wavDuration(project, tracks, range);
-    var wavFormat = project.wavFormat === 'pcm24' ? 'pcm24' : 'pcm16';
     var name = safeExportName(audioExportName() + (section ? '_' + section.name : '')) + '.' + format;
     var buffer = await renderWav(project, tracks, totalSec, 'mix', range, tracks, renderPlugins);
-    downloadAudioExport(await encodeAudioExport(buffer, format, wavFormat), name);
+    downloadAudioExport(await encodeAudioExport(buffer, format, 'pcm16'), name);
     setStatus(label + 'を書き出しました（' + name + '、約' + totalSec.toFixed(1) + '秒）。' + pluginBypassStatus(renderPlugins));
   } catch (err){
     setStatus(label + '書き出しに失敗しました: ' + err.message);
@@ -15365,51 +15614,31 @@ function stemTracks(project){
   return folderSolo ? audibleTracks(project) : project.tracks.filter(track => !trackMuted(track, project));
 }
 
-async function exportStems(){
-  finishTakeRecording();
-  var button = $('btnExportStems');
-  button.disabled = true;
-  try {
-    // 編集や再生中のオートメーション書き込みから書き出し開始時の設定を保護する。
-    var project = { ...snapshotRenderProject(), ...captureGenreMaster(),
-      quality: { ...state.quality }, chorus: { ...state.chorus } };
-    var tracks = stemTracks(project);
-    if (!tracks.length){
-      setStatus('書き出せるトラックがありません。');
-      return;
-    }
-    var format = project.audioFormat;
-    if (format !== 'wav') project.wavFormat = 'legacy';
-    var wavFormat = project.wavFormat === 'pcm24' ? 'pcm24' : 'float32';
-    var triggers = tracks;
-    var renderPlugins = snapshotRenderPlugins(project);
-    var projectName = safeExportName(audioExportName());
-    var totalSec = wavDuration(project, tracks);
-    var files = [], directory = [], usedNames = new Set(), offset = 0;
+async function exportStems(project, tracks, totalSec, projectName, renderPlugins){
+  var format = project.audioFormat;
+  var wavFormat = project.wavFormat === 'pcm24' ? 'pcm24' : 'float32';
+  var files = [], directory = [], usedNames = new Set(), offset = 0;
 
-    for (var track of tracks){
-      setStatus('ステムを書き出しています（' + (files.length + 1) + '/' + tracks.length + '、' + track.name + '）…');
-      var base = projectName + '_' + safeExportName(track.name);
-      var name = base + '.' + format;
-      for (var suffix = 2; usedNames.has(name.toLowerCase()); suffix++){
-        name = base + '_' + suffix + '.' + format;
-      }
-      usedNames.add(name.toLowerCase());
-      var buffer = await renderWav(project, [track], totalSec, 'stem', null, triggers, renderPlugins);
-      // 標準ステムは引き続き浮動小数点でピークを保持する。
-      var entry = await zipEntry(name, await encodeAudioExport(buffer, format, wavFormat), offset);
-      files.push(entry.file);
-      directory.push(entry.directory);
-      offset += entry.file.size;
+  for (var track of tracks){
+    var message = 'ステムを書き出しています（' + (files.length + 1) + '/' + tracks.length + '、' + track.name + '）…';
+    $('exportDiagnosisStatus').textContent = message;
+    setStatus(message);
+    var base = projectName + '_' + safeExportName(track.name);
+    var name = base + '.' + format;
+    for (var suffix = 2; usedNames.has(name.toLowerCase()); suffix++){
+      name = base + '_' + suffix + '.' + format;
     }
-
-    downloadAudioExport(finishZip(files, directory, offset), projectName + '_ステム.zip');
-    setStatus('ステムの書き出しが完了しました（' + files.length + 'トラック）。' + pluginBypassStatus(renderPlugins));
-  } catch (err){
-    setStatus('ステムの書き出しに失敗しました: ' + err.message);
-  } finally {
-    button.disabled = false;
+    usedNames.add(name.toLowerCase());
+    var buffer = await renderWav(project, [track], totalSec, 'stem', null, tracks, renderPlugins, true);
+    // 標準ステムは引き続き浮動小数点でピークを保持する。
+    var entry = await zipEntry(name, await encodeAudioExport(buffer, format, wavFormat), offset);
+    files.push(entry.file);
+    directory.push(entry.directory);
+    offset += entry.file.size;
   }
+
+  downloadAudioExport(finishZip(files, directory, offset), projectName + '_ステム.zip');
+  setStatus('ステムの書き出しが完了しました（' + files.length + 'トラック）。' + pluginBypassStatus(renderPlugins));
 }
 
 /* ---------- MIDI書き出し ---------- */
@@ -18694,7 +18923,7 @@ function bind(){
   });
   bindArrangement();
   $('btnExport').onclick = function(){ void exportMaster(); };
-  $('btnExportStems').onclick = exportStems;
+  $('btnExportStems').onclick = function(){ openAudioExport(true); };
   bindVideoExport();
   $('btnExportMidi').onclick = exportMidi;
   $('stepCount').onchange = trackEdit(function(){
