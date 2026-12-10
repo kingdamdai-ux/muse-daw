@@ -605,7 +605,7 @@
           <option value="midi">オーディオ→MIDI変換</option>
         </select>
       </label>
-      <button id="btnSampleBrowser" aria-haspopup="dialog">ループ＆サンプルブラウザ</button>
+      <button id="btnSampleBrowser" aria-haspopup="dialog">サンプル＆ループ</button>
       <button id="btnSampleImport">音声ファイルを選択</button>
       <input type="file" id="sampleFile" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm" hidden>
       <label>録音モード
@@ -1139,7 +1139,7 @@
 </dialog>
 
 <dialog id="sampleBrowser" aria-labelledby="sampleBrowserTitle">
-  <h2 id="sampleBrowserTitle">ループ＆サンプルブラウザ</h2>
+  <h2 id="sampleBrowserTitle">サンプル＆ループ</h2>
   <label for="sampleBrowserList">付属音源</label>
   <select id="sampleBrowserList" size="10" aria-describedby="sampleBrowserInfo" autofocus></select>
   <p id="sampleBrowserInfo"></p>
@@ -5475,77 +5475,114 @@ function scheduleSampleTimeline(c, g, track, tick, time, project, firstTick, end
   });
 }
 
-/* ---------- ループ＆サンプルブラウザ ---------- */
-var LIBRARY_BPM = 120;
-var LIBRARY_BEAT = 60 / LIBRARY_BPM;
+/* ---------- サンプル＆ループ ---------- */
 var addingLibrarySample = false;
-var sampleLibrary = {
-  'ドラムループ': [
-    { name: 'ブレイクビート', beats: 4, render: function(add){
-      [0, 1.5, 2.5].forEach(beat => add(beat, 0.24, libraryKick));
-      [1, 3].forEach(beat => add(beat, 0.18, (t, noise) =>
-        (0.26 * noise + 0.12 * Math.sin(2 * Math.PI * 180 * t)) * Math.exp(-22 * t)));
-      for (var beat = 0; beat < 4; beat += 0.5){
-        add(beat, 0.08, (t, noise) => 0.10 * noise * Math.exp(-60 * t));
-      }
-    } },
-  ],
-  'ベース': [
-    { name: 'サブベース・グルーヴ', beats: 4, render: function(add){
-      [[0, 36, 0.7], [1, 36, 0.35], [1.5, 43, 0.4], [2, 39, 0.7], [3, 34, 0.75]]
-        .forEach(([beat, note, length]) => {
-          var frequency = midiFreq(note);
-          add(beat, length * LIBRARY_BEAT, t => {
-            var phase = 2 * Math.PI * frequency * t;
-            return (0.42 * Math.sin(phase) + 0.10 * Math.sin(2 * phase)) * Math.exp(-3 * t);
-          });
-        });
-    } },
-  ],
-  'シンセ': [
-    { name: 'シンセ・アルペジオ', beats: 4, render: function(add){
-      [60, 67, 72, 75, 58, 65, 70, 74].forEach((note, index) => {
-        var frequency = midiFreq(note);
-        add(index / 2, 0.38, t => {
-          var phase = 2 * Math.PI * frequency * t;
-          return 0.28 * Math.sin(phase + 0.7 * Math.sin(2 * phase)) * Math.exp(-8 * t);
-        });
-      });
-    } },
-  ],
-  '効果音': [
-    { name: '上昇スイープ', seconds: 1, render: function(add){
-      add(0, 1, (t, noise) =>
-        (0.25 * Math.sin(2 * Math.PI * (180 * t + 810 * t * t)) + 0.10 * noise) * Math.sin(Math.PI * t));
-    } },
-  ],
-  'ドラム単発': [
-    { name: 'ディープキック', seconds: 0.35, render: add => add(0, 0.35, libraryKick) },
-  ],
-};
+var libraryGenres = [
+  { genre: 'house', kit: 'electronic', bass: [[2, 36, 2], [6, 36, 2], [10, 43, 2], [14, 39, 2]] },
+  { genre: 'techno', kit: 'electronic', bass: [[0, 38, 2], [3, 38, 1], [6, 38, 2], [8, 41, 2], [11, 38, 1], [14, 36, 2]] },
+  { genre: 'hiphop', kit: 'standard', bass: [[0, 36, 3], [4, 36, 2], [6, 43, 2], [8, 39, 3], [12, 41, 3]] },
+  { genre: 'rock', kit: 'live', bass: [[0, 40, 3], [4, 40, 2], [6, 47, 2], [8, 43, 3], [12, 45, 2], [14, 47, 2]] },
+];
 
-function libraryKick(t){
-  var cycles = 44 * t + 4 * (1 - Math.exp(-32 * t));
-  return 0.72 * Math.sin(2 * Math.PI * cycles) * Math.exp(-13 * t);
+function libraryItems(){
+  var groups = {
+    'ドラム単発': [
+      { name: 'ディープキック', voice: 'kick', kit: 'electronic' },
+      ...DRUMS.map(drum => ({ name: drum.label, voice: drum.id, kit: 'standard' })),
+      { name: 'ライブスネア', voice: 'snare', kit: 'live' },
+      { name: '808ハイハット', voice: 'hihat', kit: 'electronic' },
+    ],
+  };
+  libraryGenres.forEach(function({ genre, kit, bass }){
+    var label = DRUM_GENERATION_GENRES[genre].label;
+    groups[label + '・ループ'] = [
+      { name: label + '・ドラム', type: 'drum', kit, genre },
+      { name: genre === 'hiphop' ? 'サブベース・グルーヴ' : label + '・ベースライン', type: 'bass', notes: bass },
+    ];
+  });
+  groups['その他のループ'] = [
+    { name: 'ブレイクビート', type: 'drum', kit: 'live', rhythm: {
+      kick: [0, 6, 10], snare: [4, 12], hihat: [0, 2, 4, 6, 8, 10, 12, 14],
+    } },
+    { name: 'シンセ・アルペジオ', type: 'synth',
+      notes: [60, 67, 72, 75, 58, 65, 70, 74].map((midi, index) => [index * 2, midi, 2]) },
+  ];
+  groups['効果音'] = [{ name: '上昇スイープ' }];
+  return groups;
 }
 
-function librarySampleWav(item){
-  // The palette also works when index.html is opened directly from disk.
-  var rate = RENDER_SAMPLE_RATE;
-  var buffer = new AudioBuffer({
-    numberOfChannels: 1, sampleRate: rate, length: Math.round(item.seconds * rate),
-  });
+function libraryLoopTrack(item, step){
+  var track = createTrack(item.type);
+  var start = step * TICKS_PER_STEP;
+  track.name = item.name;
+  if (item.type === 'drum'){
+    // キック、スネア、クラップの重なりに備えてヘッドルームを残す。
+    track.vol = 0.4;
+    track.drumKit = { preset: item.kit, samples: {} };
+    var style = DRUM_GENERATION_GENRES[item.genre];
+    var hits = style ? generateDrumPattern({ genre: item.genre, bpm: style.bpm, bars: 1, variant: 0 })
+      : Object.entries(item.rhythm).flatMap(([part, steps]) => steps.map(step => ({
+        part, tick: step * TICKS_PER_STEP, velocity: part === 'hihat' ? 75 : 105,
+      })));
+    hits.forEach(function(hit){
+      var part = track.parts.find(part => part.id === hit.part);
+      part.steps[start + hit.tick] = true;
+      part.velocities[start + hit.tick] = hit.velocity;
+    });
+  } else {
+    if (item.type === 'synth') track.waveform = 'sine';
+    track.noteLengths = {};
+    item.notes.forEach(function([offset, midi, length]){
+      var key = midi + ':' + (start + offset * TICKS_PER_STEP);
+      track.notes[key] = 96;
+      track.noteLengths[key] = length * TICKS_PER_STEP;
+    });
+  }
+  return track;
+}
+
+async function librarySampleWav(item){
+  var tone = item.voice && DRUM_KIT_PRESETS[item.kit][item.voice];
+  var seconds = tone ? tone.decay + 0.08 : 1;
+  var c = new OfflineAudioContext(1, Math.ceil(seconds * RENDER_SAMPLE_RATE), RENDER_SAMPLE_RATE);
+  if (tone){
+    playDrum(c, c.destination, item.voice, tone, 0, DEFAULT_VELOCITY);
+  } else {
+    var oscillator = c.createOscillator(), envelope = c.createGain();
+    oscillator.frequency.setValueAtTime(180, 0);
+    oscillator.frequency.linearRampToValueAtTime(1800, seconds);
+    envelope.gain.setValueAtTime(0, 0);
+    envelope.gain.linearRampToValueAtTime(0.3, seconds / 2);
+    envelope.gain.linearRampToValueAtTime(0, seconds);
+    oscillator.connect(envelope).connect(c.destination);
+    oscillator.start(0);
+    oscillator.stop(seconds);
+  }
+  var buffer = await c.startRendering();
   var frames = buffer.getChannelData(0);
-  var noise = seededNoise(1);
-  item.render(function(beat, seconds, voice){
-    var start = Math.round(beat * LIBRARY_BEAT * rate);
-    var length = Math.min(frames.length - start, Math.round(seconds * rate));
-    for (var i = 0; i < length; i++){
-      // Short attack and release ramps avoid clicks, including at the end of a loop.
-      var envelope = Math.min(1, i / (0.002 * rate), (length - 1 - i) / (0.012 * rate));
-      frames[start + i] += envelope * voice(i / rate, noise());
-    }
-  });
+  var peak = 0;
+  for (var frame of frames) peak = Math.max(peak, Math.abs(frame));
+  // 重なったアタックが PCM 変換でクリップしないようにする。
+  if (peak > 0.85){
+    var gain = 0.85 / peak;
+    for (var i = 0; i < frames.length; i++) frames[i] *= gain;
+  }
+  return encodeWav(buffer);
+}
+
+async function previewLibraryLoop(item, step){
+  var track = libraryLoopTrack(item, step);
+  var end = step + DEFAULT_STEPS;
+  var project = {
+    ...createEmptyProject(),
+    bpm: state.bpm,
+    tempoMap: state.tempoMap,
+    midiTempos: state.midiTempos,
+    stepCount: end,
+    tracks: [track],
+  };
+  var duration = secondsBetweenTicks(project, step * TICKS_PER_STEP, end * TICKS_PER_STEP);
+  var buffer = await renderWav(project, [track], duration, 'mix', { start: step, end: end - 1 });
   return encodeWav(buffer);
 }
 
@@ -5559,69 +5596,86 @@ function bindSampleBrowser(){
   var preview = $('sampleBrowserPreview');
   var audio = new Audio();
   var previewUrl = null;
+  var audition = null;
 
-  Object.entries(sampleLibrary).forEach(function([category, sounds]){
+  Object.entries(libraryItems()).forEach(function([category, sounds]){
     var group = document.createElement('optgroup');
     group.label = category;
     sounds.forEach(function(sound){
-      var seconds = sound.seconds ?? sound.beats * LIBRARY_BEAT;
       group.append(new Option(sound.name, items.length));
-      items.push({ ...sound, seconds });
+      items.push(sound);
     });
     list.append(group);
   });
   list.selectedIndex = 0;
 
   function stopPreview(){
-    if (!previewUrl) return;
-    audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
-    URL.revokeObjectURL(previewUrl);
-    previewUrl = null;
+    audition = null;
+    if (previewUrl){
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      URL.revokeObjectURL(previewUrl);
+      previewUrl = null;
+    }
     preview.textContent = '試聴';
   }
 
   function describeSelection(){
     var item = items[list.selectedIndex];
-    info.textContent = item.seconds + ' 秒' + (item.beats ? ' ／ ' + LIBRARY_BPM + ' BPM（固定）' : '');
+    var position = step.valueAsNumber;
+    if (item.type){
+      step.max = Math.min(state.stepCount, MAX_STEPS - DEFAULT_STEPS + 1);
+      var tick = (Math.min(position || 1, Number(step.max)) - 1) * TICKS_PER_STEP;
+      var bpm = Math.round(tempoAtTick(state, tick) * 10) / 10;
+      info.textContent = '1小節 ／ 配置位置のテンポに同期（' + bpm + ' BPM）';
+    } else {
+      step.max = state.stepCount;
+      info.textContent = item.voice ? 'ワンショット・ドラム' : 'ワンショット・効果音';
+    }
   }
 
   $('btnSampleBrowser').onclick = function(){
-    step.max = state.stepCount;
-    step.value = Math.min(step.valueAsNumber || 1, state.stepCount);
+    describeSelection();
+    step.value = Math.min(step.valueAsNumber || 1, Number(step.max));
     status.textContent = state.tracks.length >= MAX_TRACKS ? 'トラック数が上限に達しました。' : '';
     syncSampleControls();
-    describeSelection();
     dialog.showModal();
   };
-  list.onchange = function(){
+  function changeSelection(){
     stopPreview();
     describeSelection();
-  };
+    status.textContent = '';
+  }
+  list.onchange = changeSelection;
+  step.oninput = changeSelection;
   dialog.addEventListener('close', function(){
     if (!dialog.open) stopPreview();
   });
   audio.onended = stopPreview;
   preview.onclick = async function(){
-    if (previewUrl){
+    if (audition){
       stopPreview();
       return;
     }
-    var url;
+    var item = items[list.selectedIndex];
+    if (item.type && !step.reportValidity()) return;
+    var request = audition = {};
+    preview.textContent = '試聴を停止';
+    status.textContent = '';
     try {
-      url = URL.createObjectURL(librarySampleWav(items[list.selectedIndex]));
-      audio.src = previewUrl = url;
-      preview.textContent = '試聴を停止';
+      var wav = await (item.type ? previewLibraryLoop(item, step.valueAsNumber - 1) : librarySampleWav(item));
+      if (audition !== request || !dialog.open) return;
+      audio.src = previewUrl = URL.createObjectURL(wav);
       await audio.play();
     } catch (err){
-      if (url && previewUrl !== url) return;
+      if (audition !== request) return;
       stopPreview();
       status.textContent = '試聴を開始できませんでした。';
     }
   };
   $('sampleBrowserAdd').onclick = async function(){
-    step.max = state.stepCount;
+    describeSelection();
     if (addingLibrarySample || !step.reportValidity()) return;
     var position = step.valueAsNumber;
     var item = items[list.selectedIndex];
@@ -5630,11 +5684,23 @@ function bindSampleBrowser(){
     syncSampleControls();
     status.textContent = '音源を準備しています…';
     try {
-      var sample = await makeSample(librarySampleWav(item));
-      await decodeSample(sample);
-      if (tracks !== state.tracks) return;
-      if (position > state.stepCount) throw new Error('配置先ステップを選び直してください。');
-      placeSampleTrack(sample, item.name, position - 1);
+      if (item.type){
+        var track = libraryLoopTrack(item, position - 1);
+        var end = position - 1 + DEFAULT_STEPS;
+        if (end > state.stepCount) stopPlay();
+        editProject(function(){
+          if (end > state.stepCount) setSequenceLength(end);
+          appendTrack(track);
+          refreshTrackGrid(track);
+          markedColumn = -1;
+        });
+      } else {
+        var sample = await makeSample(await librarySampleWav(item));
+        await decodeSample(sample);
+        if (tracks !== state.tracks) return;
+        if (position > state.stepCount) throw new Error('配置先ステップを選び直してください。');
+        placeSampleTrack(sample, item.name, position - 1);
+      }
       status.textContent = '「' + item.name + '」をステップ ' + position + ' に配置しました。';
     } catch (err){
       status.textContent = '音源を配置できませんでした。' + err.message;
