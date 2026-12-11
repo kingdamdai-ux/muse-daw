@@ -4,6 +4,8 @@ import {
 
 const waveforms = ['sine', 'triangle', 'square', 'sawtooth'];
 export const routeAPatches = [
+  { patchId: 'openair-patrington', kind: 'ir', category: 'reverb', name: "St Patrick’s Church, Patrington",
+    asset: { kind: 'audio-ir', uri: 'assets/ir/openair-patrington/ortf_s1r1.wav' } },
   { patchId: 'sfz-demo', kind: 'instrument', category: 'sampler', name: 'SFZ Velocity Demo',
     asset: { kind: 'sfz', uri: 'assets/instruments/sfz-demo/instrument.sfz' } },
   { patchId: 'drum-kit', kind: 'drum', category: 'drums', name: 'Built-in Drum Kit',
