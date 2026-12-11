@@ -8,6 +8,30 @@
 - **ローカル開発サーバー（推奨）**: Node.js 環境で `node tools/dev-server.mjs`（または `npm run dev`）を実行し、`http://localhost:3000` をブラウザで開きます（ES Modules を使用しているため HTTP サーバー経由で開いてください）。
 - **GitHub Pages**: このリポジトリの Settings → Pages でブランチを指定すると、そのまま公開できます。ビルド設定は不要です。
 
+## MCP で使う
+
+Node.js 20 以上でリポジトリ内の `npm ci` を実行してください。音響解析と音声書き出しには、インストール済みの Chromium／Chrome／Edge を使います。自動検出されない場合は MCP クライアントのサーバー設定で `CHROMIUM_PATH` に実行ファイルの絶対パスを設定してください。
+
+Claude Desktop／Antigravity／Cursor などの JSON 設定例です。パスは手元のチェックアウトに置き換えます。
+
+```json
+{
+  "mcpServers": {
+    "muse-daw": {
+      "command": "node",
+      "args": ["/path/to/muse-daw/mcp/server.mjs"]
+    }
+  }
+}
+```
+
+Codex CLI では `codex mcp add muse-daw -- node /path/to/muse-daw/mcp/server.mjs` で登録できます。手元で stdio サーバーを起動するコマンドは `npm run mcp` です。
+
+- `project_manage` の `create` または `load` で始めます。保存形式は IR v2 です。スナップショットはセッション中に `restore` や `audio_ab_compare` で使えます。
+- `catalog_search_sounds` でパッチを選び、`track_configure` と `clip_write` で曲を作ります。小節と拍は 1 始まり、絶対 tick は 0 始まりで 960 PPQN です。
+- `audio_analyze_mix` は LUFS、True Peak、7 帯域 RMS などを返します。測定できない値は JSON の `null` です。`audio_ab_compare` の差分は現在値からスナップショット値を引いた値です。
+- `audio_export` の `outputPath` には保存先の絶対パスを指定します。WAV／FLAC／MP3 で `stems: true` を指定すると ZIP、`format: "midi"` では標準 MIDI ファイルを書き出します。
+
 ## アーキテクチャ・設計ドキュメント
 
 - [docs/architecture.md](docs/architecture.md): 4層アーキテクチャ（Core / Route A WebAudio / UI / MCP）および将来のネイティブエンジン（Route B）を見据えた設計ロードマップ

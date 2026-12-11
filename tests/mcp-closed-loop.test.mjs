@@ -1,0 +1,227 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+function startClient(t) {
+  const server = fileURLToPath(new URL('../mcp/server.mjs', import.meta.url));
+  const child = spawn(process.execPath, [server], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const responses = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const closed = once(child, 'close');
+  let stderr = '';
+  let id = 0;
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  t.after(async () => {
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+    try {
+      assert.deepEqual(await closed, [0, null], stderr);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  const send = message => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  async function request(method, params) {
+    send({ id: ++id, method, params });
+    const line = await responses.next();
+    assert.equal(line.done, false, stderr);
+    const response = JSON.parse(line.value);
+    assert.equal(response.jsonrpc, '2.0');
+    assert.equal(response.id, id);
+    assert.equal(response.error, undefined, JSON.stringify(response));
+    return response.result;
+  }
+  async function call(name, args) {
+    const result = await request('tools/call', { name, arguments: args });
+    if (result.isError) throw new Error(result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  }
+  return { send, request, call };
+}
+
+function assertWav(bytes, { rate = 48000, bits, encoding = 1 }) {
+  assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(bytes.toString('ascii', 8, 12), 'WAVE');
+  assert.equal(bytes.readUInt16LE(20), encoding);
+  assert.equal(bytes.readUInt16LE(22), 2);
+  assert.equal(bytes.readUInt32LE(24), rate);
+  assert.equal(bytes.readUInt16LE(34), bits);
+  assert.equal(bytes.readUInt32LE(4), bytes.length - 8);
+  assert.ok(bytes.subarray(44).some(byte => byte !== 0));
+}
+
+test('MCP stdio composes, measures, revises, compares and exports an eight-bar mix', { timeout: 180000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'muse-daw-mcp-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { send, request, call } = startClient(t);
+  const initialized = await request('initialize', {
+    protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'closed-loop-test', version: '1' },
+  });
+  assert.equal(initialized.protocolVersion, '2024-11-05');
+  assert.equal(initialized.serverInfo.name, 'muse-daw-mcp');
+  send({ method: 'notifications/initialized' });
+  assert.deepEqual(await request('ping'), {});
+  const { tools } = await request('tools/list');
+  assert.deepEqual(tools.map(tool => tool.name).sort(), [
+    'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_export',
+    'automation_write', 'browser_preview_sync', 'bus_configure', 'catalog_search_sounds',
+    'clip_read', 'clip_write', 'master_set_chain', 'mixer_set_channel', 'project_batch_edit',
+    'project_get_overview', 'project_manage', 'track_configure',
+  ]);
+  assert.ok(tools.every(tool => tool.inputSchema.type === 'object' && tool.description));
+
+  await call('project_manage', { action: 'create', title: 'Closed loop in A minor' });
+  await call('arrangement_set_structure', { totalBars: 8, initialBpm: 120, initialKey: { root: 9, scale: 'minor' } });
+  const { busId } = await call('bus_configure', { kind: 'group', name: 'Rhythm' });
+  const ids = [];
+  for (const { query, kind, name, role, notes } of [
+    { query: 'drum', kind: 'drum', name: 'Drums', role: 'rhythm_drums', notes: [36, 38, 36, 38] },
+    { query: 'bass', kind: 'instrument', name: 'Bass', role: 'sub_bass', notes: [33, 33, 36, 31] },
+    { query: 'grand piano', kind: 'instrument', name: 'Piano', role: 'harmony', notes: [57, 60, 64, 69] },
+  ]) {
+    const { sounds } = await call('catalog_search_sounds', { query, kind });
+    assert.equal(sounds.length, 1);
+    const { trackId } = await call('track_configure', {
+      action: 'add', name, kind, role, instrument: { patchId: sounds[0].patchId },
+      ...(name !== 'Piano' && { outputBusId: busId }),
+    });
+    ids.push(trackId);
+    await call('clip_write', {
+      trackId, startBar: 1, endBar: 8, mode: 'replace_range',
+      notes: Array.from({ length: 8 }, (_, index) => notes.map((pitch, beat) => ({
+        bar: index + 1, beat: beat + 1, pitch, durationBeats: 0.5, velocity: 92,
+      }))).flat(),
+      controllers: { cc64: [{ tick: 0, value: 127 }, { bar: 1, beat: 4, value: 0 }] },
+    });
+  }
+  const piano = ids[2];
+  const clip = await call('clip_read', { trackId: piano, startBar: 1, endBar: 1 });
+  assert.deepEqual(clip.notes.map(note => note.tick), [0, 960, 1920, 2880]);
+  assert.deepEqual(clip.controllers.cc64.points, [{ tick: 0, value: 127 }, { tick: 2880, value: 0 }]);
+
+  await call('automation_write', { targetId: piano, param: 'pan', points: [
+    { tick: 0, value: 0, interp: 'linear' }, { tick: 2880, value: 0.15 },
+  ] });
+  await assert.rejects(call('project_batch_edit', { operations: [
+    { tool: 'mixer_set_channel', arguments: { trackId: piano, gainDb: -60 } },
+    { command: 'setChannelStrip', params: { trackId: 'missing', gainDb: -4 } },
+  ] }), /Unknown track/);
+  const overview = await call('project_get_overview', { includeBarSummary: true });
+  assert.equal(overview.tracks[2].channel.gainDb, 0);
+  assert.equal(overview.tracks[2].barSummary[0].noteCount, 4);
+  assert.equal(overview.transport.totalBars, 8);
+  assert.equal(overview.transport.initialBpm, 120);
+  assert.deepEqual(overview.harmony.initialKey, { root: 9, scale: 'minor' });
+
+  await call('project_batch_edit', { operations: [
+    { command: 'setChannelStrip', params: { trackId: piano, pan: 0.1 } },
+  ] });
+  const projectPath = join(directory, 'project.json');
+  await call('project_manage', { action: 'save', path: projectPath });
+  const loaded = await call('project_manage', { action: 'load', path: projectPath });
+  assert.equal(loaded.tracks.length, 3);
+  assert.deepEqual(await call('browser_preview_sync'), { connected: false });
+
+  const midiPath = join(directory, 'mix.mid');
+  await call('audio_export', { outputPath: midiPath, format: 'midi', startBar: 2, endBar: 3 });
+  const midi = await readFile(midiPath);
+  assert.equal(midi.toString('ascii', 0, 4), 'MThd');
+  assert.equal(midi.readUInt16BE(10), 4);
+  assert.equal(midi.readUInt16BE(12), 960);
+  assert.ok(midi.includes(Buffer.from([0x99, 36, 92])));
+  assert.ok(midi.includes(Buffer.from([0xb1, 64, 0])));
+
+  const { snapshotId } = await call('project_manage', { action: 'snapshot' });
+  await t.test('render and analyze, apply EQ and mastering, A/B compare, then export WAV', async audio => {
+    let before;
+    try {
+      before = await call('audio_analyze_mix', { includeStems: true });
+    } catch (error) {
+      if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+      audio.skip(error.message);
+      return;
+    }
+    assert.equal(before.range.endBar, 8);
+    assert.equal(before.range.sampleRate, 48000);
+    assert.ok(Number.isFinite(before.master.integratedLufs));
+    assert.ok(Number.isFinite(before.master.truePeakDbtp));
+    assert.equal(Object.keys(before.master.bandRmsDbfs).length, 7);
+    assert.deepEqual(before.stems.map(stem => stem.trackId), ids);
+
+    await call('mixer_set_channel', { trackId: ids[1], gainDb: -9, eq: {
+      enabled: true, bands: [{ type: 'highpass', freqHz: 120, q: 0.707, gainDb: 0 }],
+    } });
+    await call('master_set_chain', {
+      gainDb: -8, maximizer: { enabled: true, thresholdDb: -4, ceilingDbtp: -1, releaseMs: 100 },
+    });
+    const ab = await call('audio_ab_compare', { baselineSnapshotId: snapshotId });
+    assert.ok(Math.abs(ab.delta.integratedLufs) > 1);
+    assert.equal(ab.delta.integratedLufs, ab.current.master.integratedLufs - ab.baseline.master.integratedLufs);
+    assert.equal(Object.keys(ab.delta.bandRmsDbfs).length, 7);
+    assert.ok(Object.values(ab.delta.bandRmsDbfs).every(Number.isFinite));
+
+    const outputPath = join(directory, 'mix.wav');
+    const exported = await call('audio_export', { outputPath, format: 'wav24_48k' });
+    const wav = await readFile(outputPath);
+    assert.equal(exported.bytes, wav.length);
+    assertWav(wav, { bits: 24 });
+    assert.ok(wav.length >= 16 * 48000 * 2 * 3 + 44);
+  });
+
+  await t.test('write the other audio formats and a stem archive', async audio => {
+    for (const [format, filename] of [
+      ['wav16', 'pcm.wav'], ['wav32f', 'float.wav'], ['flac24', 'mix.flac'], ['mp3', 'mix.mp3'],
+    ]) {
+      const outputPath = join(directory, filename);
+      try {
+        await call('audio_export', { outputPath, format, startBar: 1, endBar: 1 });
+      } catch (error) {
+        if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+        audio.skip(error.message);
+        return;
+      }
+      const bytes = await readFile(outputPath);
+      if (format === 'wav16') assertWav(bytes, { bits: 16, rate: 44100 });
+      if (format === 'wav32f') assertWav(bytes, { bits: 32, encoding: 3, rate: 44100 });
+      if (format === 'flac24') {
+        assert.equal(bytes.toString('ascii', 0, 4), 'fLaC');
+        assert.equal(bytes.readUInt32BE(18) >>> 12, 48000);
+        assert.equal(((bytes.readUInt16BE(20) >>> 4) & 31) + 1, 24);
+      }
+      if (format === 'mp3') {
+        assert.equal(bytes[0], 0xff);
+        assert.equal(bytes[1] & 0xe0, 0xe0);
+      }
+    }
+    const outputPath = join(directory, 'stems.zip');
+    const metadata = await call('audio_export', {
+      outputPath, format: 'wav16', stems: true, startBar: 1, endBar: 1,
+    });
+    assert.deepEqual(metadata.stems.map(stem => stem.trackId), ids);
+    const zip = await readFile(outputPath);
+    const end = zip.length - 22;
+    assert.equal(zip.readUInt32LE(end), 0x06054b50);
+    assert.equal(zip.readUInt16LE(end + 10), 3);
+    let offset = 0;
+    for (const name of ['1_Drums.wav', '2_Bass.wav', '3_Piano.wav']) {
+      assert.equal(zip.readUInt32LE(offset), 0x04034b50);
+      const size = zip.readUInt32LE(offset + 18);
+      const nameLength = zip.readUInt16LE(offset + 26);
+      const data = offset + 30 + nameLength;
+      assert.equal(zip.toString('utf8', offset + 30, data), name);
+      assertWav(zip.subarray(data, data + size), { bits: 16, rate: 44100 });
+      offset = data + size;
+    }
+    assert.equal(offset, zip.readUInt32LE(end + 16));
+  });
+
+  const restored = await call('project_manage', { action: 'restore', snapshotId });
+  assert.equal(restored.tracks[1].channel.gainDb, 0);
+  assert.ok((await readdir(directory)).every(name => !name.endsWith('.tmp')));
+});

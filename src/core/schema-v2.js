@@ -48,15 +48,28 @@ function validDateTime(value){
   return +second === 60 && (+hour * 60 + +minute - offset + 1440) % 1440 === 1439;
 }
 
-function check(value, rule, path){
+// Validate the JSON Schema keywords used by the project IR and MCP tools.
+export function validateSchema(value, rule, path){
   if (rule.$ref) rule = projectV2Rules.$defs[rule.$ref.split('/').at(-1)];
   const fail = message => { throw new Error(`${path}: ${message}`); };
+  const matches = schema => {
+    try {
+      validateSchema(value, schema, path);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (rule.anyOf && !rule.anyOf.some(matches)) fail('expected one of the allowed forms');
+  if (rule.oneOf && rule.oneOf.filter(matches).length !== 1) fail('expected exactly one allowed form');
+  for (const schema of rule.allOf ?? []) validateSchema(value, schema, path);
+  if (rule.if && matches(rule.if) && rule.then) validateSchema(value, rule.then, path);
   if (rule.type && ![rule.type].flat().some(type => types[type](value))){
     fail(`expected ${[rule.type].flat().join(' or ')}`);
   }
   if (Object.hasOwn(rule, 'const') && value !== rule.const) fail(`expected ${rule.const}`);
   if (rule.enum && !rule.enum.includes(value)) fail(`expected one of ${rule.enum.join(', ')}`);
-  if (typeof value === 'number' && (value < rule.minimum || value > rule.maximum)) fail('number out of range');
+  if (typeof value === 'number' && (value < rule.minimum || value > rule.maximum || value <= rule.exclusiveMinimum)) fail('number out of range');
   if (typeof value === 'string'){
     const length = [...value].length;
     if (length < rule.minLength || length > rule.maxLength) fail('string length out of range');
@@ -67,7 +80,7 @@ function check(value, rule, path){
     if (value.length < rule.minItems || value.length > rule.maxItems) fail('array length out of range');
     for (let i = 0; i < value.length; i++){
       const item = rule.prefixItems?.[i] ?? rule.items;
-      if (item) check(value[i], item, `${path}[${i}]`);
+      if (item) validateSchema(value[i], item, `${path}[${i}]`);
     }
   } else if (types.object(value)){
     for (const key of rule.required ?? []){
@@ -76,12 +89,12 @@ function check(value, rule, path){
     for (const [key, field] of Object.entries(value)){
       const child = Object.hasOwn(rule.properties ?? {}, key) ? rule.properties[key] : rule.additionalProperties;
       if (child === false) fail(`unexpected property ${key}`);
-      if (child && child !== true) check(field, child, `${path}.${key}`);
+      if (child && child !== true) validateSchema(field, child, `${path}.${key}`);
     }
   }
 }
 
 export function validateProjectV2(doc){
-  check(doc, projectV2Rules, 'project');
+  validateSchema(doc, projectV2Rules, 'project');
   return doc;
 }

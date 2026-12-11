@@ -17,12 +17,14 @@
     createEqFilter,
   } from '../src/audio/dsp/mastering-dsp.js';
   import { renderProject, analyzeProject } from '../src/audio/project-render.js';
+  import { downloadRender } from './headless-export.js';
   import { instrumentWave } from '../src/audio/instruments/periodic-waves.js';
 
   // Headless audio probe API (zero UI DOM dependencies) — foundation for Milestone 2 MCP WebAudio backend.
   window.__MUSE_HEADLESS__ = {
     renderProject,
     analyzeProject,
+    downloadRender,
     constants,
     timeline,
     LoudnessMeter,
