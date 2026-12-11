@@ -8,6 +8,14 @@ export const routeAPatches = [
     asset: { kind: 'sfz', uri: 'assets/instruments/sfz-demo/instrument.sfz' } },
   { patchId: 'drum-kit', kind: 'drum', category: 'drums', name: 'Built-in Drum Kit',
     notes: DRUMS.map(({ id, label }) => ({ id, label, pitch: DRUM_PITCH[id] })) },
+  { patchId: 'sfz-acoustic-kit', kind: 'drum', category: 'drums', name: 'Acoustic Drum Kit',
+    trackKind: 'instrument',
+    notes: [
+      { id: 'kick', label: 'Kick', pitch: 36 }, { id: 'snare', label: 'Snare', pitch: 38 },
+      { id: 'closed-hihat', label: 'Closed Hi-Hat', pitch: 42 }, { id: 'tom', label: 'Low Tom', pitch: 45 },
+      { id: 'open-hihat', label: 'Open Hi-Hat', pitch: 46 },
+    ],
+    asset: { kind: 'sfz', uri: 'assets/instruments/sfz-acoustic-kit/instrument.sfz' } },
   { patchId: 'synth-bass', kind: 'instrument', category: 'bass', name: 'Synth Bass' },
   ...waveforms.map(waveform => ({
     patchId: `basic-${waveform}`, kind: 'instrument', category: 'synth', name: `${waveform} Synth`,

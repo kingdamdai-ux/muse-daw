@@ -38,6 +38,8 @@ Codex CLI では `codex mcp add muse-daw -- node /path/to/muse-daw/mcp/server.mj
 
 IR v2の `assets` に `kind: "sfz"` の素材を置き、トラックの `instrument.assetId` から参照することもできます。SFZとWAVは静的配信の `assets/` 以下に配置します。ローダーは `<control>`、`<global>`、`<group>`、`<region>` と、パス、音程、ベロシティの指定に対応します。
 
+実録の `sfz-acoustic-kit` は `kind: "drum"` で検索でき、`track_configure` では検索結果の `trackKind: "instrument"` を使用します。MIDIノート36（キック）、38（スネア）、42（閉ハイハット）、45（ロータム）、46（開ハイハット）に対応します。ラウンドロビンは同じ小節範囲を再レンダリングすると再現されます。閉ハイハットは開ハイハットの余韻を止めます。[収録素材の出典](assets/instruments/sfz-acoustic-kit/SOURCES.md)
+
 ## アーキテクチャ・設計ドキュメント
 
 - [docs/architecture.md](docs/architecture.md): 4層アーキテクチャ（Core / Route A WebAudio / UI / MCP）および将来のネイティブエンジン（Route B）を見据えた設計ロードマップ

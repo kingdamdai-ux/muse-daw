@@ -1,0 +1,32 @@
+// Original muse-daw mapping of unmodified Virtuosity Drums recordings.
+<control> default_path=samples/
+<global> loop_mode=one_shot
+
+<group> key=36 seq_length=2 lovel=1 hivel=63
+<region> seq_position=1 sample=mid_kick_snon_vl1_rr1.flac
+<region> seq_position=2 sample=mid_kick_snon_vl1_rr2.flac
+<group> key=36 seq_length=2 lovel=64 hivel=127
+<region> seq_position=1 sample=mid_kick_snon_vl4_rr1.flac
+<region> seq_position=2 sample=mid_kick_snon_vl4_rr2.flac
+
+<group> key=38
+<region> lovel=1 hivel=63 sample=mid_snare_center_vl2.flac
+<region> lovel=64 hivel=127 sample=mid_snare_center_vl14.flac
+
+<group> key=42 group=1 seq_length=2 lovel=1 hivel=63
+<region> seq_position=1 sample=mid_hh_closed_vl1_rr1.flac
+<region> seq_position=2 sample=mid_hh_closed_vl1_rr2.flac
+<group> key=42 group=1 seq_length=2 lovel=64 hivel=127
+<region> seq_position=1 sample=mid_hh_closed_vl4_rr1.flac
+<region> seq_position=2 sample=mid_hh_closed_vl4_rr2.flac
+
+<group> key=45
+<region> lovel=1 hivel=63 sample=mid_ltom_center_vl2.flac
+<region> lovel=64 hivel=127 sample=mid_ltom_center_vl14.flac
+
+<group> key=46 off_by=1 seq_length=2 lovel=1 hivel=63
+<region> seq_position=1 sample=mid_hh_open_vl1_rr1.flac
+<region> seq_position=2 sample=mid_hh_open_vl1_rr2.flac
+<group> key=46 off_by=1 seq_length=2 lovel=64 hivel=127
+<region> seq_position=1 sample=mid_hh_open_vl4_rr1.flac
+<region> seq_position=2 sample=mid_hh_open_vl4_rr2.flac
