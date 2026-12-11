@@ -152,6 +152,10 @@ export const projectV2Rules = {
           pan: { type: "number", minimum: -1, maximum: 1 },
           mute: { type: "boolean" },
           solo: { type: "boolean" },
+          automation: {
+            type: "object",
+            additionalProperties: { $ref: "#/$defs/automationLane" },
+          },
           inserts: {
             type: "array",
             items: { $ref: "#/$defs/insertEffect" },
@@ -191,6 +195,10 @@ export const projectV2Rules = {
       additionalProperties: false,
       properties: {
         gainDb: { type: "number", minimum: -120, maximum: 12 },
+        automation: {
+          type: "object",
+          additionalProperties: { $ref: "#/$defs/automationLane" },
+        },
         quality: {
           type: "object",
           additionalProperties: false,

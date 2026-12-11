@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { barBeatToTick, beatsToTicks, ProjectSession } from '../src/core/commands.js';
+import { createEmptyProjectV2, validateProjectV2 } from '../src/core/schema-v2.js';
+
+const trackId = 'lead';
+const bar2 = { trackId, startBar: 2, endBar: 2 };
+const note = { pitch: 64, velocity: 90 };
+const musicalNote = { ...note, bar: 2, beat: 2.5, durationBeats: 0.5 };
+
+function makeSession(){
+  const session = new ProjectSession(createEmptyProjectV2({ title: 'Test', totalBars: 4 }));
+  session.configureTrack({ action: 'add', trackId, instrument: { patchId: 'basic-sine' } });
+  return session;
+}
+
+test('writes and reads absolute ticks over inclusive bar ranges and replaces overlaps', () => {
+  const session = makeSession();
+  session.writeClipNotes({
+    ...bar2, notes: [musicalNote],
+    controllers: { cc1: [{ bar: 2, beat: 2, value: 50 }], cc64: [{ tick: 4000, value: 127 }] },
+  });
+  assert.deepEqual(session.readClipNotes(bar2), {
+    notes: [{ ...note, tick: 5280, duration: 480 }],
+    controllers: { cc1: { points: [{ tick: 4800, value: 50 }] }, cc64: { points: [{ tick: 4000, value: 127 }] } },
+  });
+  assert.equal(session.getProject().tracks[0].clips[0].notes[0].tick, 1440);
+
+  session.writeClipNotes({
+    trackId, startBar: 1, endBar: 3, mode: 'merge',
+    notes: [
+      { ...note, tick: 3700, duration: 400 },
+      { ...note, tick: 7680, duration: 120 },
+    ],
+  });
+  assert.deepEqual(session.readClipNotes(bar2).notes.map(({ tick }) => tick), [3700, 5280]);
+  session.writeClipNotes({
+    ...bar2, notes: [{ ...note, tick: 3840, duration: 120 }],
+    controllers: { cc1: { points: [{ tick: 3900, value: 80, interp: 'step' }] }, cc11: [{ tick: 5000, value: 100 }] },
+  });
+  assert.deepEqual(session.readClipNotes({ trackId, startBar: 1, endBar: 3 }), {
+    notes: [{ ...note, tick: 3840, duration: 120 }, { ...note, tick: 7680, duration: 120 }],
+    controllers: {
+      cc1: { points: [{ tick: 3900, value: 80, interp: 'step' }] },
+      cc64: { points: [{ tick: 4000, value: 127 }] },
+      cc11: { points: [{ tick: 5000, value: 100 }] },
+    },
+  });
+  assert.throws(() => session.writeClipNotes({ ...bar2, notes: [{ ...note, tick: 7680, duration: 1 }] }), /write range/);
+  assert.throws(() => session.readClipNotes({ trackId, startBar: 3, endBar: 2 }), /startBar/);
+  validateProjectV2(session.getProject());
+});
+
+test('uses the time signature at each bar and produces repeatable humanization', () => {
+  const session = makeSession();
+  session.setArrangementStructure({
+    timeSignatures: [
+      { bar: 4, numerator: 3, denominator: 4 },
+      { bar: 2, numerator: 6, denominator: 8 },
+    ],
+  });
+  const project = session.getProject();
+  assert.equal(barBeatToTick(project, { bar: 2, beat: 2.5 }), 4560);
+  assert.equal(barBeatToTick(project, { bar: 4 }), 9600);
+  assert.equal(beatsToTicks(project, 0.5, { bar: 2 }), 240);
+  assert.throws(() => barBeatToTick(project, { bar: 2, beat: 7 }), /beat/);
+  session.writeClipNotes({ ...bar2, notes: [musicalNote] });
+  assert.deepEqual(session.readClipNotes(bar2).notes, [{ ...note, tick: 4560, duration: 240 }]);
+
+  const options = { ...bar2, notes: [musicalNote], humanize: { timingTicks: 16, velocityRange: 8, seed: 123 } };
+  session.writeClipNotes(options);
+  const [humanized] = session.readClipNotes(bar2).notes;
+  assert.ok(Math.abs(humanized.tick - 4560) <= 16);
+  assert.ok(Math.abs(humanized.velocity - 90) <= 8);
+  session.writeClipNotes(options);
+  assert.deepEqual(session.readClipNotes(bar2).notes, [humanized]);
+});
+
+test('commits each batch as one undo step and preserves undo and redo on failure', () => {
+  const session = makeSession();
+  const original = session.getProject();
+  session.applyBatch([
+    { command: 'setArrangementStructure', params: { initialBpm: 125 } },
+    { command: 'writeClipNotes', params: { ...bar2, notes: [musicalNote] } },
+  ]);
+  const edited = session.getProject();
+  assert.equal(edited.transport.initialBpm, 125);
+  assert.equal(session.undo(), true);
+  assert.deepEqual(session.getProject(), original);
+
+  assert.throws(() => session.applyBatch([
+    { command: 'writeClipNotes', params: { ...bar2, notes: [musicalNote] } },
+    { command: 'setChannelStrip', params: { trackId, pan: 2 } },
+  ]), /project\.tracks\[0\]\.channel\.pan/);
+  assert.deepEqual(session.getProject(), original);
+  assert.equal(session.redo(), true);
+  assert.deepEqual(session.getProject(), edited);
+  assert.equal(session.undo(), true);
+  assert.deepEqual(session.getProject(), original);
+  session.setArrangementStructure({ initialBpm: 130 });
+  assert.equal(session.redo(), false);
+});
+
+test('summarizes bar onsets and pitch bounds without exposing notes or mutable state', () => {
+  const session = makeSession();
+  session.writeClipNotes({ ...bar2, notes: [musicalNote, { ...musicalNote, pitch: 72, durationBeats: 4 }] });
+  const overview = session.getOverview();
+  assert.equal(overview.meta.title, 'Test');
+  assert.equal(overview.tracks[0].instrument.patchId, 'basic-sine');
+  assert.deepEqual(overview.tracks[0].barSummary, [
+    { bar: 1, noteCount: 0, minPitch: null, maxPitch: null },
+    { bar: 2, noteCount: 2, minPitch: 64, maxPitch: 72 },
+    { bar: 3, noteCount: 0, minPitch: null, maxPitch: null },
+    { bar: 4, noteCount: 0, minPitch: null, maxPitch: null },
+  ]);
+  assert.equal(Object.hasOwn(overview.tracks[0], 'clips'), false);
+  assert.equal(Object.hasOwn(session.getOverview({ includeBarSummary: false }).tracks[0], 'barSummary'), false);
+  overview.tracks[0].instrument.patchId = 'changed';
+  assert.equal(session.getProject().tracks[0].instrument.patchId, 'basic-sine');
+});
+
+test('configures tracks, routing, mixing and automation for each target type', () => {
+  const session = makeSession();
+  const busId = session.configureBus({ kind: 'aux', name: 'Reverb' });
+  session.configureBus({ busId, gainDb: -3 });
+  session.configureTrack({ action: 'update', trackId, outputBusId: busId, role: 'lead' });
+  session.setChannelStrip({ trackId, pan: 0.25, sends: [{ busId, gainDb: -12 }] });
+  session.setMasterChain({ gainDb: -2, quality: { oversample: '2x' } });
+
+  for (const targetId of [trackId, busId, 'master']){
+    session.writeAutomation({
+      targetId, param: 'gainDb', points: [{ tick: 960, value: 0 }, { tick: 0, value: -2 }, { tick: 480, value: -4 }],
+    });
+    session.writeAutomation({
+      targetId, param: 'gainDb', clearRange: { startTick: 0, endTick: 480 },
+      points: [{ tick: 960, value: -1, interp: 'bezier' }],
+    });
+  }
+  const project = validateProjectV2(session.getProject());
+  const [track] = project.tracks;
+  const [bus] = project.buses;
+  assert.equal(track.outputBusId, busId);
+  assert.equal(track.channel.pan, 0.25);
+  assert.equal(bus.name, 'Reverb');
+  assert.equal(bus.gainDb, -3);
+  assert.equal(project.master.quality.oversample, '2x');
+  for (const target of [track, bus, project.master]){
+    assert.deepEqual(target.automation.gainDb.points, [
+      { tick: 480, value: -4 }, { tick: 960, value: -1, interp: 'bezier' },
+    ]);
+  }
+  assert.throws(() => session.writeAutomation({ targetId: 'master', param: 'gainDb', points: [{ tick: -1, value: 0 }] }), /out of range/);
+  assert.deepEqual(session.getProject(), project);
+  session.configureTrack({ action: 'remove', trackId });
+  assert.deepEqual(session.getProject().tracks, []);
+});
