@@ -1,0 +1,63 @@
+# AGENTS.md — Guidelines for Coding Agents (Codex / Antigravity / Claude)
+
+Read this file first before modifying `muse-daw`. Detailed specs live in:
+- `docs/architecture.md` — 4-layer architecture & Route A → Route B roadmap
+- `docs/project-ir-v2.schema.json` — `MuseProject IR v2` (`960 PPQN`) JSON Schema
+- `docs/mcp-protocol.md` — `muse-daw-mcp` tool set & objective audio analysis spec
+- `docs/codex/milestone-2-issues.md` — Sequenced Milestone 2 implementation tasks (`M2-1` .. `M2-5`)
+
+---
+
+## 1. Zero-Build Browser ESM Rule (CRITICAL)
+
+- The browser app (`index.html`, `styles/`, `src/**/*.js`) runs **directly on GitHub Pages and static HTTP servers with NO bundler / NO build step**.
+- Every `import` inside `src/**/*.js` **MUST use relative URLs with explicit `.js` extensions** (e.g., `import { V2_PPQN } from '../core/constants.js';`).
+- **NEVER** import Node built-ins (`node:*`) or `node_modules` bare specifiers inside `src/**/*.js`.
+- Node.js packages and `node:*` built-ins are ONLY allowed in `mcp/`, `tools/`, and `tests/`.
+
+---
+
+## 2. Strict Layer Dependency Rules
+
+Enforce one-way dependencies across the 4 layers:
+
+1. **`src/core/*` (Pure Engine-Agnostic Core)**
+   - Pure JavaScript ES Modules.
+   - **NO DOM** (`window`, `document`, `$()`), **NO Web Audio API** (`AudioContext`, `OfflineAudioContext`, `AudioNode`).
+   - Must be directly importable and testable in plain Node.js (`npm run test:unit`).
+2. **`src/audio/*` (Route A Web Audio & DSP / Analysis Backend)**
+   - May import from `src/core/*` and use standard Web Audio API (`BaseAudioContext`, `OfflineAudioContext`, `AudioWorkletNode`, `AudioBuffer`).
+   - **NO DOM** (`document`, UI elements, `$()`). Status/error notifications must use injected callbacks so `src/audio/*` works inside UI-free `tests/headless-runner.html`.
+   -Note: Functions serialized into `AudioWorklet` Blob URLs via `.toString()` (such as `truePeakPhases` and `LoudnessMeter` in `src/audio/analysis/loudness.js`) must remain standard named `function` / `class` declarations.
+3. **`src/ui/*` and `src/main.js` (Browser Frontend)**
+   - Owns DOM rendering, user events, Web MIDI, IndexedDB persistence, and live playback transport.
+   - Must preserve existing V1 project import/export compatibility and golden demo WAV output parity (`tests/fixtures/demo-baseline.json`).
+4. **`mcp/*` (AI Control MCP Server — Node.js ESM)**
+   - Imports `src/core/*` directly for project manipulation and validation.
+   - Delegates offline rendering and acoustic measurement through `mcp/backends/backend-interface.mjs` (Route A uses headless Chromium + `tests/headless-runner.html`).
+
+---
+
+## 3. Non-Negotiable Design Decisions
+
+- **Time Resolution (`960 PPQN`)**: `MuseProject IR v2` uses `ppqn: 960` (`V2_PPQN = 960`), which is an exact `80x` integer multiple of legacy V1 (`TICKS_PER_BEAT = 12`). Never introduce rounding errors when converting V1 ticks (`v1Tick * 80`).
+- **No Premature `bindings.native`**: Do NOT add native plugin paths, VST3/CLAP binary chunks, or `bindings.native` fields to `MuseProject IR v2`. Tracks hold engine-agnostic `instrument: { patchId, assetId?, articulation?, params? }`, resolved at render time by each backend's `PatchResolver`.
+- **No Heuristic Frequency Masking Warnings Yet**: In Milestone 2 and Milestone 3, audio analysis (`src/audio/analysis/*` and MCP `audio_analyze_mix`) must ONLY report deterministic, objective metrics (ITU-R BS.1770-4 LUFS, 4x FIR True Peak, Sample Peak, RMS, Crest Factor, DC offset, silence/clipping findings, stereo phase correlation, low-band side energy, and 7-band RMS). Psychoacoustic inter-track masking heuristics are deferred to Phase 4.
+- **Small, Focused Changes**: Keep PRs scoped to a single Issue (`M2-1`, `M2-2`, etc.), add unit tests in `tests/*.test.mjs` (`node:test` + `node:assert/strict`), and ensure existing tests stay green.
+
+---
+
+## 4. Verification Commands
+
+Run before finishing any task:
+
+```bash
+# Fast pure-Node unit tests (always works offline, <1s)
+npm run test:unit
+
+# Full test suite (unit tests + Playwright headless Chromium audio parity tests)
+npm test
+
+# Syntax check for modified ESM files
+node --check src/main.js
+```
