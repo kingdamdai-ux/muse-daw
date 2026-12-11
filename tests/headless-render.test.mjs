@@ -150,6 +150,43 @@ test('ES Modules app boots with 0 errors, round-trips JSON, and matches pre-spli
     assert.deepEqual(runtimeErrors, []);
   });
 
+  await t.test('offline plugin bypass reports each failure once through an optional callback', async () => {
+    const result = await page.evaluate(async () => {
+      const { createTrack, renderWav, restoreProjectMix } = await import('../src/audio/render-engine.js');
+      const track = createTrack('synth');
+      track.notes = { '60:0': 100, '64:3': 100 };
+      track.pluginInstrument = 'broken';
+      const tracks = [track];
+      const project = { ...restoreProjectMix({ bpm: 120, master: 0.8 }), stepCount: 4, tracks };
+      const failure = new Error('Plugin voice failed');
+      const plugin = { name: 'Broken voice', create(){ throw failure; } };
+      const definitions = new Map([['broken', plugin]]);
+      const reported = [];
+      const withCallback = {
+        definitions, bypassed: new Set(),
+        onPluginError(plugin, error){ reported.push({ name: plugin.name, originalError: error === failure }); },
+      };
+      const withoutCallback = { definitions, bypassed: new Set() };
+      const render = plugins => renderWav(project, tracks, 1, 'mix', null, tracks, plugins);
+      const rendered = await render(withCallback);
+      const renderedWithoutCallback = await render(withoutCallback);
+      return {
+        reported,
+        bypassed: [...withCallback.bypassed],
+        bypassedWithoutCallback: [...withoutCallback.bypassed],
+        fallbackAudible: rendered.getChannelData(0).some(sample => Math.abs(sample) > 0.01),
+        fallbackAudibleWithoutCallback: renderedWithoutCallback.getChannelData(0).some(sample => Math.abs(sample) > 0.01),
+      };
+    });
+    assert.deepEqual(result, {
+      reported: [{ name: 'Broken voice', originalError: true }],
+      bypassed: ['Broken voice'],
+      bypassedWithoutCallback: ['Broken voice'],
+      fallbackAudible: true,
+      fallbackAudibleWithoutCallback: true,
+    });
+    assert.deepEqual(runtimeErrors, []);
+  });
 });
 
 test('UI-free headless-runner.html renders 48kHz audio via extracted DSP, PeriodicWave, and Maximizer Worklet', async (t) => {

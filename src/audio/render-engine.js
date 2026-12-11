@@ -765,8 +765,9 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       hooks.onPluginError?.(plugin, error);
       return;
     }
-    if (!renderPlugins.bypassed.has(plugin.name)) console.error(error);
+    if (renderPlugins.bypassed.has(plugin.name)) return;
     renderPlugins.bypassed.add(plugin.name);
+    renderPlugins.onPluginError?.(plugin, error);
   }
   var maximizer = null;
   var bypassMaster = !usesMasterBus(project, routing);
