@@ -385,6 +385,7 @@ function snapshotRenderPlugins(project){
     definitions: new Map((project.plugins ?? []).filter(ref => ref.enabled && loadedPlugins.has(ref.id))
       .map(ref => [ref.id, loadedPlugins.get(ref.id)])),
     bypassed: new Set(),
+    onPluginError: (_plugin, error) => console.error(error),
   };
 }
 
