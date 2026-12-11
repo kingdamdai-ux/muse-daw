@@ -76,13 +76,22 @@ export function parseSfz(text) {
   });
 }
 
-function playRegion(context, destination, region, midi, time, duration, velocity) {
+function playRegion(context, destination, region, midi, time, duration, velocity, controls) {
   const source = context.createBufferSource();
   source.buffer = region.buffer;
   source.playbackRate.value = 2 ** ((midi - region.pitch_keycenter) / 12);
   const gain = context.createGain();
   const level = velocity / 127;
   gain.gain.value = level;
+  if (controls && source.detune) {
+    controls.pitch.connect(source.detune);
+    controls.mod.connect(source.detune);
+    source.addEventListener('ended', () => {
+      if (controls.disposed) return;
+      controls.pitch.disconnect(source.detune);
+      controls.mod.disconnect(source.detune);
+    }, { once: true });
+  }
   source.connect(gain).connect(destination);
   source.start(time);
   const oneShot = duration === null || region.loop_mode === 'one_shot' || region.trigger === 'release';
@@ -134,7 +143,7 @@ export function createSfzPatch(regions) {
           return positions.get(key) === (region.seq_position ?? 1);
         });
       }
-      return (destination, midi, time, duration, velocity) => {
+      return (destination, midi, time, duration, velocity, controls) => {
         voices = voices.filter(({ voice }) => voice.end > time);
         const attacks = select(midi, velocity, 'attack');
         const groups = new Set(attacks.map(region => region.group).filter(Boolean));
@@ -144,12 +153,12 @@ export function createSfzPatch(regions) {
           return false;
         });
         for (const region of attacks) {
-          const voice = playRegion(context, destination, region, midi, time, duration, velocity);
+          const voice = playRegion(context, destination, region, midi, time, duration, velocity, controls);
           if (region.off_by) voices.push({ offBy: region.off_by, voice });
         }
         if (attacks.length && duration !== null) {
           for (const region of select(midi, velocity, 'release')) {
-            playRegion(context, destination, region, midi, time + duration, null, velocity);
+            playRegion(context, destination, region, midi, time + duration, null, velocity, controls);
           }
         }
       };

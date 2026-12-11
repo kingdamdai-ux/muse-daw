@@ -1,0 +1,61 @@
+import { midiFreq } from '../../core/constants.js';
+import { findRouteAPatch } from '../../core/patch-catalog.js';
+
+const worklets = new WeakMap();
+const patch = findRouteAPatch('wasm-fm-keys');
+
+export function normalizeFmParams(params = {}) {
+  const settings = { ...patch.defaults, ...params };
+  return Object.fromEntries(Object.entries(patch.parameters).map(([key, { min, max }]) => {
+    const value = settings[key];
+    if (!Number.isFinite(value) || value < min || value > max) {
+      throw new RangeError(key + ' must be between ' + min + ' and ' + max);
+    }
+    return [key, value];
+  }));
+}
+
+export function createWasmFmPatch(module, params) {
+  const { ratio, modulationIndex, attackMs, releaseMs } = normalizeFmParams(params);
+  if (!WebAssembly.Module.exports(module).some(entry => entry.name === 'fm_sample' && entry.kind === 'function')) {
+    throw new Error('WASM FM module must export fm_sample');
+  }
+  return {
+    tailSeconds: releaseMs / 1000,
+    prepareContext(context) {
+      if (!worklets.has(context)) {
+        worklets.set(context, context.audioWorklet.addModule(new URL('./fm-worklet.js', import.meta.url)));
+      }
+      return worklets.get(context);
+    },
+    createPlayer(context) {
+      const destinations = new Map();
+      const attack = Math.max(1, Math.round(attackMs * context.sampleRate / 1000));
+      const release = Math.max(1, Math.round(releaseMs * context.sampleRate / 1000));
+      function schedule(destination, midi, time, duration, velocity, controls) {
+        if (!destinations.has(destination)) destinations.set(destination, { notes: [], controls });
+        const start = Math.round(time * context.sampleRate);
+        const gate = Math.max(1, Math.round((duration ?? 0.5) * context.sampleRate));
+        destinations.get(destination).notes.push({
+          start, end: start + gate + release, attack: Math.min(gate, attack), release,
+          phase: 0, increment: midiFreq(midi) / context.sampleRate, level: 0.18 * velocity / 127,
+        });
+      }
+      schedule.finishScheduling = onError => {
+        for (const [destination, { notes, controls }] of destinations) {
+          notes.sort((a, b) => a.start - b.start);
+          const node = new AudioWorkletNode(context, 'muse-wasm-fm', {
+            numberOfInputs: 0, outputChannelCount: [1],
+            processorOptions: { module, notes, ratio, modulationIndex },
+          });
+          node.onprocessorerror = () => onError(new Error('The WASM FM audio processor stopped'));
+          const detune = node.parameters.get('detune');
+          controls?.pitch.connect(detune);
+          controls?.mod.connect(detune);
+          node.connect(destination);
+        }
+      };
+      return schedule;
+    },
+  };
+}

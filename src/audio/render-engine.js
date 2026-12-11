@@ -606,7 +606,7 @@ function activePlugin(project, definitions, id){
 
 function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false){
   const instrumentPlayer = g.instrumentPlayers.get(track);
-  if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity);
+  if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity, g.midiControls(track));
   var plugin = g.getPlugin(track.pluginInstrument);
   if (plugin){
     try { return playPluginVoice(c, plugin, dest, midi, time, duration, velocity); }
@@ -2666,6 +2666,10 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
+  for (const track of audioProject.tracks) {
+    const patch = audioProject.instrumentPatches?.get(track);
+    if (patch?.prepareContext) await patch.prepareContext(off);
+  }
   var g = buildGraph(off, false, audioProject, routing, insertsReady, renderPlugins);
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
   var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
@@ -2690,11 +2694,13 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
       sliceStarted = performance.now();
     }
   }
-  if (!useMaximizer && !insertsReady) return off.startRendering();
+  const scheduledPlayers = [...g.instrumentPlayers.values()].filter(player => player.finishScheduling);
+  if (!useMaximizer && !insertsReady && !scheduledPlayers.length) return off.startRendering();
   var maximizer = useMaximizer ? await createMaximizer(off) : null;
   if (maximizer) g.attachMaximizer(maximizer);
   var failed = new Promise(function(_, reject){
     g.setInsertErrorHandler(reject);
+    for (const player of scheduledPlayers) player.finishScheduling(reject);
     if (maximizer){
       maximizer.onprocessorerror = () => reject(new Error('マキシマイザーの書き出し処理が停止しました。'));
     }

@@ -8,6 +8,13 @@ export const routeAPatches = [
     asset: { kind: 'audio-ir', uri: 'assets/ir/openair-patrington/ortf_s1r1.wav' } },
   { patchId: 'sfz-demo', kind: 'instrument', category: 'sampler', name: 'SFZ Velocity Demo',
     asset: { kind: 'sfz', uri: 'assets/instruments/sfz-demo/instrument.sfz' } },
+  { patchId: 'wasm-fm-keys', kind: 'instrument', category: 'synth', name: 'WASM FM Keys',
+    asset: { kind: 'wasm-module', uri: 'assets/instruments/wasm-fm-keys/fm.wasm' },
+    defaults: { ratio: 2, modulationIndex: 1.4, attackMs: 8, releaseMs: 180 },
+    parameters: {
+      ratio: { min: 0.25, max: 8 }, modulationIndex: { min: 0, max: 5 },
+      attackMs: { min: 1, max: 150 }, releaseMs: { min: 5, max: 1500 },
+    } },
   { patchId: 'drum-kit', kind: 'drum', category: 'drums', name: 'Built-in Drum Kit',
     notes: DRUMS.map(({ id, label }) => ({ id, label, pitch: DRUM_PITCH[id] })) },
   { patchId: 'sfz-acoustic-kit', kind: 'drum', category: 'drums', name: 'Acoustic Drum Kit',
