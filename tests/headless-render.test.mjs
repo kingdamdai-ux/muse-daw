@@ -1,39 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { chromium } from 'playwright-core';
+import { BrowserUnavailableError, launchChromium } from '../tools/chromium.mjs';
 
 import { createDevServer } from '../tools/dev-server.mjs';
 import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 
-const LINUX_BROWSER_CANDIDATES = [
-  process.env.CHROMIUM_PATH,
-  process.env.CHROME_PATH,
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-  '/usr/bin/google-chrome',
-  '/usr/bin/google-chrome-stable',
-].filter(Boolean);
-
 async function launchBrowser() {
-  for (const executablePath of LINUX_BROWSER_CANDIDATES) {
-    if (existsSync(executablePath)) {
-      try {
-        return await chromium.launch({ executablePath, headless: true });
-      } catch {}
-    }
-  }
-  for (const channel of ['chrome', 'msedge']) {
-    try {
-      return await chromium.launch({ channel, headless: true });
-    } catch {}
-  }
   try {
-    return await chromium.launch({ headless: true });
-  } catch (err) {
-    if (process.env.CI_REQUIRE_BROWSER === '1') throw err;
+    return await launchChromium();
+  } catch (error) {
+    if (!(error instanceof BrowserUnavailableError) || process.env.CI_REQUIRE_BROWSER === '1') throw error;
     return null;
   }
 }

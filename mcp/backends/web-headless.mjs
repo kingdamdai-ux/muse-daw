@@ -1,0 +1,80 @@
+import { once } from 'node:events';
+import { rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { createDevServer } from '../../tools/dev-server.mjs';
+import { launchChromium } from '../../tools/chromium.mjs';
+import { AudioBackendAdapter } from './backend-interface.mjs';
+
+export class WebHeadlessBackend extends AudioBackendAdapter {
+  #server;
+  #browser;
+  #page;
+
+  async #getPage() {
+    if (this.#browser?.isConnected() && this.#page && !this.#page.isClosed()) return this.#page;
+    await this.dispose();
+    try {
+      this.#browser = await launchChromium();
+      this.#server = createDevServer();
+      const listening = once(this.#server, 'listening');
+      this.#server.listen(0, '127.0.0.1');
+      await listening;
+      this.#page = await this.#browser.newPage({ acceptDownloads: true });
+      await this.#page.goto('http://127.0.0.1:' + this.#server.address().port + '/tests/headless-runner.html');
+      await this.#page.waitForFunction(() => Boolean(window.__MUSE_HEADLESS__));
+      return this.#page;
+    } catch (error) {
+      await this.dispose();
+      throw error;
+    }
+  }
+
+  #resolveProject(project) {
+    for (const track of project.tracks) {
+      const patch = this.patchResolver.resolve(track.instrument);
+      if (patch) track.instrument.params = patch.settings;
+    }
+    return project;
+  }
+
+  async analyzeMix({ project, ...options }) {
+    const page = await this.#getPage();
+    return page.evaluate(args => window.__MUSE_HEADLESS__.analyzeProject(args),
+      { ...options, project: this.#resolveProject(project) });
+  }
+
+  async renderExport({ outputPath, project, ...options }) {
+    const page = await this.#getPage();
+    const temporaryPath = outputPath + '.' + randomUUID() + '.tmp';
+    try {
+      // Register before rendering, then wait for the Blob download to finish.
+      const [metadata, download] = await Promise.all([
+        page.evaluate(args => window.__MUSE_HEADLESS__.downloadRender(args),
+          { ...options, project: this.#resolveProject(project) }),
+        page.waitForEvent('download', { timeout: 120000 }),
+      ]);
+      await download.saveAs(temporaryPath);
+      await download.delete();
+      await rename(temporaryPath, outputPath);
+      return { outputPath, format: options.format, ...metadata };
+    } catch (error) {
+      // Closing the page cancels a pending download waiter after a failed render.
+      await page.close();
+      this.#page = undefined;
+      throw error;
+    } finally {
+      await rm(temporaryPath, { force: true });
+    }
+  }
+
+  async dispose() {
+    const browser = this.#browser;
+    const server = this.#server;
+    this.#page = this.#browser = this.#server = undefined;
+    try {
+      await browser?.close();
+    } finally {
+      if (server?.listening) await new Promise(resolve => server.close(resolve));
+    }
+  }
+}

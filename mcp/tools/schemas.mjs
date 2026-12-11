@@ -1,0 +1,107 @@
+import { projectV2Rules } from '../../src/core/schema-v2-rules.js';
+
+const { transport, harmony, tracks, buses, master, sections } = projectV2Rules.properties;
+const defs = projectV2Rules.$defs;
+const fields = ({ properties }, ...keys) => Object.fromEntries(keys.map(key => [key, properties[key]]));
+const object = (properties = {}, required = []) => ({
+  type: 'object', properties, required, additionalProperties: false,
+});
+const array = items => ({ type: 'array', items });
+const choice = (...values) => ({ type: 'string', enum: values });
+const string = { type: 'string', minLength: 1 };
+const integer = { type: 'integer', minimum: 0 };
+const bar = { type: 'integer', minimum: 1 };
+const positive = { type: 'number', exclusiveMinimum: 0 };
+const boolean = { type: 'boolean' };
+const position = { bar, beat: { type: 'number', minimum: 1 } };
+const range = { startBar: bar, endBar: bar };
+const clip = { trackId: string, ...range };
+const analysis = { ...range, includeStems: boolean };
+const action = choice('create', 'load', 'save', 'snapshot', 'restore');
+const note = object(
+  { ...defs.noteEvent.properties, ...position, durationBeats: positive }, ['pitch', 'velocity'],
+);
+note.allOf = [
+  { anyOf: [{ required: ['tick'] }, { required: ['bar'] }] },
+  { anyOf: [{ required: ['duration'] }, { required: ['durationBeats'] }] },
+];
+const point = object({ ...defs.automationLane.properties.points.items.properties, ...position }, ['value']);
+point.anyOf = [{ required: ['tick'] }, { required: ['bar'] }];
+
+export const editingTools = {
+  arrangement_set_structure: ['setArrangementStructure', 'Set bars, tempo, meter, key, sections, and chords.',
+    object({
+      ...fields(transport, 'totalBars', 'initialBpm', 'tempoMap', 'initialTimeSignature', 'timeSignatures'),
+      ...fields(harmony, 'initialKey', 'modulations', 'chords'),
+      sections,
+    })],
+  track_configure: ['configureTrack', 'Add, update, or remove an instrument, drum, or audio track.',
+    object({
+      ...fields(tracks.items, 'name', 'kind', 'role', 'outputBusId', 'instrument'),
+      trackId: string, action: choice('add', 'update', 'remove'),
+    }, ['action'])],
+  clip_write: ['writeClipNotes', 'Write notes and controller lanes (e.g. cc64). Bars and beats are one-based; ticks are absolute.',
+    object({
+      ...clip, mode: choice('replace_range', 'merge'), notes: array(note),
+      controllers: {
+        type: 'object',
+        additionalProperties: { anyOf: [array(point), object({ points: array(point) }, ['points'])] },
+      },
+      humanize: object({ timingTicks: integer, velocityRange: integer, seed: { type: 'integer' } }),
+    }, ['trackId', 'startBar', 'endBar'])],
+  automation_write: ['writeAutomation', 'Write track, bus, or master automation at absolute ticks.',
+    object({
+      targetId: string, param: string, points: defs.automationLane.properties.points,
+      clearRange: object({ startTick: integer, endTick: integer }, ['startTick', 'endTick']),
+    }, ['targetId', 'param', 'points'])],
+  bus_configure: ['configureBus', 'Create or update a group or aux bus.',
+    object({ ...fields(buses.items, 'kind', 'name', 'gainDb', 'pan', 'mute', 'solo', 'inserts'), busId: string })],
+  mixer_set_channel: ['setChannelStrip', 'Set gain, pan, mute, solo, EQ, inserts, sends, or sidechain.',
+    object({ trackId: string, ...defs.channelStrip.properties }, ['trackId'])],
+  master_set_chain: ['setMasterChain', 'Set master gain, quality, multiband compression, or maximizer.',
+    object(fields(master, 'gainDb', 'quality', 'multiband', 'maximizer'))],
+};
+
+const batchOperation = array({
+  oneOf: Object.entries(editingTools).map(([name, [command, , schema]]) => ({
+    anyOf: [
+      object({ command: { const: command }, params: schema }, ['command', 'params']),
+      object({ tool: { const: name }, arguments: schema }, ['tool', 'arguments']),
+    ],
+  })),
+});
+
+// Publish self-contained tool schemas with only the IR fields each tool accepts.
+function inlineReferences(schema) {
+  if (Array.isArray(schema)) return schema.map(inlineReferences);
+  if (!schema || typeof schema !== 'object') return schema;
+  if (schema.$ref) return inlineReferences(defs[schema.$ref.split('/').at(-1)]);
+  return Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, inlineReferences(value)]));
+}
+
+export const toolSchemas = [
+  ['project_manage', 'Create, load, save, snapshot, or restore the current project.',
+    { ...object({ action, title: { type: 'string' }, path: string, snapshotId: string }, ['action']),
+      allOf: [
+        { if: { properties: { action: choice('load', 'save') } }, then: { required: ['path'] } },
+        { if: { properties: { action: choice('restore') } }, then: { required: ['snapshotId'] } },
+      ] }],
+  ['project_get_overview', 'Read the arrangement and track summaries without individual notes.',
+    object({ includeBarSummary: boolean })],
+  ['catalog_search_sounds', 'Search the Route A built-in patches and their available parameters.',
+    object({ query: { type: 'string' }, category: string, kind: choice('instrument', 'drum', 'ir') })],
+  ['clip_read', 'Read notes and controller points in a one-based inclusive bar range.',
+    object(clip, ['trackId', 'startBar', 'endBar'])],
+  ['project_batch_edit', 'Apply operations atomically as one command history entry.',
+    object({ operations: batchOperation }, ['operations'])],
+  ['audio_analyze_mix', 'Render and measure objective loudness, peaks, stereo, and seven RMS bands.',
+    object(analysis)],
+  ['audio_ab_compare', 'Measure the same range in a snapshot and the current project; return current minus baseline.',
+    object({ baselineSnapshotId: string, ...range }, ['baselineSnapshotId'])],
+  ['audio_export', 'Write audio, a stem ZIP, or Standard MIDI to a local output path.',
+    object({ outputPath: string, format: choice('wav16', 'wav24_48k', 'wav32f', 'mp3', 'flac24', 'midi'),
+      stems: boolean, ...range }, ['outputPath', 'format'])],
+  ['browser_preview_sync', 'Check whether a browser preview is connected.',
+    object({ play: boolean, seekBar: bar })],
+  ...Object.entries(editingTools).map(([name, [, description, schema]]) => [name, description, schema]),
+].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));

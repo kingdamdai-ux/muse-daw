@@ -33,6 +33,8 @@ export const DRUMS = [
   { id: 'tom',   label: 'タム' },
 ];
 
+export const DRUM_PITCH = { kick: 36, snare: 38, hihat: 42, clap: 39, tom: 45 };
+
 export const NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 
 export const SCALES = {

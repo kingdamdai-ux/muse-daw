@@ -6,9 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "node tools/dev-server.mjs",
-    "test": "node --test tests/core-and-analysis.test.mjs tests/migrate-v1-v2.test.mjs tests/spectrum-report.test.mjs tests/commands-v2.test.mjs tests/headless-render.test.mjs",
-    "test:unit": "node --test tests/core-and-analysis.test.mjs tests/migrate-v1-v2.test.mjs tests/spectrum-report.test.mjs tests/commands-v2.test.mjs",
-    "test:headless": "node --test tests/headless-render.test.mjs"
+    "test": "node --test tests/core-and-analysis.test.mjs tests/migrate-v1-v2.test.mjs tests/spectrum-report.test.mjs tests/commands-v2.test.mjs tests/headless-render.test.mjs tests/mcp-closed-loop.test.mjs tests/mcp-tools.test.mjs",
+    "test:unit": "node --test tests/core-and-analysis.test.mjs tests/migrate-v1-v2.test.mjs tests/spectrum-report.test.mjs tests/commands-v2.test.mjs tests/mcp-tools.test.mjs",
+    "test:headless": "node --test tests/headless-render.test.mjs",
+    "mcp": "node mcp/server.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.0"
