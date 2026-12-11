@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core';
 
 import { createDevServer } from '../tools/dev-server.mjs';
 import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
+import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 
 const LINUX_BROWSER_CANDIDATES = [
   process.env.CHROMIUM_PATH,
@@ -139,6 +140,38 @@ test('ES Modules app boots with 0 errors, round-trips JSON, and matches pre-spli
     `Phase correlation drifted: ${metrics.phaseCorrelation} vs ${baseline.metrics.phaseCorrelation}`
   );
   assert.deepEqual(runtimeErrors, [], 'Export & diagnosis must produce zero runtime errors');
+  await t.test('the UI-free runner renders and analyzes the exported V1 demo', async () => {
+    await page.goto(`http://127.0.0.1:${port}/tests/headless-runner.html`);
+    await page.waitForFunction(() => window.__MUSE_HEADLESS__);
+    const demo = await page.evaluate(async project => {
+      const { renderProject, analyzeProject, measureObjectiveAudioMetrics } = window.__MUSE_HEADLESS__;
+      const { master, stems } = await renderProject({ project, stems: true, wavFormat: 'pcm16' });
+      const wav = new DataView(await master.wav.arrayBuffer());
+      const samples = measureObjectiveAudioMetrics(
+        [master.buffer.getChannelData(0), master.buffer.getChannelData(1)], master.buffer.sampleRate,
+      );
+      const report = await analyzeProject({ project, startBar: 1, endBar: 1 });
+      return {
+        bytes: wav.byteLength, bits: wav.getUint16(34, true), samples, report,
+        stems: stems.map(({ name, buffer, wav }) => ({
+          name, channels: buffer.numberOfChannels, type: wav.type, size: wav.size,
+        })),
+      };
+    }, exportedProject);
+    assert.equal(demo.bytes, baseline.wavBytes);
+    assert.equal(demo.bits, baseline.bitsPerSample);
+    assert.ok(Math.abs(demo.samples.integratedLufs - baseline.metrics.integratedLufs) < 0.1);
+    assert.ok(Math.abs(demo.samples.rmsDbfs - baseline.metrics.rmsDbfs) < 0.1);
+    assert.equal(demo.stems.length, exportedProject.tracks.length);
+    assert.ok(demo.stems.every(stem => stem.channels === 2 && stem.type === 'audio/wav' && stem.size > 44));
+    assert.equal(demo.report.range.startBar, 1);
+    assert.equal(demo.report.range.endBar, 1);
+    assert.ok(Number.isFinite(demo.report.master.integratedLufs));
+    assert.equal(demo.report.stems.length, demo.stems.length);
+    assert.equal(Object.keys(demo.report.master.bandRmsDbfs).length, 7);
+    assert.deepEqual(runtimeErrors, []);
+  });
+
 });
 
 test('UI-free headless-runner.html renders 48kHz audio via extracted DSP, PeriodicWave, and Maximizer Worklet', async (t) => {
@@ -175,4 +208,62 @@ test('UI-free headless-runner.html renders 48kHz audio via extracted DSP, Period
     result.metrics.truePeakDbtp <= -0.95,
     `True-Peak Maximizer Worklet must cap true peak at -1.0 dBTP ceiling (got ${result.metrics.truePeakDbtp})`
   );
+});
+
+test('the UI-free runner renders a 20-bar IR v2 and analyzes its final bar', async (t) => {
+  const browser = await launchBrowser();
+  if (!browser) {
+    t.skip('No headless Chromium/Chrome binary available in this environment');
+    return;
+  }
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await browser.close();
+    server.close();
+  });
+
+  const project = createEmptyProjectV2({ initialBpm: 240, totalBars: 20 });
+  project.tracks.push({
+    id: 'late-lead', name: 'Late lead', kind: 'instrument', role: 'lead',
+    instrument: { patchId: 'basic-sine' },
+    channel: { gainDb: -6, pan: 0, mute: false, solo: false },
+    clips: [{
+      id: 'final-bar', startTick: 19 * 3840, durationTicks: 3840,
+      notes: [{ id: 'late-note', tick: 0, duration: 960, pitch: 69, velocity: 100 }],
+    }],
+  });
+
+  const page = await browser.newPage();
+  const runtimeErrors = [];
+  page.on('pageerror', error => runtimeErrors.push(error.message));
+  await page.goto(`http://127.0.0.1:${server.address().port}/tests/headless-runner.html`);
+  await page.waitForFunction(() => window.__MUSE_HEADLESS__);
+  const result = await page.evaluate(async project => {
+    const { renderProject, analyzeProject } = window.__MUSE_HEADLESS__;
+    const { master } = await renderProject({ project });
+    const wav = new DataView(await master.wav.arrayBuffer());
+    const report = await analyzeProject({ project, startBar: 20, endBar: 20 });
+    const noStems = await analyzeProject({ project, startBar: 20, endBar: 20, includeStems: false });
+    return {
+      frames: master.buffer.length,
+      bits: wav.getUint16(34, true),
+      rate: wav.getUint32(24, true),
+      earlySignal: master.buffer.getChannelData(0).subarray(0, 19 * 48000).some(sample => sample !== 0),
+      lateSignal: master.buffer.getChannelData(0).subarray(19 * 48000).some(sample => Math.abs(sample) > 0.01),
+      report,
+      noStems: noStems.stems,
+    };
+  }, project);
+  assert.equal(result.frames, 22.5 * 48000);
+  assert.equal(result.bits, 24);
+  assert.equal(result.rate, 48000);
+  assert.equal(result.earlySignal, false);
+  assert.equal(result.lateSignal, true);
+  assert.deepEqual(result.report.range, { startBar: 20, endBar: 20, sampleRate: 48000, durationSec: 3.5 });
+  assert.ok(Number.isFinite(result.report.master.integratedLufs));
+  assert.equal(result.report.stems[0].trackId, 'late-lead');
+  assert.equal(result.report.stems[0].role, 'lead');
+  assert.deepEqual(result.noStems, []);
+  assert.deepEqual(runtimeErrors, []);
 });
