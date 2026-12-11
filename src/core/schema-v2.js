@@ -1,0 +1,87 @@
+import { V2_PPQN } from './constants.js';
+import { projectV2Rules } from './schema-v2-rules.js';
+
+export const PROJECT_V2_SCHEMA = 'muse-daw.project/v2';
+
+export function createEmptyProjectV2({ title = '', initialBpm = 120, totalBars = 1 } = {}){
+  const doc = {
+    schema: PROJECT_V2_SCHEMA,
+    meta: { id: globalThis.crypto?.randomUUID?.() ?? `project-${Date.now()}-${Math.random().toString(36).slice(2)}`, title },
+    transport: { ppqn: V2_PPQN, initialBpm, initialTimeSignature: [4, 4], totalBars },
+    harmony: { initialKey: { root: 0, scale: 'off' } },
+    tracks: [],
+    master: { gainDb: linearToDb(0.8) },
+  };
+  validateProjectV2(doc);
+  return doc;
+}
+
+export function linearToDb(gain){
+  return Math.max(-120, 20 * Math.log10(gain));
+}
+
+export function dbToLinear(db){
+  return db <= -120 ? 0 : 10 ** (db / 20);
+}
+
+const types = {
+  object: value => value !== null && typeof value === 'object' &&
+    [null, Object.prototype].includes(Object.getPrototypeOf(value)),
+  array: Array.isArray,
+  string: value => typeof value === 'string',
+  number: Number.isFinite,
+  integer: Number.isInteger,
+  boolean: value => typeof value === 'boolean',
+};
+
+function validDateTime(value){
+  const match = /^(\d{4})-(\d{2})-(\d{2})t(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(z|[+-](\d{2}):(\d{2}))$/i.exec(value);
+  if (!match) return false;
+  const [, year, month, day, hour, minute, second, zone, offsetHour, offsetMinute] = match;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (!(+day >= 1 && +day <= days[+month - 1] && +hour < 24 && +minute < 60)) return false;
+  if (zone.toLowerCase() !== 'z' && !(+offsetHour < 24 && +offsetMinute < 60)) return false;
+  if (+second < 60) return true;
+  const sign = zone[0] === '-' ? -1 : 1;
+  const offset = zone.toLowerCase() === 'z' ? 0 : sign * (+offsetHour * 60 + +offsetMinute);
+  return +second === 60 && (+hour * 60 + +minute - offset + 1440) % 1440 === 1439;
+}
+
+function check(value, rule, path){
+  if (rule.$ref) rule = projectV2Rules.$defs[rule.$ref.split('/').at(-1)];
+  const fail = message => { throw new Error(`${path}: ${message}`); };
+  if (rule.type && ![rule.type].flat().some(type => types[type](value))){
+    fail(`expected ${[rule.type].flat().join(' or ')}`);
+  }
+  if (Object.hasOwn(rule, 'const') && value !== rule.const) fail(`expected ${rule.const}`);
+  if (rule.enum && !rule.enum.includes(value)) fail(`expected one of ${rule.enum.join(', ')}`);
+  if (typeof value === 'number' && (value < rule.minimum || value > rule.maximum)) fail('number out of range');
+  if (typeof value === 'string'){
+    const length = [...value].length;
+    if (length < rule.minLength || length > rule.maxLength) fail('string length out of range');
+    if (rule.pattern && !new RegExp(rule.pattern, 'u').test(value)) fail('invalid string pattern');
+    if (rule.format === 'date-time' && !validDateTime(value)) fail('invalid date-time');
+  }
+  if (Array.isArray(value)){
+    if (value.length < rule.minItems || value.length > rule.maxItems) fail('array length out of range');
+    for (let i = 0; i < value.length; i++){
+      const item = rule.prefixItems?.[i] ?? rule.items;
+      if (item) check(value[i], item, `${path}[${i}]`);
+    }
+  } else if (types.object(value)){
+    for (const key of rule.required ?? []){
+      if (!Object.hasOwn(value, key)) fail(`missing ${key}`);
+    }
+    for (const [key, field] of Object.entries(value)){
+      const child = Object.hasOwn(rule.properties ?? {}, key) ? rule.properties[key] : rule.additionalProperties;
+      if (child === false) fail(`unexpected property ${key}`);
+      if (child && child !== true) check(field, child, `${path}.${key}`);
+    }
+  }
+}
+
+export function validateProjectV2(doc){
+  check(doc, projectV2Rules, 'project');
+  return doc;
+}
