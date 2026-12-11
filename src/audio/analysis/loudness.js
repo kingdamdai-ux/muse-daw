@@ -51,6 +51,7 @@ export class LoudnessMeter {
     this.energy = 0;
     this.peak = 0;
     this.windows = [];
+    this.shortTermMax = -Infinity;
     // 0.01 LU histogram keeps memory bounded across long renders while preserving gating accuracy.
     this.blocks = new Map();
     this.absoluteSum = 0;
@@ -87,6 +88,9 @@ export class LoudnessMeter {
     this.windows.push(this.energy / this.hop);
     this.energy = this.frames = 0;
     if (this.windows.length > 30) this.windows.shift();
+    if (this.windows.length === 30){
+      this.shortTermMax = Math.max(this.shortTermMax, this.shortTermLufs());
+    }
     if (this.windows.length < 4) return;
     var block = this.windows.slice(-4).reduce((sum, energy) => sum + energy, 0) / 4;
     var loudness = this.lufs(block);
@@ -104,6 +108,12 @@ export class LoudnessMeter {
     return -0.691 + 10 * Math.log10(energy);
   }
 
+  shortTermLufs(){
+    return this.windows.length === 30
+      ? this.lufs(this.windows.reduce((total, energy) => total + energy, 0) / 30)
+      : -Infinity;
+  }
+
   read(){
     var gate = Math.max(-70, this.lufs(this.absoluteSum / this.absoluteCount) - 10);
     var sum = 0, count = 0;
@@ -114,9 +124,7 @@ export class LoudnessMeter {
     }
     return {
       integrated: this.lufs(count ? sum / count : 0),
-      shortTerm: this.windows.length === 30
-        ? this.lufs(this.windows.reduce((total, energy) => total + energy, 0) / 30)
-        : -Infinity,
+      shortTerm: this.shortTermLufs(),
       truePeak: 20 * Math.log10(this.peak),
     };
   }
