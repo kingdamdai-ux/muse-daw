@@ -3,6 +3,7 @@ import { isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
 import { secondsBetweenTicks } from '../core/timeline.js';
 import { buildMixAnalysisReport } from './analysis/report.js';
+import { prepareRouteAPatches } from './instruments/route-a-patches.js';
 import {
   audibleTracks, encodeWav, MAX_SAMPLE_BYTES, prepareProjectAudio, renderWav,
   restoreProjectMix, restoreProjectTracks, stemTracks, wavDuration,
@@ -54,6 +55,7 @@ async function renderRange({ project, startBar = 1, endBar, includeStems, wavFor
     wavFormat,
     tracks: restoreProjectTracks(source, stepCount),
   };
+  if (isProjectV2(project)) audioProject.instrumentPatches = await prepareRouteAPatches(project, audioProject.tracks);
   await prepareProjectAudio(audioProject);
   const firstStep = (startBar - 1) * DEFAULT_STEPS;
   const endStep = Math.min(endBar * DEFAULT_STEPS, stepCount);
