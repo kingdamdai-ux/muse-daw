@@ -88,6 +88,7 @@ export function measureObjectiveAudioMetrics(channels, sampleRate){
     return {
       integratedLufs: -Infinity,
       shortTermLufs: -Infinity,
+      shortTermMaxLufs: -Infinity,
       truePeakDbtp: -Infinity,
       samplePeakDbfs: -Infinity,
       rmsDbfs: -Infinity,
@@ -142,6 +143,7 @@ export function measureObjectiveAudioMetrics(channels, sampleRate){
   return {
     integratedLufs: loudness.integrated,
     shortTermLufs: loudness.shortTerm,
+    shortTermMaxLufs: meter.shortTermMax,
     truePeakDbtp: loudness.truePeak,
     samplePeakDbfs,
     rmsDbfs,
