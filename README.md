@@ -5,8 +5,14 @@
 
 ## 開き方
 
-- **ダブルクリック**: `index.html` をダブルクリックしてブラウザで開くだけです。
+- **ローカル開発サーバー（推奨）**: Node.js 環境で `node tools/dev-server.mjs`（または `npm run dev`）を実行し、`http://localhost:3000` をブラウザで開きます（ES Modules を使用しているため HTTP サーバー経由で開いてください）。
 - **GitHub Pages**: このリポジトリの Settings → Pages でブランチを指定すると、そのまま公開できます。ビルド設定は不要です。
+
+## アーキテクチャ・設計ドキュメント
+
+- [docs/architecture.md](docs/architecture.md): 4層アーキテクチャ（Core / Route A WebAudio / UI / MCP）および将来のネイティブエンジン（Route B）を見据えた設計ロードマップ
+- [docs/project-ir-v2.schema.json](docs/project-ir-v2.schema.json): `960 PPQN`・フル尺対応のエンジン非依存プロジェクトスキーマ仕様
+- [docs/mcp-protocol.md](docs/mcp-protocol.md): AIエージェント連携用 MCP ツールおよび客観音響解析レポート仕様
 
 ## 機能
 

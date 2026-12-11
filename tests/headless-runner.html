@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>muse-daw Headless Audio Runner</title>
+</head>
+<body>
+<script type="module">
+  import * as constants from '../src/core/constants.js';
+  import * as timeline from '../src/core/timeline.js';
+  import { LoudnessMeter, truePeakPhases } from '../src/audio/analysis/loudness.js';
+  import { inspectExportAudio, measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
+  import {
+    createLimiter,
+    createMultiband,
+    createMaximizer,
+    createImager,
+    createSaturation,
+    createQualityChain,
+    createEqFilter,
+  } from '../src/audio/dsp/mastering-dsp.js';
+  import { synthWave, instrumentWave } from '../src/audio/instruments/periodic-waves.js';
+
+  // Headless audio probe API (zero UI DOM dependencies) — foundation for Milestone 2 MCP WebAudio backend.
+  window.__MUSE_HEADLESS__ = {
+    constants,
+    timeline,
+    LoudnessMeter,
+    truePeakPhases,
+    inspectExportAudio,
+    measureObjectiveAudioMetrics,
+    async renderTestChord({ sampleRate = 48000, durationSec = 1.5, presetId = 'grand-piano' } = {}) {
+      const frames = Math.ceil(sampleRate * durationSec);
+      const off = new OfflineAudioContext(2, frames, sampleRate);
+      const quality = createQualityChain(off);
+      quality.apply({ oversample: '4x', saturation: true, warmth: 25, imager: true, width: 20 });
+      const multiband = createMultiband(off);
+      multiband.apply({
+        lowHz: 150,
+        highHz: 3000,
+        bands: [
+          { threshold: -18, ratio: 2.5, attack: 15, release: 120, makeup: 1 },
+          { threshold: -18, ratio: 2.0, attack: 10, release: 100, makeup: 1 },
+          { threshold: -20, ratio: 2.0, attack: 5, release: 80, makeup: 1.5 },
+        ],
+      });
+      const maximizer = await createMaximizer(off);
+      maximizer.parameters.get('ceiling').value = -1.0;
+      maximizer.parameters.get('threshold').value = -3.5;
+
+      const eq = createEqFilter(off, { type: 'highpass', frequency: 60, q: Math.SQRT1_2, gain: 0 });
+      eq.connect(quality.input);
+      quality.output.connect(multiband.input);
+      multiband.output.connect(maximizer);
+      maximizer.connect(off.destination);
+
+      for (const midi of [57, 60, 64, 67]) {
+        const freq = constants.midiFreq(midi);
+        const osc = off.createOscillator();
+        osc.frequency.setValueAtTime(freq, 0);
+        osc.setPeriodicWave(instrumentWave(off, presetId, freq));
+        const env = off.createGain();
+        env.gain.setValueAtTime(0.0001, 0);
+        env.gain.linearRampToValueAtTime(0.18, 0.015);
+        env.gain.exponentialRampToValueAtTime(0.01, durationSec - 0.05);
+        osc.connect(env).connect(eq);
+        osc.start(0);
+        osc.stop(durationSec);
+      }
+
+      const rendered = await off.startRendering();
+      const channels = [rendered.getChannelData(0), rendered.getChannelData(1)];
+      const metrics = measureObjectiveAudioMetrics(channels, sampleRate);
+      const findings = await inspectExportAudio(rendered, durationSec);
+      return {
+        sampleRate: rendered.sampleRate,
+        frames: rendered.length,
+        metrics,
+        findingsCount: findings.length,
+      };
+    },
+  };
+</script>
+</body>
+</html>

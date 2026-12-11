@@ -1,0 +1,23 @@
+{
+  "errors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "tracks": 4,
+  "stepCount": 192,
+  "bpm": 112,
+  "diagStatus": "25件の問題が見つかりました。",
+  "wavBytes": 5100524,
+  "sampleRate": 44100,
+  "bitsPerSample": 16,
+  "frames": 1275120,
+  "metrics": {
+    "integratedLufs": -18.170988723169522,
+    "shortTermLufs": -70.00590286843624,
+    "truePeakDbtp": 0.2206110521817903,
+    "samplePeakDbfs": -0.00026507636037961915,
+    "rmsDbfs": -21.579590390188667,
+    "crestFactorDb": 21.57932531382829,
+    "dcOffsetDb": -72.34787390923321,
+    "phaseCorrelation": 0.9998512275900738
+  }
+}

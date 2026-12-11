@@ -1,0 +1,115 @@
+# `muse-daw-mcp` プロトコル ＆ 客観音響解析仕様書
+
+## 1. 概要
+
+`muse-daw-mcp` は、AI エージェントが DOM 操作や生 JSON 全体の書き換えを行わずに、`muse-daw` の楽曲構造・打ち込み・音色・ミキシング・オフラインレンダリング・音響解析を精密に扱うための Model Context Protocol (MCP) サーバー仕様です（Milestone 2 で実装）。
+
+- **内部時間基準**: `960 PPQN`（4/4拍子 1小節 = `3840 ticks`、16分音符 = `240 ticks`）。ただし AI が直感的に指定できるよう、`clip_write` 等では `{ bar, beat, durationBeats }` 形式と生 `tick` 形式の両方を受け付けます。
+- **バックエンド透過性**: MCP ツール群は `AudioBackendAdapter` 越しにレンダリングと解析を実行します。Route A では常駐ヘッドレス Chromium（実 Web Audio + AudioWorklet + WASM）、将来の Route B ではローカルのネイティブエンジンへ透過的に切り替わります。
+
+---
+
+## 2. MCP ツールセット（全16ツール）
+
+### 2.1 プロジェクト・楽曲構成（Project & Arrangement）
+
+| ツール名 | 主な引数 | 戻り値・役割 |
+|---|---|---|
+| `project_manage` | `action: "create" \| "load" \| "save" \| "snapshot" \| "restore"`, `path?`, `snapshotId?` | プロジェクトの新規作成・読込（V1/V2自動判別）・保存、ミックスA/B比較用スナップショット管理 |
+| `project_get_overview` | `includeBarSummary?: boolean` | ノート全件を除外した軽量サマリ（BPM、拍子、キー、セクション一覧、コード進行、トラック一覧・パッチID・ミックス値・小節別発音密度） |
+| `arrangement_set_structure` | `totalBars?`, `initialBpm?`, `tempoMap?`, `initialKey?`, `modulations?`, `sections?`, `chords?` | 曲全体の骨格・テンポ変化・転調・コードトラックを一括更新 |
+
+### 2.2 音源カタログ・トラック設定（Sound & Tracks）
+
+| ツール名 | 主な引数 | 戻り値・役割 |
+|---|---|---|
+| `catalog_search_sounds` | `query?`, `category?`, `kind?: "instrument" \| "drum" \| "ir"` | 利用可能な `patchId`（内蔵音源・SFZマルチサンプル・WASM音源・実録リバーブIR）と調整可能パラメータ一覧を検索 |
+| `track_configure` | `trackId?`, `action: "add" \| "update" \| "remove"`, `name?`, `kind?`, `role?`, `outputBusId?`, `instrument?` | トラック作成・更新・削除、音楽的役割（`kick`, `sub_bass`, `lead` 等）と抽象 `instrument` パッチの割り当て |
+
+### 2.3 作曲・表現・オートメーション（Composition & Expression）
+
+| ツール名 | 主な引数 | 戻り値・役割 |
+|---|---|---|
+| `clip_read` | `trackId`, `startBar`, `endBar` | 指定小節範囲のノート・CC（サステインペダル CC64・ピッチベンド・モジュレーション等）を取得 |
+| `clip_write` | `trackId`, `startBar`, `endBar`, `mode: "replace_range" \| "merge"`, `notes`, `controllers?`, `humanize?` | 指定小節範囲へノートとCCを書き込み。`tick`（960 PPQN）または `{ bar, beat, durationBeats }` 指定に対応 |
+| `automation_write` | `targetId`, `param`, `points`, `clearRange?` | トラック／バス／マスターの連続オートメーション（step / linear / bezier）を設定 |
+| `project_batch_edit` | `operations: Operation[]` | 複数トラックへの打ち込みやミックス変更を1トランザクション（1 Undo単位）でアトミック実行 |
+
+### 2.4 ミキシング・マスタリング（Mixing & Mastering）
+
+| ツール名 | 主な引数 | 戻り値・役割 |
+|---|---|---|
+| `bus_configure` | `busId?`, `kind: "group" \| "aux"`, `name`, `gainDb?`, `pan?`, `inserts?` | グループバス（Drum Bus 等）およびセンドエフェクトバス（リバーブ／ディレイ）の構成 |
+| `mixer_set_channel` | `trackId`, `gainDb?`, `pan?`, `mute?`, `solo?`, `eq?`, `inserts?`, `sends?`, `sidechain?` | チャンネルストリップ一式（8バンドEQ、コンプ、歪み/空間インサート、センド、サイドチェイン）の設定 |
+| `master_set_chain` | `gainDb?`, `quality?`, `multiband?`, `maximizer?` | マスターバス（オーバーサンプリング、サチュレーション、M/Sイメージャー、3バンドマルチバンド、True-Peakマキシマイザー）の設定 |
+
+### 2.5 レンダリング・客観音響解析（Render & Objective Ear）
+
+| ツール名 | 主な引数 | 戻り値・役割 |
+|---|---|---|
+| `audio_analyze_mix` | `startBar?`, `endBar?`, `includeStems?: boolean` | オフラインレンダリングを実行し、マスターおよび各ステムの客観音響指標 JSON を返却 |
+| `audio_ab_compare` | `baselineSnapshotId`, `startBar?`, `endBar?` | スナップショット時点の音響計測値と現在値の差分（LUFS変化、帯域別エネルギー差、ダイナミクス変化）を返却 |
+| `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
+| `browser_preview_sync` | `play?: boolean`, `seekBar?: number` | 開いているブラウザ DAW 画面へ編集状態をリアルタイム反映（任意接続時） |
+
+---
+
+## 3. `audio_analyze_mix` 客観音響解析レポート仕様
+
+初期フェーズ（Milestone 1〜3）では、偽陽性によって AI のミックス判断を誤らせるヒューリスティックなマスキング警告を含めず、**物理的・標準規格的に確定した客観計測値**のみを返します。
+
+```json
+{
+  "range": {
+    "startBar": 1,
+    "endBar": 16,
+    "sampleRate": 48000,
+    "durationSec": 32.0
+  },
+  "master": {
+    "integratedLufs": -12.3,
+    "shortTermMaxLufs": -10.4,
+    "truePeakDbtp": -1.02,
+    "samplePeakDbfs": -1.08,
+    "rmsDbfs": -13.9,
+    "crestFactorDb": 12.82,
+    "dcOffsetDb": -96.4,
+    "stereo": {
+      "phaseCorrelation": 0.78,
+      "lowBandSideDbfs": -34.2
+    },
+    "bandRmsDbfs": {
+      "sub_20_60": -19.4,
+      "bass_60_150": -15.8,
+      "lowMid_150_400": -18.9,
+      "mid_400_2k": -17.2,
+      "presence_2k_6k": -19.6,
+      "brilliance_6k_12k": -23.1,
+      "air_12k_20k": -31.0
+    },
+    "findings": []
+  },
+  "stems": [
+    {
+      "trackId": "trk_drums",
+      "name": "ドラム",
+      "role": "rhythm_drums",
+      "integratedLufs": -15.6,
+      "truePeakDbtp": -2.4,
+      "crestFactorDb": 16.1,
+      "bandRmsDbfs": {
+        "sub_20_60": -21.0,
+        "bass_60_150": -18.2,
+        "lowMid_150_400": -24.5,
+        "mid_400_2k": -22.1,
+        "presence_2k_6k": -23.0,
+        "brilliance_6k_12k": -24.2,
+        "air_12k_20k": -29.8
+      }
+    }
+  ]
+}
+```
+
+### Phase 4 での拡張予定項目（現時点では未実装）
+- **時間窓・ERB/Bark 聴覚モデルに基づくステム間周波数マスキング解析**: 短時間フレーム（50ms hop）ごとの同時発音エネルギーと役割（Kick vs Sub Bass、Lead vs Harmony 等）を考慮した衝突スコア。実録マルチサンプル音源導入後に実曲ベンチマークを用いて閾値を校正します。

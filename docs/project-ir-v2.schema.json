@@ -1,0 +1,407 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://muse-daw.local/schemas/project-ir-v2.schema.json",
+  "title": "MuseProject IR v2",
+  "description": "Engine-agnostic intermediate representation for muse-daw projects (960 PPQN, full-length arrangement, abstract instrument patches).",
+  "type": "object",
+  "required": ["schema", "meta", "transport", "harmony", "tracks", "master"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "muse-daw.project/v2"
+    },
+    "meta": {
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "genre": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "mixTarget": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "targetLufs": { "type": "number", "minimum": -36, "maximum": -5 },
+            "maxTruePeakDbtp": { "type": "number", "minimum": -6, "maximum": 0 }
+          }
+        }
+      }
+    },
+    "transport": {
+      "type": "object",
+      "required": ["ppqn", "initialBpm", "initialTimeSignature", "totalBars"],
+      "additionalProperties": false,
+      "properties": {
+        "ppqn": {
+          "const": 960,
+          "description": "Ticks per quarter note. Exactly 80x legacy V1 (12 ticks/beat)."
+        },
+        "initialBpm": { "type": "number", "minimum": 4, "maximum": 1000 },
+        "initialTimeSignature": {
+          "type": "array",
+          "prefixItems": [
+            { "type": "integer", "minimum": 1, "maximum": 32 },
+            { "type": "integer", "enum": [1, 2, 4, 8, 16, 32] }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "totalBars": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "swing": { "type": "number", "minimum": 0, "maximum": 0.5 },
+        "tempoMap": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["tick", "bpm", "curve"],
+            "additionalProperties": false,
+            "properties": {
+              "tick": { "type": "integer", "minimum": 0 },
+              "bpm": { "type": "number", "minimum": 4, "maximum": 1000 },
+              "curve": { "type": "string", "enum": ["step", "linear"] }
+            }
+          }
+        },
+        "timeSignatures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["bar", "numerator", "denominator"],
+            "additionalProperties": false,
+            "properties": {
+              "bar": { "type": "integer", "minimum": 1 },
+              "numerator": { "type": "integer", "minimum": 1, "maximum": 32 },
+              "denominator": { "type": "integer", "enum": [1, 2, 4, 8, 16, 32] }
+            }
+          }
+        }
+      }
+    },
+    "harmony": {
+      "type": "object",
+      "required": ["initialKey"],
+      "additionalProperties": false,
+      "properties": {
+        "initialKey": {
+          "type": "object",
+          "required": ["root", "scale"],
+          "additionalProperties": false,
+          "properties": {
+            "root": { "type": "integer", "minimum": 0, "maximum": 11 },
+            "scale": { "type": "string", "enum": ["major", "minor", "off"] }
+          }
+        },
+        "modulations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["bar", "root", "scale"],
+            "additionalProperties": false,
+            "properties": {
+              "bar": { "type": "integer", "minimum": 1 },
+              "root": { "type": "integer", "minimum": 0, "maximum": 11 },
+              "scale": { "type": "string", "enum": ["major", "minor"] }
+            }
+          }
+        },
+        "chords": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["tick", "duration", "root", "quality"],
+            "additionalProperties": false,
+            "properties": {
+              "tick": { "type": "integer", "minimum": 0 },
+              "duration": { "type": "integer", "minimum": 1 },
+              "root": { "type": "integer", "minimum": 0, "maximum": 11 },
+              "quality": { "type": "string", "minLength": 1, "maxLength": 32 },
+              "bass": { "type": "integer", "minimum": 0, "maximum": 11 }
+            }
+          }
+        }
+      }
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "startBar", "endBar"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "maxLength": 80 },
+          "startBar": { "type": "integer", "minimum": 1 },
+          "endBar": { "type": "integer", "minimum": 1 },
+          "color": { "type": "string", "maxLength": 32 }
+        }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "description": "External or packaged audio/SFZ/IR references to keep project JSON lightweight.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind", "uri"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string", "enum": ["audio", "audio-ir", "sfz", "wasm-module"] },
+          "uri": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "sampleRate": { "type": "integer", "minimum": 8000, "maximum": 192000 },
+          "channels": { "type": "integer", "minimum": 1, "maximum": 8 },
+          "durationSec": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "buses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "name", "gainDb", "pan"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "enum": ["group", "aux"] },
+          "name": { "type": "string", "maxLength": 80 },
+          "gainDb": { "type": "number", "minimum": -120, "maximum": 24 },
+          "pan": { "type": "number", "minimum": -1, "maximum": 1 },
+          "mute": { "type": "boolean" },
+          "solo": { "type": "boolean" },
+          "inserts": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/insertEffect" }
+          }
+        }
+      }
+    },
+    "tracks": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "kind", "channel", "instrument", "clips"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "maxLength": 80 },
+          "kind": { "type": "string", "enum": ["instrument", "drum", "audio"] },
+          "role": {
+            "type": "string",
+            "description": "Musical role hint for mixing & AI diagnostics (e.g., kick, sub_bass, rhythm_drums, harmony_keys, pad, lead)."
+          },
+          "outputBusId": { "type": "string", "default": "master" },
+          "channel": { "$ref": "#/$defs/channelStrip" },
+          "instrument": { "$ref": "#/$defs/instrumentSpec" },
+          "clips": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/clip" }
+          },
+          "automation": {
+            "type": "object",
+            "additionalProperties": { "$ref": "#/$defs/automationLane" }
+          }
+        }
+      }
+    },
+    "master": {
+      "type": "object",
+      "required": ["gainDb"],
+      "additionalProperties": false,
+      "properties": {
+        "gainDb": { "type": "number", "minimum": -120, "maximum": 12 },
+        "quality": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "oversample": { "type": "string", "enum": ["none", "2x", "4x"] },
+            "saturation": {
+              "type": "object",
+              "required": ["enabled", "warmth"],
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "warmth": { "type": "number", "minimum": 0, "maximum": 100 }
+              }
+            },
+            "imager": {
+              "type": "object",
+              "required": ["enabled", "widthPct"],
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "widthPct": { "type": "number", "minimum": 0, "maximum": 100 }
+              }
+            }
+          }
+        },
+        "multiband": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "maximizer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "thresholdDb": { "type": "number", "minimum": -36, "maximum": 0 },
+            "ceilingDbtp": { "type": "number", "minimum": -6, "maximum": 0 },
+            "releaseMs": { "type": "number", "minimum": 10, "maximum": 1000 }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "eqBand": {
+      "type": "object",
+      "required": ["type", "freqHz", "q", "gainDb"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "enum": ["highpass", "lowpass", "peaking", "lowshelf", "highshelf"] },
+        "freqHz": { "type": "number", "minimum": 20, "maximum": 20000 },
+        "q": { "type": "number", "minimum": 0.1, "maximum": 24 },
+        "gainDb": { "type": "number", "minimum": -24, "maximum": 24 }
+      }
+    },
+    "insertEffect": {
+      "type": "object",
+      "required": ["id", "type", "enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "minLength": 1 },
+        "enabled": { "type": "boolean" },
+        "preset": { "type": "string" },
+        "assetId": { "type": "string" },
+        "params": {
+          "type": "object",
+          "additionalProperties": { "type": ["number", "string", "boolean"] }
+        }
+      }
+    },
+    "channelStrip": {
+      "type": "object",
+      "required": ["gainDb", "pan", "mute", "solo"],
+      "additionalProperties": false,
+      "properties": {
+        "gainDb": { "type": "number", "minimum": -120, "maximum": 24 },
+        "pan": { "type": "number", "minimum": -1, "maximum": 1 },
+        "mute": { "type": "boolean" },
+        "solo": { "type": "boolean" },
+        "sends": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["busId", "gainDb"],
+            "additionalProperties": false,
+            "properties": {
+              "busId": { "type": "string", "minLength": 1 },
+              "gainDb": { "type": "number", "minimum": -120, "maximum": 12 },
+              "preFader": { "type": "boolean", "default": false }
+            }
+          }
+        },
+        "eq": {
+          "type": "object",
+          "required": ["enabled", "bands"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "bands": {
+              "type": "array",
+              "maxItems": 8,
+              "items": { "$ref": "#/$defs/eqBand" }
+            }
+          }
+        },
+        "inserts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/insertEffect" }
+        },
+        "sidechain": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "sourceTrackId": { "type": "string" },
+            "depthPct": { "type": "number", "minimum": 0, "maximum": 100 },
+            "releaseMs": { "type": "number", "minimum": 20, "maximum": 1000 }
+          }
+        }
+      }
+    },
+    "instrumentSpec": {
+      "type": "object",
+      "description": "Engine-agnostic instrument patch descriptor resolved via backend PatchResolver.",
+      "required": ["patchId"],
+      "additionalProperties": false,
+      "properties": {
+        "patchId": { "type": "string", "minLength": 1 },
+        "assetId": { "type": "string" },
+        "articulation": { "type": "string" },
+        "params": {
+          "type": "object",
+          "additionalProperties": { "type": ["number", "string", "boolean"] }
+        }
+      }
+    },
+    "noteEvent": {
+      "type": "object",
+      "required": ["tick", "duration", "pitch", "velocity"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "tick": { "type": "integer", "minimum": 0 },
+        "duration": { "type": "integer", "minimum": 1 },
+        "pitch": { "type": "integer", "minimum": 0, "maximum": 127 },
+        "velocity": { "type": "integer", "minimum": 1, "maximum": 127 },
+        "probability": { "type": "number", "minimum": 0, "maximum": 100 },
+        "articulation": { "type": "string" },
+        "detuneCents": { "type": "number", "minimum": -1200, "maximum": 1200 }
+      }
+    },
+    "automationLane": {
+      "type": "object",
+      "required": ["points"],
+      "additionalProperties": false,
+      "properties": {
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["tick", "value"],
+            "additionalProperties": false,
+            "properties": {
+              "tick": { "type": "integer", "minimum": 0 },
+              "value": { "type": "number" },
+              "interp": { "type": "string", "enum": ["step", "linear", "bezier"] }
+            }
+          }
+        }
+      }
+    },
+    "clip": {
+      "type": "object",
+      "required": ["id", "startTick", "durationTicks"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "maxLength": 80 },
+        "startTick": { "type": "integer", "minimum": 0 },
+        "durationTicks": { "type": "integer", "minimum": 1 },
+        "notes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/noteEvent" }
+        },
+        "audioAssetId": { "type": "string" },
+        "audioOffsetSec": { "type": "number", "minimum": 0 },
+        "controllers": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/automationLane" }
+        }
+      }
+    }
+  }
+}

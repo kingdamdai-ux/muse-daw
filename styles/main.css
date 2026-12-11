@@ -1,0 +1,336 @@
+  :root{
+    --bg:#12151a; --panel:#1b1f27; --panel2:#22272f; --line:#2e3440;
+    --text:#e8eaf0; --muted:#9aa3b2; --accent:#f0b429; --accent2:#4cc2ff;
+    --cell:#2a2f3a; --cell-on:#f0b429; --cell-synth:#4cc2ff; --danger:#e5534b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;
+    font-size:14px;line-height:1.5}
+  .daw-header{padding:18px 20px 8px}
+  .section-nav{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:12px}
+  .section-nav a{color:var(--accent2);padding:4px 0}
+  .section-nav a:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
+  h1{margin:0;font-size:22px}
+  h1 span{color:var(--accent)}
+  .daw-header p{margin:4px 0 0;color:var(--muted);font-size:13px}
+  main{padding:8px 20px 32px;max-width:1100px}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    padding:14px 16px;margin:12px 0}
+  h2{margin:0 0 10px;font-size:15px}
+  h2 small{color:var(--muted);font-weight:normal}
+  button{cursor:pointer;background:#2c323e;color:var(--text);border:1px solid var(--line);
+    border-radius:6px;padding:6px 12px;font-size:13px}
+  button:hover{background:#383f4d}
+  button.primary{background:var(--accent);color:#1a1405;border-color:var(--accent);font-weight:bold}
+  button.primary:hover{background:#ffc93c}
+  button.active{background:var(--accent2);color:#06121c;border-color:var(--accent2)}
+  button.small{padding:2px 8px;font-size:12px}
+  button.danger{color:#ffb3ad}
+  label{font-size:13px;color:var(--muted)}
+  input[type=range]{vertical-align:middle}
+  input[type=text]{background:#12151a;color:var(--text);border:1px solid var(--line);
+    border-radius:6px;padding:6px 8px;font-size:13px}
+  #aiImportDialog{width:min(520px, calc(100% - 48px))}
+  #aiImportForm .row{margin-top:12px}
+  #aiNotes,#aiCopyFallback{box-sizing:border-box;width:100%;resize:vertical;background:#12151a;
+    color:var(--text);border:1px solid var(--line);border-radius:6px;padding:8px}
+  select{background:#12151a;color:var(--text);border:1px solid var(--line);
+    border-radius:6px;padding:5px 6px;font-size:13px}
+  .row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+  #savedChordProgressions .row{margin-top:8px}
+  #renameChordProgression[hidden]{display:none}
+  .ctl{display:flex;flex-direction:column;gap:2px;min-width:120px}
+  .master-fx{margin-top:12px}
+  .sequence-controls{margin-top:12px;gap:8px 16px}
+  .presets{margin-top:12px;gap:8px}
+  .ctl output,.track-fx strong{color:var(--text);font-weight:bold}
+  .track-fx{margin-bottom:10px}
+  .quality-controls{flex:1 0 100%;min-width:0;margin:0;padding:8px 12px;
+    border:1px solid var(--line);border-radius:6px}
+  .quality-controls .row{gap:8px 16px}
+  .quality-controls .unison-controls{margin-top:8px}
+  .quality-controls output{color:var(--text)}
+  .track-inserts,.midi-effects{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .track-inserts summary,.midi-effects summary{cursor:pointer}
+  .track-insert-settings,.midi-effect-settings{min-width:0;margin:8px 0;padding:8px;border:1px solid var(--line)}
+  .track-eq{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .track-eq summary{cursor:pointer}
+  #aiMixDialog{width:min(760px, calc(100% - 40px));max-height:85vh}
+  #aiMixTable{width:100%;border-collapse:collapse}
+  #aiMixTable th,#aiMixTable td{padding:8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  .eq-chart{display:block;width:100%;height:160px;margin:8px 0}
+  .eq-settings,.eq-band{min-width:0;margin:8px 0;padding:6px 8px;border:1px solid var(--line)}
+  .eq-band.row{gap:6px 12px}
+  .eq-band input{width:8ch;color:var(--text);background:var(--bg);border:1px solid var(--line);padding:4px}
+  .eq-key{color:var(--muted);font-size:12px}
+  .eq-key span{color:var(--accent)}
+  .eq-key span+span{color:var(--accent2);margin-left:12px}
+  .arrangement-scroll{overflow-x:auto;margin:0 0 10px}
+  .arrangement-grid{display:grid;grid-auto-flow:row dense;gap:4px;min-width:max-content}
+  .arrangement-bar{color:var(--muted);text-align:center;border-bottom:1px solid var(--line)}
+  .arrangement-marker{min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap;border-left:5px solid var(--marker-color)}
+  #lyricsGuide{max-height:13rem;overflow:auto;position:relative;margin:0 0 10px;padding:0;list-style:none}
+  #lyricsGuide button{display:flex;gap:12px;width:100%;text-align:left;background:var(--panel2)}
+  #lyricsGuide button:hover,#lyricsGuide button[aria-pressed=true]{border-color:var(--muted)}
+  #lyricsGuide [aria-current=true] button{background:var(--accent);color:#1a1405;font-weight:bold}
+  #lyricsGuide button span:first-child{flex:0 0 auto;font-variant-numeric:tabular-nums}
+  #lyricsGuide button span:last-child{overflow-wrap:anywhere}
+  #audioRecordTargetRow[hidden], #audioRecordSettings .row[hidden]{display:none}
+  #audioRecordTargetRow, #audioRecordSettings .row, #audioRecordTakes .row{margin-top:8px}
+  #lyricsTrack .row{gap:8px 12px}
+  #lyricsEditActions[hidden]{display:none}
+  #lyricsEditActions{margin-top:8px}
+  #lyricsText{flex:1;min-width:0}
+  #lyricsTrack input[type=number]{width:9ch}
+  #videoPreview{width:min(100%, 480px);max-height:270px;background:#000;margin:8px 0}
+  #videoSync input[type=number]{width:10ch}
+  #pluginList li{margin:6px 0;overflow-wrap:anywhere}
+  .track-plugins{flex:1 0 100%;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .track-plugins summary,#plugins summary{cursor:pointer}
+  .track-plugins [hidden]{display:none}
+  #videoMarkerLane[hidden]{display:none}
+  .video-marker-slot{position:relative;min-height:28px}
+  .video-marker{position:absolute;top:0;padding:2px 5px;color:var(--accent2)}
+  #videoMarkerList{max-width:100%}
+  #sectionDialog{width:min(460px, calc(100% - 48px))}
+  #audioExportDialog,#videoExportDialog{width:min(480px, calc(100% - 32px));background:var(--panel);
+    color:var(--text);border:1px solid var(--line);border-radius:10px;padding:18px}
+  #audioExportDialog::backdrop,#videoExportDialog::backdrop{background:#0009}
+  #audioExportDialog{width:min(620px, calc(100% - 48px))}
+  #exportDiagnosisResults{max-height:40vh;overflow:auto;padding-left:1.6em;overflow-wrap:anywhere}
+  #exportDiagnosisResults li+li{margin-top:8px}
+  #exportDiagnosisWarning{color:#ffb3ad}
+  #videoExportFields{display:grid;gap:12px;padding:0;margin:0;border:0}
+  #videoExportSteps input{width:6em}
+  #videoExportProgress{width:100%;accent-color:var(--accent)}
+  #videoExportError{color:#ffb3ad;overflow-wrap:anywhere}
+  #sectionDialog .row{gap:8px 12px;margin-top:10px}
+  /* ステップ表示 */
+  .steps{display:flex;gap:4px;margin-top:10px;overflow-x:auto}
+  .steps i{flex:none;width:18px;height:18px;border-radius:50%;background:#2a2f3a;display:block}
+  .steps i.beat{background:#3a4152}
+  .steps i.in-loop{box-shadow:inset 0 0 0 2px var(--accent2)}
+  .steps i.on{background:var(--accent)}
+  /* グリッド共通 */
+  .grid{display:grid;gap:3px;align-items:center}
+  .cell{width:100%;aspect-ratio:1/1;min-width:22px;border:1px solid var(--line);
+    background:var(--cell);border-radius:4px;padding:0;cursor:pointer;position:relative}
+  .off-grid-hit{position:absolute;top:20%;bottom:20%;width:3px;border-radius:2px;
+    background:#fff;transform:translateX(-50%);pointer-events:none}
+  .grid-step-number{text-align:center;font-size:11px;color:var(--muted)}
+  .drum-grid .cell{border-radius:5px;font-size:10px;font-variant-numeric:tabular-nums}
+  .drum-grid .step-expression{position:absolute;inset:auto 0 2px;pointer-events:none}
+  .drum-kit,.sample-editor,.pattern-generator fieldset{min-width:0;margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+  .drum-kit .row,.sample-editor .row{gap:8px 12px;margin-top:8px}
+  .pattern-generator summary{cursor:pointer}
+  .pattern-generator input{width:6em}
+  .pattern-generator li{margin-top:6px}
+  .drum-kit summary{cursor:pointer;margin-top:8px}
+  .drum-kit output{overflow-wrap:anywhere}
+  .drum-kit input[type=file]{max-width:100%}
+  .sample-editor input{width:9ch;color:var(--text);background:var(--bg);border:1px solid var(--line);padding:4px}
+  .sample-editor input[type=checkbox]{width:auto}
+  .sample-editor canvas{display:block;width:100%;height:80px;border-radius:4px;background:var(--bg)}
+  .velocity-editor,.velocity-expression{margin-bottom:10px;gap:8px 16px}
+  .track-folder{border-color:var(--accent2)}
+  .track-folder-members{padding-inline-start:12px}
+  #tracks [data-track-type]{content-visibility:auto;contain:layout style paint;contain-intrinsic-block-size:auto 560px}
+  #tracks .current-track{border-color:var(--accent2)}
+  .cell.shortcut-selected::after{content:"";position:absolute;inset:2px;border:2px solid var(--accent2);
+    border-radius:2px;pointer-events:none}
+  #commandPalette,#shortcutHelp,#aiImportDialog,#sampleBrowser{max-width:calc(100% - 32px);background:var(--panel);color:var(--text);
+    border:1px solid var(--line);border-radius:10px}
+  #projectHistoryDialog{width:38rem;max-width:calc(100% - 32px);max-height:85vh;
+    background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px}
+  #projectHistoryDialog::backdrop{background:#0009}
+  #projectVersions{list-style:none;padding:0;max-height:32vh;overflow:auto}
+  #projectVersions li{padding:6px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+  #projectVersions li .row{margin-top:4px}
+  #projectVersionPreview{overflow-wrap:anywhere}
+  #projectVersionTracks{max-height:18vh;overflow:auto}
+  #sampleBrowser{width:32rem}
+  #sampleBrowser::backdrop{background:#0009}
+  #sampleBrowserList{display:block;width:100%;margin:4px 0 8px}
+  #sampleBrowserStep{width:8ch}
+  #sampleBrowserUrl{min-width:0;flex:1 1 16rem}
+  #chordDetectionDialog{max-width:min(42rem,90vw);max-height:85vh}
+  #chordDetectionDialog::backdrop{background:#0009}
+  #chordDetectionDialog select{max-width:100%}
+  #chordDetectionResults{max-height:40vh;overflow:auto}
+  #midiImportDialog{max-width:min(42rem,90vw);max-height:85vh}
+  #midiImportDialog::backdrop{background:#0009}
+  #midiImportMapping{display:grid;gap:.6rem;max-height:50vh;overflow:auto}
+  #midiImportMapping label{display:grid;gap:.2rem;overflow-wrap:anywhere}
+  #commandPalette::backdrop,#shortcutHelp::backdrop,#aiImportDialog::backdrop{background:#0009}
+  #commandPalette,#shortcutHelp{width:36rem;max-height:85vh}
+  #commandPalette{margin:min(6rem,10vh) auto auto}
+  #commandSearch{display:block;width:100%;margin-top:4px}
+  #commandResults,#shortcutRows{display:grid;gap:4px;list-style:none;max-height:42vh;overflow:auto;padding:3px}
+  #commandResults button,#shortcutRows li{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  #commandResults button{width:100%;text-align:left}
+  #commandResults button:disabled{opacity:.6;cursor:default}
+  #commandPalette kbd{flex-shrink:0;color:var(--muted)}
+  #shortcutRows button{flex-shrink:0}
+  #shortcutFeedback{min-height:1.5em}
+  #chordTrackTitle{display:inline}
+  #chordTrackPanel summary{cursor:pointer;margin-bottom:8px}
+  #shortcutHelp dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px}
+  #shortcutHelp dd{margin:0}
+  .cell.velocity-selected{box-shadow:inset 0 0 0 2px var(--accent2)}
+  .cell.on{--hit-color:var(--cell-on)}
+  .cell.synth-on{--hit-color:var(--cell-synth)}
+  .cell:hover{border-color:var(--muted)}
+  .cell.on{border-color:var(--cell-on)}
+  .cell.now{outline:2px solid #fff;outline-offset:-2px}
+  .cell.beatcol{background:#343a48}
+  .cell.synth-on{border-color:var(--cell-synth)}
+  .cell.on,.cell.synth-on{background:color-mix(in srgb, var(--hit-color) var(--velocity-fill), var(--cell))}
+  .rowhead{display:flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap}
+  .rowhead .name{width:76px;overflow:hidden;text-overflow:ellipsis}
+  .rowhead .name button{background:none;border:none;color:var(--text);padding:0;font-size:13px;text-align:left}
+  .rowhead .name button:hover{color:var(--accent)}
+  .ms{font-size:11px;padding:1px 5px;border-radius:4px}
+  .ms.on-m{background:var(--danger);color:#fff;border-color:var(--danger)}
+  .ms.on-s{background:var(--accent2);color:#06121c;border-color:var(--accent2)}
+  .mini{width:64px}
+  .pianorow,.virtual-grid-row{display:grid;align-items:center;gap:3px;
+    grid-template-columns:var(--grid-label-width) repeat(var(--grid-columns),minmax(var(--grid-cell-size,22px),1fr))}
+  .pianorow,.virtual-grid-row{min-height:22px}
+  .virtual-grid-row + .virtual-grid-row{margin-top:3px}
+  .drum-grid{display:block}
+  .drum-grid .virtual-grid-row:first-child{min-height:0}
+  .key{width:52px;text-align:right;padding-right:6px;font-size:11px;color:var(--muted);
+    background:none;border:none;cursor:pointer;flex:none}
+  .key.black{color:#6b7280}
+  .key:hover{color:var(--text)}
+  .key.white{background:#22272f;border-radius:3px}
+  .pianorow.in-scale .key{color:#b3f4de;background:#1d403c}
+  .pianorow .cell.in-scale:not(.synth-on){background:#253735}
+  .pianorow .cell.in-scale.beatcol:not(.synth-on){background:#2c4542}
+  .chord-controls{margin-bottom:8px}
+  .chord-lane{display:flex;gap:8px;margin:8px 0;padding-bottom:8px;overflow-x:auto}
+  .chord-bar{flex:none;display:grid;gap:4px}
+  .chord-bar select{width:100%}
+  .tempo-lane{display:flex;gap:6px;overflow-x:auto;padding:4px 0}
+  .tempo-lane button{flex:none;min-width:72px;display:grid;gap:4px}
+  .tempo-lane button[aria-pressed=true]{border-color:var(--accent)}
+  #tempoForm input{width:7em}
+  #tempoStatus{min-height:1.5em}
+  #chordTrack input{width:5em}
+  #modulationRows th,#modulationRows td{text-align:left;padding:4px 8px}
+  #modulationRows td:last-child button + button{margin-left:6px}
+  .chord-controls [role=status]{color:var(--muted);font-size:13px}
+  .scroll{overflow-x:auto}
+  .piano-touch-tools{display:none;margin:8px 0}
+  .piano-touch-tools[hidden]{display:none}
+  .piano-touch-tools output:empty{display:none}
+  .piano-touch-tools p{flex-basis:100%;margin:0;color:var(--muted)}
+  .piano-touch-active .cell{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  .piano-touch-selected{outline:2px solid var(--accent);outline-offset:-2px}
+  .piano-touch-length{position:absolute;bottom:4px;block-size:4px;background:var(--accent);
+    pointer-events:none;z-index:1}
+  .piano-touch-handle{position:absolute;inset:0 0 0 auto;width:50%;display:grid;place-items:center;
+    color:var(--text);background:#12151a;border-inline-start:1px solid var(--accent);border-radius:0 3px 3px 0}
+  .piano-touch-destination{box-shadow:inset 0 0 0 2px var(--accent)}
+  @media (any-pointer:coarse){
+    :root{--grid-cell-size:44px}
+    .piano-touch-tools{display:flex;gap:8px}
+    .piano-touch-roll{--grid-cell-size:56px}
+    .pianorow .cell{height:44px;aspect-ratio:auto}
+    button,.cell{touch-action:manipulation}
+    button,button.small,select,input[type=range],input[type=number],input[type=text],summary,.section-nav a{min-height:44px}
+    input[type=checkbox]{width:24px;height:24px;vertical-align:middle}
+    .cell,.key{min-height:44px}
+    .ms,.tempo-lane button{min-width:44px}
+    .section-nav a{display:inline-flex;align-items:center}
+    .drum-grid .rowhead{gap:4px}
+    .drum-grid .mini{width:50px;margin-inline:1px}
+  }
+  @media (orientation:portrait) and (max-width:1100px){
+    main{padding-inline:12px}
+    section{padding-inline:12px;min-width:0}
+    #transportPrimary{position:sticky;top:0;z-index:5;margin-top:0}
+    #transportPrimary .row{gap:8px}
+    #transportPrimary .ctl{flex:1 1 140px;max-width:260px}
+    #transportPrimary button{min-height:44px}
+    main input,main select{max-width:100%}
+    #projectList li{flex-wrap:wrap}
+  }
+  .score-controls{margin-bottom:8px}
+  .velocity-editor[hidden], .synth-waveform[hidden]{display:none}
+  .score-controls button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+  .score-help{color:var(--muted);font-size:13px;margin:0 0 8px}
+  .score-sheet{position:relative;width:max-content;background:#faf7ef;color:#182436}
+  .score-sheet canvas{display:block;cursor:crosshair;touch-action:pan-x}
+  .score-sheet canvas:focus-visible{outline:2px solid #087a9d;outline-offset:-2px}
+  .score-playhead,.score-cursor{position:absolute;pointer-events:none}
+  .score-playhead{inset-block:0;width:2px;background:#087a9d}
+  .score-cursor{width:14px;height:10px;border:2px solid #087a9d;border-radius:50%;transform:translate(-50%,-50%)}
+  .status{margin-top:8px;color:var(--muted);font-size:13px;min-height:1.2em}
+  #projectList{list-style:none;padding:0;margin:10px 0 0}
+  #projectList li{display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+  #projectList li .pname{flex:1}
+  #projectList li .pdate{color:var(--muted);font-size:12px}
+  #projectSharing{margin-top:12px}
+  #projectSharing h3{margin:12px 0 6px;font-size:14px}
+  #projectShareUrl,#projectComment{width:100%;max-width:36rem}
+  #projectShareResult{margin-top:8px}
+  #projectComment{resize:vertical;background:var(--bg);color:var(--text);
+    border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+  #projectCommentList li{margin:6px 0}
+  #projectCommentList span{white-space:pre-wrap;overflow-wrap:anywhere;margin-inline-end:8px}
+  footer{padding:0 20px 24px;color:var(--muted);font-size:12px}
+  @media (max-width:640px){ .rowhead .name{width:60px} .mini{width:48px} }
+  .track-actions { margin-bottom: 8px; }
+  .track-name { overflow-wrap: anywhere; }
+  .mixer-layout{display:flex;gap:8px;flex-wrap:wrap}
+  .mixer-channels{display:flex;gap:8px;flex:1 1 260px;min-width:0;overflow-x:auto;padding-bottom:6px}
+  .mixer-strip{flex:none;display:grid;align-content:start;gap:8px;width:112px;
+    padding:10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
+  .mixer-master{width:180px}
+  #loudnessControls{min-width:0;margin:12px 0 0;border:1px solid var(--line);border-radius:8px}
+  .loudness-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin:5px 0}
+  #masteringControls fieldset{margin:8px 0;min-width:0}
+  #masteringControls input[type=number]{width:7em}
+  .loudness-row output{font-variant-numeric:tabular-nums}
+  .loudness-row input[type=file]{max-width:100%}
+  #referenceStatus{overflow-wrap:anywhere}
+  .mixer-strip h3{margin:0;font-size:13px;line-height:1.4;height:2.8em;overflow-wrap:anywhere;
+    display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+  .mixer-fader{display:flex;align-items:center;justify-content:center;gap:12px;height:116px}
+  .launcher-scroll{overflow:auto;margin-top:12px}
+  .launcher-grid{border-collapse:separate;border-spacing:4px;width:max-content;min-width:100%;text-align:left}
+  .launcher-grid th,.launcher-grid td{padding:6px;vertical-align:middle}
+  .launcher-grid thead th,.launcher-grid td{min-width:144px;background:#12151a;border:1px solid var(--line);border-radius:6px}
+  .launcher-grid th:first-child{position:sticky;left:0;z-index:1;min-width:104px;max-width:180px;
+    overflow-wrap:anywhere;background:var(--panel)}
+  .launcher-grid td[data-playing]{border-color:var(--accent2)}
+  .launcher-grid td[data-queued],.launcher-grid th[data-queued]{outline:1px dashed var(--accent);outline-offset:-3px}
+  .launcher-slot{display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .launcher-slot button:first-child{flex:1;max-width:200px;overflow-wrap:anywhere}
+  .launcher-state{display:block;min-height:1.5em;color:var(--muted)}
+  #launcherDialog .row{margin-top:12px}
+  .mixer-volume{writing-mode:vertical-lr;direction:rtl;height:100%;accent-color:var(--accent)}
+  .mixer-strip meter{writing-mode:vertical-lr;direction:rtl;width:12px;height:100%}
+  .mixer-strip label{display:block}
+  .mixer-strip input[type=range]:not(.mixer-volume){width:100%;margin:0;accent-color:var(--accent2)}
+  .mixer-strip output{color:var(--text)}
+  .midi-lane { margin: 0.75rem 0; }
+  .midi-lane summary { cursor: pointer; }
+  .midi-lane .row { margin: 0.5rem 0; }
+  .midi-lane input[type=number] { width: 6em; }
+  .midi-lane-scroll { overflow-x: auto; }
+  .midi-lane canvas { display: block; cursor: crosshair; touch-action: pan-x; }
+  .automation-lane canvas { touch-action: none; }
+.take-editor { margin: 0.5rem 0; }
+.take-controls, .take-pads, .take-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
+.take-pads[hidden] { display: none; }
+.take-controls input { width: 4rem; }
+.take-row strong { min-width: 12rem; }
+.take-timeline { display: flex; flex: 1 1 100%; gap: 2px; overflow-x: auto; }
+.take-timeline span { flex: 1 0 1.7rem; text-align: center; color: var(--muted); border: 1px solid currentColor; }
+.take-timeline .available { color: var(--text); }
+.take-timeline .recorded { background: #244058; }
+.take-timeline .selected { color: #fff; background: #236345; }

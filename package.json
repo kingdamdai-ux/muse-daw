@@ -1,0 +1,16 @@
+{
+  "name": "muse-daw",
+  "version": "0.2.0",
+  "private": true,
+  "description": "AI-Native Web DAW (Web Audio API + AudioWorklet + ES Modules)",
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/dev-server.mjs",
+    "test": "node --test tests/core-and-analysis.test.mjs tests/headless-render.test.mjs",
+    "test:unit": "node --test tests/core-and-analysis.test.mjs",
+    "test:headless": "node --test tests/headless-render.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}
