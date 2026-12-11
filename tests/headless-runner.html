@@ -11,18 +11,18 @@
   import { LoudnessMeter, truePeakPhases } from '../src/audio/analysis/loudness.js';
   import { inspectExportAudio, measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
   import {
-    createLimiter,
     createMultiband,
     createMaximizer,
-    createImager,
-    createSaturation,
     createQualityChain,
     createEqFilter,
   } from '../src/audio/dsp/mastering-dsp.js';
-  import { synthWave, instrumentWave } from '../src/audio/instruments/periodic-waves.js';
+  import { renderProject, analyzeProject } from '../src/audio/project-render.js';
+  import { instrumentWave } from '../src/audio/instruments/periodic-waves.js';
 
   // Headless audio probe API (zero UI DOM dependencies) — foundation for Milestone 2 MCP WebAudio backend.
   window.__MUSE_HEADLESS__ = {
+    renderProject,
+    analyzeProject,
     constants,
     timeline,
     LoudnessMeter,
