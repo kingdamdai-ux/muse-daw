@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseSfz } from '../src/audio/instruments/sfz.js';
+import { createSfzPatch, parseSfz } from '../src/audio/instruments/sfz.js';
 import { PatchResolver } from '../mcp/backends/backend-interface.mjs';
 
 test('SFZ inherits mappings and preserves paths with spaces', () => {
@@ -34,4 +34,43 @@ test('MCP resolves the same SFZ demo asset that it advertises', () => {
   const [patch] = resolver.search({ query: 'sfz-demo', kind: 'instrument' });
   assert.equal(patch.asset.kind, 'sfz');
   assert.deepEqual(resolver.resolve({ patchId: patch.patchId }).asset, patch.asset);
+});
+
+test('SFZ players isolate round robin state and schedule release and choke voices', () => {
+  const scheduled = [];
+  const context = {
+    createBufferSource() {
+      const voice = {
+        playbackRate: {},
+        connect: node => node,
+        start(at) { scheduled.push({ name: this.buffer.name, at, stops: this.stops }); },
+        stops: [],
+        stop(at) { this.stops.push(at); },
+      };
+      return voice;
+    },
+    createGain: () => ({
+      connect() {},
+      gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} },
+    }),
+  };
+  const regions = parseSfz(`
+    <group> key=46 off_by=1 seq_length=2 loop_mode=one_shot
+    <region> sample=first.wav seq_position=1
+    <region> sample=second.wav seq_position=2
+    <group> key=42 group=1
+    <region> sample=closed.wav ampeg_release=0.05
+    <region> sample=release.wav trigger=release
+  `).map(region => ({ ...region, buffer: { name: region.sample, duration: 2 } }));
+  const patch = createSfzPatch(regions);
+  const play = patch.createPlayer(context);
+  play({}, 46, 0, 0.1, 90);
+  play({}, 46, 0.2, 0.1, 90);
+  play({}, 42, 0.5, 0.125, 90);
+  patch.createPlayer(context)({}, 46, 1, 0.1, 90);
+  assert.deepEqual(scheduled.map(({ name, at }) => [name, at]), [
+    ['first.wav', 0], ['second.wav', 0.2], ['closed.wav', 0.5], ['release.wav', 0.625], ['first.wav', 1],
+  ]);
+  assert.deepEqual(scheduled.slice(0, 3).map(({ stops }) => stops), [[0.505], [0.505], [0.675]]);
+  assert.throws(() => parseSfz('<region> sample=x.wav seq_length=2 seq_position=3'), /sequence position/);
 });

@@ -100,6 +100,37 @@ test('MCP renders SFZ velocity layers to master and stems', { timeout: 60000 }, 
   const stemPath = join(directory, 'velocity-stems.zip');
   await call('audio_export', { outputPath: stemPath, format: 'wav24_48k', stems: true });
   assert.equal((await readFile(stemPath)).readUInt32LE(0), 0x04034b50);
+
+  await t.test('the bundled drum kit switches recordings and repeats the same render', async () => {
+    await call('project_manage', { action: 'create' });
+    const { sounds: [kit] } = await call('catalog_search_sounds', { query: 'sfz-acoustic-kit', kind: 'drum' });
+    const { trackId } = await call('track_configure', {
+      action: 'add', kind: kit.trackKind, instrument: { patchId: kit.patchId },
+    });
+    await call('clip_write', {
+      trackId, startBar: 1, endBar: 1,
+      notes: [1, 2, 3].map(beat => ({ bar: 1, beat, pitch: 36, velocity: 100, durationBeats: 0.25 })),
+    });
+    const first = join(directory, 'kit.wav');
+    const repeated = join(directory, 'kit-again.wav');
+    await call('audio_export', { outputPath: first, format: 'wav24_48k' });
+    await call('audio_export', { outputPath: repeated, format: 'wav24_48k' });
+    const kitWav = await readFile(first);
+    const repeatedWav = await readFile(repeated);
+    assertWav(kitWav, { bits: 24 });
+    assert.equal(kitWav.length, repeatedWav.length);
+    let largestDifference = 0;
+    for (let offset = 44; offset < kitWav.length; offset += 3) {
+      largestDifference = Math.max(largestDifference, Math.abs(kitWav.readIntLE(offset, 3) - repeatedWav.readIntLE(offset, 3)));
+    }
+    assert.ok(largestDifference <= 8, 'PCM difference in least significant bits: ' + largestDifference);
+    assert.notDeepEqual(kitWav.subarray(44, 44 + 2400 * 6),
+      kitWav.subarray(44 + 24000 * 6, 44 + 26400 * 6));
+    await call('track_configure', {
+      action: 'update', trackId, instrument: { patchId: kit.patchId, assetId: 'missing' },
+    });
+    await assert.rejects(call('audio_analyze_mix', { includeStems: false }), /sfz-acoustic-kit.*Missing SFZ asset/);
+  });
 });
 
 test('MCP stdio composes, measures, revises, compares and exports an eight-bar mix', { timeout: 180000 }, async t => {
@@ -127,7 +158,7 @@ test('MCP stdio composes, measures, revises, compares and exports an eight-bar m
   const { busId } = await call('bus_configure', { kind: 'group', name: 'Rhythm' });
   const ids = [];
   for (const { query, kind, name, role, notes } of [
-    { query: 'drum', kind: 'drum', name: 'Drums', role: 'rhythm_drums', notes: [36, 38, 36, 38] },
+    { query: 'built-in drum kit', kind: 'drum', name: 'Drums', role: 'rhythm_drums', notes: [36, 38, 36, 38] },
     { query: 'bass', kind: 'instrument', name: 'Bass', role: 'sub_bass', notes: [33, 33, 36, 31] },
     { query: 'grand piano', kind: 'instrument', name: 'Piano', role: 'harmony', notes: [57, 60, 64, 69] },
   ]) {

@@ -2608,6 +2608,7 @@ function wavDuration(project, tracks, loop = null){
     }
   });
   var tail = 2.5;
+  for (const track of tracks) tail = Math.max(tail, project.instrumentPatches?.get(track)?.tailSeconds ?? 0);
   function hasSend(key){
     return tracks.some(function(track){
       if (track.frozen) return false;
