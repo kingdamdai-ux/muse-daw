@@ -44,6 +44,12 @@ IR v2の `assets` に `kind: "sfz"` の素材を置き、トラックの `instru
 
 `catalog_search_sounds` の `kind: "ir"` で `openair-patrington` を検索できます。`bus_configure` で `kind: "aux"` のバスを作成し、`inserts` に `{ "id": "room", "type": "reverb", "enabled": true, "preset": "openair-patrington" }` を指定します。返されたバスIDへ `mixer_set_channel` の `sends` から送ると、WAVに教会の残響が入ります。[実測IRの出典](assets/ir/openair-patrington/SOURCES.md)
 
+### WASM FMシンセ
+
+`track_configure` の `instrument.patchId` に `wasm-fm-keys` を指定します。`instrument.params` の `ratio`、`modulationIndex`、`attackMs`、`releaseMs` で音色を変えられます。既定値と範囲は `catalog_search_sounds` から取得できます。
+
+FM音源はWASMを同梱しています。ソースを編集した際は、リポジトリ直下で `npm exec --yes --package=wabt@1.0.39 -- wat2wasm assets/instruments/wasm-fm-keys/fm.wat -o assets/instruments/wasm-fm-keys/fm.wasm` を実行して更新します。
+
 ## アーキテクチャ・設計ドキュメント
 
 - [docs/architecture.md](docs/architecture.md): 4層アーキテクチャ（Core / Route A WebAudio / UI / MCP）および将来のネイティブエンジン（Route B）を見据えた設計ロードマップ

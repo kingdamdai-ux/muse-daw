@@ -1,6 +1,7 @@
 import { findRouteAPatch } from '../../core/patch-catalog.js';
 import { findLegacyAuxBus } from '../../core/migrate-v1.js';
 import { createSfzPatch, parseSfz } from './sfz.js';
+import { createWasmFmPatch } from './wasm-fm.js';
 
 const rootUrl = new URL('../../../', import.meta.url);
 const assetsUrl = new URL('assets/', rootUrl);
@@ -44,6 +45,7 @@ export async function prepareRouteAReverb(project, sampleRate) {
 export async function prepareRouteAPatches(project, tracks) {
   const prepared = new Map();
   const patchCache = new Map();
+  const wasmCache = new Map();
   const sampleCache = new Map();
   let decoder;
   function loadSample(url) {
@@ -64,16 +66,25 @@ export async function prepareRouteAPatches(project, tracks) {
     }))));
   }
   for (const [index, track] of project.tracks.entries()) {
-    if (track.kind !== 'instrument') continue;
-    const { patchId, assetId } = track.instrument;
+    const { patchId, assetId, params } = track.instrument;
     const catalogAsset = findRouteAPatch(patchId)?.asset;
     const asset = assetId === undefined ? catalogAsset : project.assets?.[assetId];
-    if (asset?.kind !== 'sfz' && catalogAsset?.kind !== 'sfz') continue;
+    const type = catalogAsset?.kind === 'wasm-module' ? 'wasm-module'
+      : catalogAsset?.kind === 'sfz' || asset?.kind === 'sfz' ? 'sfz' : null;
+    if (!type) continue;
     try {
-      if (asset?.kind !== 'sfz') throw new Error('Missing SFZ asset: ' + assetId);
+      if (track.kind !== 'instrument') throw new Error('Expected an instrument track');
+      if (asset?.kind !== type) throw new Error('Missing ' + (type === 'sfz' ? 'SFZ' : 'WASM') + ' asset: ' + assetId);
       const url = assetUrl(asset.uri);
-      if (!patchCache.has(url.href)) patchCache.set(url.href, loadSfz(url));
-      prepared.set(tracks[index], await patchCache.get(url.href));
+      if (type === 'sfz') {
+        if (!patchCache.has(url.href)) patchCache.set(url.href, loadSfz(url));
+        prepared.set(tracks[index], await patchCache.get(url.href));
+      } else {
+        if (!wasmCache.has(url.href)) {
+          wasmCache.set(url.href, loadAsset(url).then(file => file.arrayBuffer()).then(bytes => WebAssembly.compile(bytes)));
+        }
+        prepared.set(tracks[index], createWasmFmPatch(await wasmCache.get(url.href), params));
+      }
     } catch (error) {
       throw new Error('Could not load patch "' + patchId + '": ' + error.message, { cause: error });
     }

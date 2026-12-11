@@ -332,3 +332,79 @@ test('MCP stdio composes, measures, revises, compares and exports an eight-bar m
   assert.equal(restored.tracks[1].channel.gainDb, 0);
   assert.ok((await readdir(directory)).every(name => !name.endsWith('.tmp')));
 });
+
+test('M3: MCP saves, restores, analyzes and exports an eight-bar mix with bundled assets', { timeout: 120000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'muse-daw-m3-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create', title: 'Route A sound check' });
+  await call('arrangement_set_structure', { totalBars: 8, initialBpm: 120 });
+  const { sounds: [kit] } = await call('catalog_search_sounds', { kind: 'drum', query: 'sfz-acoustic-kit' });
+  const { sounds: [synth] } = await call('catalog_search_sounds', { kind: 'instrument', query: 'wasm-fm-keys' });
+  const { sounds: [room] } = await call('catalog_search_sounds', { kind: 'ir', query: 'openair-patrington' });
+  const { trackId: drumId } = await call('track_configure', {
+    action: 'add', kind: kit.trackKind, name: 'Acoustic Kit', role: 'drums', instrument: { patchId: kit.patchId },
+  });
+  const { trackId: fmId } = await call('track_configure', {
+    action: 'add', name: 'FM Keys', role: 'harmony', instrument: { patchId: synth.patchId, params: { ratio: 3 } },
+  });
+  const { busId } = await call('bus_configure', {
+    kind: 'aux', name: 'Patrington', gainDb: -10,
+    inserts: [{ id: 'room', type: 'reverb', enabled: true, preset: room.patchId }],
+  });
+  await call('mixer_set_channel', { trackId: drumId, gainDb: -5, sends: [{ busId, gainDb: -12 }] });
+  await call('mixer_set_channel', { trackId: fmId, gainDb: -8, sends: [{ busId, gainDb: -6 }] });
+  await call('clip_write', {
+    trackId: drumId, startBar: 1, endBar: 8,
+    notes: Array.from({ length: 8 }, (_, bar) => [36, 38, 46, 42].map((pitch, beat) => ({
+      bar: bar + 1, beat: beat + 1, pitch, durationBeats: 0.25, velocity: [98, 85, 58, 75][beat],
+    }))).flat(),
+  });
+  await call('clip_write', {
+    trackId: fmId, startBar: 1, endBar: 8,
+    notes: Array.from({ length: 8 }, (_, bar) => [60, 64, 67].map(pitch => ({
+      bar: bar + 1, beat: 1, pitch: pitch + [0, -3, 2, -5][bar % 4], durationBeats: 2, velocity: 82,
+    }))).flat(),
+  });
+  const path = join(directory, 'sound-check.json');
+  await call('project_manage', { action: 'save', path });
+  await call('project_manage', { action: 'create' });
+  const restored = await call('project_manage', { action: 'load', path });
+  assert.equal(restored.transport.totalBars, 8);
+  assert.deepEqual(restored.tracks.map(track => track.instrument.patchId), [kit.patchId, synth.patchId]);
+  assert.equal(restored.tracks[1].instrument.params.ratio, 3);
+  assert.equal(restored.buses[0].inserts[0].preset, room.patchId);
+
+  let report;
+  try {
+    report = await call('audio_analyze_mix', { includeStems: true });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    t.skip(error.message);
+    return;
+  }
+  assert.equal(report.range.endBar, 8);
+  assert.ok(report.range.durationSec > 16);
+  assert.equal(Object.keys(report.master.bandRmsDbfs).length, 7);
+  assert.ok(Number.isFinite(report.master.integratedLufs));
+  assert.deepEqual(report.stems.map(stem => stem.trackId), [drumId, fmId]);
+  assert.ok(report.stems.every(stem => Number.isFinite(stem.integratedLufs)));
+
+  const outputPath = join(directory, 'master.wav');
+  await call('audio_export', { outputPath, format: 'wav24_48k' });
+  assertWav(await readFile(outputPath), { bits: 24 });
+  const stemPath = join(directory, 'stems.zip');
+  const exported = await call('audio_export', { outputPath: stemPath, format: 'wav24_48k', stems: true });
+  assert.deepEqual(exported.stems.map(stem => stem.trackId), [drumId, fmId]);
+  const zip = await readFile(stemPath);
+  let offset = 0;
+  for (const name of ['1_Acoustic Kit.wav', '2_FM Keys.wav']) {
+    assert.equal(zip.readUInt32LE(offset), 0x04034b50);
+    const size = zip.readUInt32LE(offset + 18);
+    const data = offset + 30 + zip.readUInt16LE(offset + 26);
+    assert.equal(zip.toString('utf8', offset + 30, data), name);
+    assertWav(zip.subarray(data, data + size), { bits: 24 });
+    offset = data + size;
+  }
+  assert.equal(zip.readUInt16LE(zip.length - 12), 2);
+});
