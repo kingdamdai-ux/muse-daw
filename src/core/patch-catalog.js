@@ -1,0 +1,26 @@
+import {
+  DRUM_PITCH, DRUMS, INSTRUMENT_CONTROLS, INSTRUMENT_PRESETS, WIND_CONTROLS, WIND_PRESETS,
+} from './constants.js';
+
+const waveforms = ['sine', 'triangle', 'square', 'sawtooth'];
+export const routeAPatches = [
+  { patchId: 'sfz-demo', kind: 'instrument', category: 'sampler', name: 'SFZ Velocity Demo',
+    asset: { kind: 'sfz', uri: 'assets/instruments/sfz-demo/instrument.sfz' } },
+  { patchId: 'drum-kit', kind: 'drum', category: 'drums', name: 'Built-in Drum Kit',
+    notes: DRUMS.map(({ id, label }) => ({ id, label, pitch: DRUM_PITCH[id] })) },
+  { patchId: 'synth-bass', kind: 'instrument', category: 'bass', name: 'Synth Bass' },
+  ...waveforms.map(waveform => ({
+    patchId: `basic-${waveform}`, kind: 'instrument', category: 'synth', name: `${waveform} Synth`,
+    parameters: { waveform: { enum: waveforms }, octave: { enum: [-1, 0, 1] } },
+  })),
+  ...Object.entries(INSTRUMENT_PRESETS).map(([patchId, { name, pack, tone }]) => ({
+    patchId, kind: 'instrument', category: pack, name, defaults: tone, parameters: INSTRUMENT_CONTROLS,
+  })),
+  ...Object.entries(WIND_PRESETS).map(([patchId, { name, tone }]) => ({
+    patchId, kind: 'instrument', category: 'wind', name, defaults: tone, parameters: WIND_CONTROLS,
+  })),
+];
+
+export function findRouteAPatch(patchId) {
+  return routeAPatches.find(entry => entry.patchId === patchId);
+}

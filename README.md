@@ -32,6 +32,12 @@ Codex CLI では `codex mcp add muse-daw -- node /path/to/muse-daw/mcp/server.mj
 - `audio_analyze_mix` は LUFS、True Peak、7 帯域 RMS などを返します。測定できない値は JSON の `null` です。`audio_ab_compare` の差分は現在値からスナップショット値を引いた値です。
 - `audio_export` の `outputPath` には保存先の絶対パスを指定します。WAV／FLAC／MP3 で `stems: true` を指定すると ZIP、`format: "midi"` では標準 MIDI ファイルを書き出します。
 
+### SFZ音源
+
+`catalog_search_sounds` で `sfz-demo` を検索し、`track_configure` の `instrument.patchId` に指定します。同じ音程でもベロシティ1〜63と64〜127で別の音が鳴ります。デモは合成したC4のWAVを使い、MIDIノート48〜84をカバーします。
+
+IR v2の `assets` に `kind: "sfz"` の素材を置き、トラックの `instrument.assetId` から参照することもできます。SFZとWAVは静的配信の `assets/` 以下に配置します。ローダーは `<control>`、`<global>`、`<group>`、`<region>` と、パス、音程、ベロシティの指定に対応します。
+
 ## アーキテクチャ・設計ドキュメント
 
 - [docs/architecture.md](docs/architecture.md): 4層アーキテクチャ（Core / Route A WebAudio / UI / MCP）および将来のネイティブエンジン（Route B）を見据えた設計ロードマップ

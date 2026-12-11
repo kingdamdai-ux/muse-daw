@@ -605,6 +605,8 @@ function activePlugin(project, definitions, id){
 }
 
 function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false){
+  const instrumentPlayer = g.instrumentPlayers.get(track);
+  if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity);
   var plugin = g.getPlugin(track.pluginInstrument);
   if (plugin){
     try { return playPluginVoice(c, plugin, dest, midi, time, duration, velocity); }
@@ -757,6 +759,10 @@ function usesMasterBus(project, routing){
 }
 
 function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = false, renderPlugins = null, hooks = {}){
+  const instrumentPlayers = new Map();
+  for (const [track, patch] of project.instrumentPatches ?? []) {
+    if (project.tracks.includes(track)) instrumentPlayers.set(track, patch.createPlayer(c));
+  }
   function getPlugin(id){
     return renderPlugins ? renderPlugins.definitions.get(id) : activePlugin(project, hooks.getPluginDefinitions?.(), id);
   }
@@ -1228,7 +1234,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   }
   syncTracks();
   applyFx();
-  return { inputs: inputs, hooks, getPlugin, onPluginError, syncTracks: syncTracks, syncFolderMix: syncFolderMix, applyFx: applyFx,
+  return { inputs: inputs, hooks, getPlugin, onPluginError, instrumentPlayers, syncTracks: syncTracks, syncFolderMix: syncFolderMix, applyFx: applyFx,
            setInsertErrorHandler(handler){ onInsertError = handler; },
            enableTrackInserts(){
              insertsReady = true;

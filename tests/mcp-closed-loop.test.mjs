@@ -56,6 +56,52 @@ function assertWav(bytes, { rate = 48000, bits, encoding = 1 }) {
   assert.ok(bytes.subarray(44).some(byte => byte !== 0));
 }
 
+function tonePower(wav, frequency, start, count) {
+  let real = 0, imaginary = 0;
+  for (let frame = 0; frame < count; frame++) {
+    const sample = wav.readIntLE(44 + 6 * (start + frame), 3);
+    const phase = 2 * Math.PI * frequency * frame / 48000;
+    real += sample * Math.cos(phase);
+    imaginary += sample * Math.sin(phase);
+  }
+  return real * real + imaginary * imaginary;
+}
+
+test('MCP renders SFZ velocity layers to master and stems', { timeout: 60000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'muse-daw-sfz-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create' });
+  const { sounds: [patch] } = await call('catalog_search_sounds', { query: 'sfz-demo' });
+  const { trackId } = await call('track_configure', { action: 'add', instrument: { patchId: patch.patchId } });
+  await call('clip_write', {
+    trackId, startBar: 1, endBar: 1,
+    notes: [
+      { bar: 1, beat: 1, pitch: 60, durationBeats: 0.8, velocity: 63 },
+      { bar: 1, beat: 2, pitch: 60, durationBeats: 0.8, velocity: 64 },
+    ],
+  });
+  let report;
+  try {
+    report = await call('audio_analyze_mix', { includeStems: true });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    t.skip(error.message);
+    return;
+  }
+  assert.equal(report.stems[0].trackId, trackId);
+  assert.ok(Number.isFinite(report.stems[0].integratedLufs));
+  const outputPath = join(directory, 'velocity.wav');
+  await call('audio_export', { outputPath, format: 'wav24_48k' });
+  const wav = await readFile(outputPath);
+  assertWav(wav, { bits: 24 });
+  assert.ok(tonePower(wav, 261.625565, 2400, 12000) > 10 * tonePower(wav, 523.25113, 2400, 12000));
+  assert.ok(tonePower(wav, 523.25113, 26400, 12000) > 4 * tonePower(wav, 261.625565, 26400, 12000));
+  const stemPath = join(directory, 'velocity-stems.zip');
+  await call('audio_export', { outputPath: stemPath, format: 'wav24_48k', stems: true });
+  assert.equal((await readFile(stemPath)).readUInt32LE(0), 0x04034b50);
+});
+
 test('MCP stdio composes, measures, revises, compares and exports an eight-bar mix', { timeout: 180000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'muse-daw-mcp-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
