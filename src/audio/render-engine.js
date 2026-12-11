@@ -1183,7 +1183,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   function applyFx(){
     if (reverbPreset !== project.reverbPreset){
       reverbPreset = project.reverbPreset;
-      verb.buffer = impulseResponse(c, reverbPreset);
+      verb.buffer = project.reverbImpulse ?? impulseResponse(c, reverbPreset);
     }
     verbWet.gain.value = project.reverbEnabled ? project.reverbMix * 0.9 : 0;
     var legacy = project.delayDivision === 'legacy';
@@ -2607,8 +2607,9 @@ function wavDuration(project, tracks, loop = null){
       });
     }
   });
-  var tail = 2.5;
-  for (const track of tracks) tail = Math.max(tail, project.instrumentPatches?.get(track)?.tailSeconds ?? 0);
+  let instrumentTail = 0;
+  for (const track of tracks) instrumentTail = Math.max(instrumentTail, project.instrumentPatches?.get(track)?.tailSeconds ?? 0);
+  var tail = Math.max(2.5, instrumentTail);
   function hasSend(key){
     return tracks.some(function(track){
       if (track.frozen) return false;
@@ -2623,7 +2624,10 @@ function wavDuration(project, tracks, loop = null){
     });
   }
   if (project.reverbEnabled && project.reverbMix > 0 && hasSend('reverbSend')){
-    tail = Math.max(tail, REVERB_PRESETS[project.reverbPreset].duration);
+    const reverbTail = project.reverbImpulse
+      ? project.reverbImpulse.duration + instrumentTail
+      : REVERB_PRESETS[project.reverbPreset].duration;
+    tail = Math.max(tail, reverbTail);
   }
   if (project.delayEnabled && project.delayMix > 0 && hasSend('delaySend')){
     tail = Math.max(tail, delayTail(delaySeconds(project), project.delayFeedback));
@@ -2645,9 +2649,13 @@ function wavDuration(project, tracks, loop = null){
   return duration;
 }
 
+function wavSampleRate(project, routing = 'mix'){
+  return routing !== 'freeze' && routing !== 'analysis' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
+}
+
 async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null, triggers = tracks,
     renderPlugins = null, yieldDuringScheduling = false){
-  var sr = routing !== 'freeze' && routing !== 'analysis' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
+  var sr = wavSampleRate(project, routing);
   var settings = project.mastering ?? DEFAULT_MASTERING;
   var useMaximizer = usesMasterBus(project, routing) && settings.maximizer.enabled;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
@@ -2846,5 +2854,6 @@ export {
   validateAudioNoteEdits,
   validateTempoMap,
   wavDuration,
+  wavSampleRate,
   writeTrackEvent,
 };

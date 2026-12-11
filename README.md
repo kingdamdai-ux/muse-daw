@@ -40,6 +40,10 @@ IR v2の `assets` に `kind: "sfz"` の素材を置き、トラックの `instru
 
 実録の `sfz-acoustic-kit` は `kind: "drum"` で検索でき、`track_configure` では検索結果の `trackKind: "instrument"` を使用します。MIDIノート36（キック）、38（スネア）、42（閉ハイハット）、45（ロータム）、46（開ハイハット）に対応します。ラウンドロビンは同じ小節範囲を再レンダリングすると再現されます。閉ハイハットは開ハイハットの余韻を止めます。[収録素材の出典](assets/instruments/sfz-acoustic-kit/SOURCES.md)
 
+### 実測リバーブ
+
+`catalog_search_sounds` の `kind: "ir"` で `openair-patrington` を検索できます。`bus_configure` で `kind: "aux"` のバスを作成し、`inserts` に `{ "id": "room", "type": "reverb", "enabled": true, "preset": "openair-patrington" }` を指定します。返されたバスIDへ `mixer_set_channel` の `sends` から送ると、WAVに教会の残響が入ります。[実測IRの出典](assets/ir/openair-patrington/SOURCES.md)
+
 ## アーキテクチャ・設計ドキュメント
 
 - [docs/architecture.md](docs/architecture.md): 4層アーキテクチャ（Core / Route A WebAudio / UI / MCP）および将来のネイティブエンジン（Route B）を見据えた設計ロードマップ

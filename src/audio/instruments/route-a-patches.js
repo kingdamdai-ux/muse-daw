@@ -1,4 +1,5 @@
 import { findRouteAPatch } from '../../core/patch-catalog.js';
+import { findLegacyAuxBus } from '../../core/migrate-v1.js';
 import { createSfzPatch, parseSfz } from './sfz.js';
 
 const rootUrl = new URL('../../../', import.meta.url);
@@ -16,6 +17,27 @@ async function loadAsset(url) {
   const response = await fetch(url, { redirect: 'error' });
   if (!response.ok) throw new Error('HTTP ' + response.status + ' loading ' + url.pathname);
   return response;
+}
+
+export async function prepareRouteAReverb(project, sampleRate) {
+  const bus = findLegacyAuxBus(project, 'reverb');
+  const effect = bus?.inserts?.find(insert => insert.type === 'reverb');
+  if (!effect) return null;
+  const catalogAsset = findRouteAPatch(effect.preset)?.asset;
+  if (effect.assetId === undefined && catalogAsset?.kind !== 'audio-ir') return null;
+  if (bus.mute || !effect.enabled) return { reverbEnabled: false };
+  const asset = effect.assetId === undefined ? catalogAsset : project.assets?.[effect.assetId];
+  const name = effect.assetId ?? effect.preset;
+  try {
+    if (asset?.kind !== 'audio-ir') throw new Error('Missing audio-ir asset');
+    const response = await loadAsset(assetUrl(asset.uri));
+    const context = new OfflineAudioContext(1, 1, sampleRate);
+    const reverbImpulse = await context.decodeAudioData(await response.arrayBuffer());
+    if (reverbImpulse.numberOfChannels > 2) throw new Error('Expected a mono or stereo impulse response');
+    return { reverbEnabled: true, reverbImpulse };
+  } catch (error) {
+    throw new Error('Could not load reverb IR "' + name + '": ' + error.message, { cause: error });
+  }
 }
 
 /** Prepare only opt-in patches. Runtime data stays out of the IR and V1 snapshots. */

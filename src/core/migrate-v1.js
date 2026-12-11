@@ -453,6 +453,11 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   };
 }
 
+export function findLegacyAuxBus(doc, type){
+  return doc.buses?.find(bus => bus.kind === 'aux' && bus.id === type) ??
+    doc.buses?.find(bus => bus.kind === 'aux' && bus.inserts?.some(insert => insert.type === type));
+}
+
 function fromMix(doc){
   const result = { master: gain(doc.master.gainDb) };
   if (doc.master.quality) result.quality = legacyQuality(doc.master.quality);
@@ -468,8 +473,7 @@ function fromMix(doc){
   }
   const busIds = {};
   for (const type of Object.values(SENDS)){
-    const bus = doc.buses?.find(item => item.kind === 'aux' && item.id === type) ??
-      doc.buses?.find(item => item.kind === 'aux' && item.inserts?.some(insert => insert.type === type));
+    const bus = findLegacyAuxBus(doc, type);
     busIds[type] = bus?.id ?? type;
     if (!bus) continue;
     const insert = bus.inserts?.find(item => item.type === type);

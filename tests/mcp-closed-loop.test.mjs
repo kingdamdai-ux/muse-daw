@@ -131,6 +131,36 @@ test('MCP renders SFZ velocity layers to master and stems', { timeout: 60000 }, 
     });
     await assert.rejects(call('audio_analyze_mix', { includeStems: false }), /sfz-acoustic-kit.*Missing SFZ asset/);
   });
+
+  await t.test('measured reverb is audible after the arrangement and extends the WAV', async () => {
+    await call('project_manage', { action: 'create' });
+    const { sounds: [room] } = await call('catalog_search_sounds', { query: 'openair-patrington', kind: 'ir' });
+    const { trackId } = await call('track_configure', {
+      action: 'add', instrument: { patchId: 'sfz-demo' },
+    });
+    await call('clip_write', {
+      trackId, startBar: 1, endBar: 1,
+      notes: [{ bar: 1, beat: 4, pitch: 60, velocity: 100, durationBeats: 0.5 }],
+    });
+    const dryPath = join(directory, 'dry.wav');
+    const wetPath = join(directory, 'patrington.wav');
+    await call('audio_export', { outputPath: dryPath, format: 'wav16' });
+    const { busId } = await call('bus_configure', {
+      kind: 'aux', gainDb: 0, inserts: [{ id: 'room', type: 'reverb', enabled: true, preset: room.patchId }],
+    });
+    await call('mixer_set_channel', { trackId, sends: [{ busId, gainDb: 0 }] });
+    await call('audio_export', { outputPath: wetPath, format: 'wav16' });
+    const dry = await readFile(dryPath);
+    const wet = await readFile(wetPath);
+    assertWav(wet, { rate: 44100, bits: 16 });
+    assert.ok(wet.length > dry.length + 2 * 44100 * 4);
+    assert.ok(dry.subarray(44 + 2 * 44100 * 4).every(byte => byte === 0));
+    assert.ok(wet.subarray(44 + 2 * 44100 * 4).some(byte => byte !== 0));
+    const report = await call('audio_analyze_mix', { includeStems: false });
+    assert.equal(report.range.sampleRate, 48000);
+    assert.ok(report.range.durationSec >= 7.9);
+    assert.ok(Number.isFinite(report.master.integratedLufs));
+  });
 });
 
 test('MCP stdio composes, measures, revises, compares and exports an eight-bar mix', { timeout: 180000 }, async t => {
