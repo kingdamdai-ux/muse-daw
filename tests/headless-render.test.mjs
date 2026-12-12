@@ -5,7 +5,7 @@ import { BrowserUnavailableError, launchChromium } from '../tools/chromium.mjs';
 
 import { createDevServer } from '../tools/dev-server.mjs';
 import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
-import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
+import { createEmptyProjectV2, validateProjectV2 } from '../src/core/schema-v2.js';
 
 async function launchBrowser() {
   try {
@@ -15,6 +15,82 @@ async function launchBrowser() {
     return null;
   }
 }
+
+test('browser imports, stores in history and exports an IR v2 arrangement through 128 bars', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No headless Chromium/Chrome binary available in this environment');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await browser.close();
+    server.close();
+  });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+  const project = createEmptyProjectV2({ title: 'Full arrangement', totalBars: 32 });
+  project.meta.genre = 'jazz';
+  project.meta.mixTarget = { targetLufs: -16 };
+  project.assets = { recorded: { kind: 'audio', uri: './assets/instruments/sfz-demo/soft.wav' } };
+  const room = { id: 'room', type: 'reverb', preset: 'fdn-room', enabled: true,
+    params: { decaySec: 2.75, dampingHz: 5100, preDelayMs: 30 } };
+  project.buses = [{ id: 'space', name: 'Room', kind: 'aux', gainDb: -12, pan: 0, inserts: [room] }];
+  for (const [i, patchId] of ['sfz-acoustic-kit', 'sfz-grand-piano', 'wasm-fm-keys', 'audio-sample'].entries()){
+    const id = 'clip-' + i;
+    const audio = i === 3;
+    const channel = { gainDb: -6, pan: 0, mute: false, solo: false, sends: [{ busId: 'space', gainDb: -9 }] };
+    if (i === 1) channel.inserts = [{ id: 'piano-dynamics', type: 'vca-compressor', enabled: true,
+      params: { thresholdDb: -26, ratio: 9 } }];
+    const offset = (project.transport.totalBars - 1) * 3840 + 19;
+    project.tracks.push({
+      id: 'part-' + i, name: i === 1 ? 'Grand piano' : patchId, kind: audio ? 'audio' : 'instrument',
+      ...(i === 1 && { role: 'harmony' }), channel,
+      instrument: { patchId, ...(i === 2 && { params: { ratio: 3.5, releaseMs: 250 } }) },
+      clips: [{ id, startTick: offset, durationTicks: 960, ...(audio
+        ? { audioAssetId: 'recorded' }
+        : { notes: [{ id: 'last-' + i, tick: 161, duration: 721, pitch: i === 0 ? 38 : 60 + i, velocity: 88 }] }) }],
+    });
+  }
+  async function load(data = validateProjectV2(project)) {
+    await page.setInputFiles('#projectFile', { name: 'arrangement.muse.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(data)) });
+    await page.waitForFunction(() => /インポートしました|インポートに失敗/.test(
+      document.getElementById('projectFileStatus').textContent));
+    assert.match(await page.locator('#projectFileStatus').textContent(), /インポートしました/);
+    assert.equal(await page.locator('#stepCount').inputValue(), String(project.transport.totalBars * 16));
+  }
+  async function exported(selector = '#btnProjectExportV2'){
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), page.click(selector)]);
+    return JSON.parse(await fs.readFile(await download.path(), 'utf8'));
+  }
+  async function verify(){
+    const restored = validateProjectV2(await exported());
+    assert.equal(restored.transport.totalBars, project.transport.totalBars);
+    assert.deepEqual(restored.meta, project.meta);
+    assert.deepEqual(restored.assets, project.assets);
+    assert.deepEqual(restored.tracks, project.tracks);
+    assert.deepEqual(restored.buses, project.buses);
+  }
+  await load();
+  await verify();
+  const v1 = await exported('#btnProjectExport');
+  assert.equal(v1.stepCount, 512);
+  assert.ok(v1.tracks[3].sample.data.startsWith('UklGR'));
+  await page.click('#btnUndo');
+  await page.click('#btnRedo');
+  await verify();
+  await load(v1);
+  await verify();
+  project.transport.totalBars = 128;
+  for (const track of project.tracks) track.clips[0].startTick += (128 - 32) * 3840;
+  await load();
+  await verify();
+  assert.deepEqual(errors, []);
+});
 
 test('live WASM FM releases held notes and plays scheduled notes after silence', async t => {
   const browser = await launchBrowser();

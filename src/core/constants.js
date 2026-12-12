@@ -7,7 +7,8 @@ export const DEFAULT_DRUM_CHANCE = 100;
 export const MAX_HAT_HITS = 4;
 export const DEFAULT_STEPS = 16;
 export const LEGACY_MAX_STEPS = 32;
-export const MAX_STEPS = 16 * DEFAULT_STEPS;
+export const LEGACY_V1_MAX_STEPS = 256;
+export const MAX_STEPS = 128 * DEFAULT_STEPS;
 
 // V1 compatibility: 1 beat = 12 ticks (16th notes = 3 ticks, 8th triplets = 4 ticks).
 // V2_PPQN (960) is an exact 80x integer multiple of TICKS_PER_BEAT (12).
