@@ -8,7 +8,6 @@ import { AudioBackendAdapter } from './backend-interface.mjs';
 import { analyzeClapRender } from './clap-analysis.mjs';
 import { prepareClapRender, selectClapTracks } from './clap-render.mjs';
 import { finishZip, zipEntry } from '../../src/audio/stem-zip.js';
-
 import { ClapPatchResolver } from './clap-catalog.mjs';
 
 export { ClapPatchResolver };
@@ -71,8 +70,7 @@ export class ClapBackend extends AudioBackendAdapter {
     if (options.includeMasking) throw new Error('CLAP analysis does not support masking');
     return this.#runExclusive(() => analyzeClapRender(options, async (request, dir) => {
       const plan = prepareClapRender(request);
-      const plugin = await this.patchResolver.resolve(request.project.tracks[0].instrument);
-      if (!plugin) throw new Error('Unregistered CLAP patch');
+      const plugin = await this.patchResolver.bindPlan(request.project, plan);
       return this.#renderFiles(request.project, plan, plugin, request.outputPath, dir);
     }));
   }
@@ -95,9 +93,7 @@ export class ClapBackend extends AudioBackendAdapter {
   async #render(options) {
     const { outputPath, format, project } = options;
     const plan = prepareClapRender(options);
-    const plugin = await this.patchResolver.resolve(project.tracks[0].instrument);
-    if (!plugin) throw new Error('Unregistered CLAP patch');
-    await this.patchResolver.checkOutputPath(outputPath, plugin.path, this.#command[0]);
+    const plugin = await this.patchResolver.bindPlan(project, plan, outputPath, this.#command[0]);
     const temporaryPath = resolve(outputPath) + '.' + randomUUID() + '.tmp';
     try {
       let metadata;

@@ -5,6 +5,7 @@ const sampleRate = 48000;
 const bpm = 120;
 const framesPerTick = sampleRate * 60 / (bpm * V2_PPQN);
 export const referencePatch = 'basic-sine';
+export const surgeIds = ['synth-bass', 'synth-chords', 'synth-lead', 'synth-pad'];
 
 function requireSupport(condition, feature) {
   if (!condition) throw new Error('CLAP render requires ' + feature);
@@ -60,10 +61,11 @@ export function selectClapTracks(tracks) {
 
 function prepareTrack(project, track, totalTicks, inMix) {
   const { patchId, params, assetId, articulation } = track.instrument;
-  requireSupport(patchId === referencePatch && assetId === undefined && articulation === undefined &&
-    Object.entries(params ?? {}).every(([name, value]) =>
-      (name === 'waveform' && value === 'sine') || (name === 'octave' && value === 0)),
-    'basic-sine with default settings');
+  const reference = patchId === referencePatch;
+  requireSupport((reference || surgeIds.includes(patchId)) && assetId === undefined && articulation === undefined &&
+    Object.entries(params ?? {}).every(([name, value]) => reference &&
+      ((name === 'waveform' && value === 'sine') || (name === 'octave' && value === 0))),
+    'basic-sine or a registered Surge patch with default settings');
   checkMix(project, track);
   return {
     trackGainDb: track.channel.gainDb, pan: track.channel.pan, inMix,
@@ -88,6 +90,9 @@ export function prepareClapRender({ project, format, startBar = 1, endBar, stems
   const channels = tracks.map((track, i) => prepareTrack(project, track, totalTicks, selection[i].inMix));
   const common = { sampleRate, blockSize: 512, frames: totalTicks * framesPerTick, masterGainDb: master.gainDb };
   const [first] = channels;
+  const surge = tracks.filter(t => t.instrument.patchId !== referencePatch).length;
+  requireSupport(!surge || surge === tracks.length, 'one CLAP binary per project');
+  if (surge) return { version: 3, ...common, tracks: channels };
   if (!stems && channels.length === 1 && first.inMix && first.pan === 0) {
     return { version: 1, ...common, trackGainDb: first.trackGainDb, events: first.events };
   }

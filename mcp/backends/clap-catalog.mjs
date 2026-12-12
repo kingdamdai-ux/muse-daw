@@ -3,10 +3,9 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { PatchResolver } from './backend-interface.mjs';
-import { referencePatch } from './clap-render.mjs';
+import { referencePatch, surgeIds } from './clap-render.mjs';
 
 export const surgeId = 'org.surge-synth-team.surge-xt';
-export const surgeIds = ['synth-bass', 'synth-chords', 'synth-lead', 'synth-pad'];
 
 async function fileIdentity(path) {
   try {
@@ -59,7 +58,7 @@ export class ClapPatchResolver extends PatchResolver {
     const result = new Map();
     for (const entry of entries) {
       const { patchId, pluginId, name, category, preset } = entry ?? {};
-      const validPatch = patchId === referencePatch ? preset === undefined :
+      const validPatch = patchId === referencePatch ? preset === undefined && pluginId !== surgeId :
         surgeIds.includes(patchId) && pluginId === surgeId && validFile(preset, '.fxp') &&
         [name, category].every(value => typeof value === 'string' && value.trim() && !/[\\/:\x00-\x1f]/.test(value));
       if (!validPatch || !validFile(entry, '.clap') || typeof pluginId !== 'string' || !pluginId.trim() ||
@@ -95,11 +94,33 @@ export class ClapPatchResolver extends PatchResolver {
     return plugin;
   }
 
-  async checkOutputPath(outputPath, pluginPath, executable) {
+  // Resolve the entire plan from one map snapshot. Never accept paths in the IR.
+  async bindPlan(project, plan, outputPath, executable) {
+    const entries = await this.#entries();
+    const tracks = project.tracks.map(({ instrument }) => entries.get(instrument.patchId));
+    if (tracks.some(entry => !entry)) throw new Error('Unregistered CLAP patch');
+    const [first] = tracks;
+    if (tracks.some(entry => entry.pluginId !== first.pluginId || entry.path !== first.path ||
+        entry.sha256.toLowerCase() !== first.sha256.toLowerCase())) {
+      throw new Error('Expected one CLAP binary per project');
+    }
+    if (outputPath !== undefined) await this.checkOutputPath(outputPath, first.path, executable, entries);
+    const plugin = { ...await verify(first, 'plugin'), pluginId: first.pluginId };
+    if (plan.version === 3) {
+      const presets = new Map();
+      for (const [index, entry] of tracks.entries()) {
+        if (!presets.has(entry)) presets.set(entry, await verify(entry.preset, 'preset'));
+        plan.tracks[index].preset = presets.get(entry);
+      }
+    }
+    return plugin;
+  }
+
+  async checkOutputPath(outputPath, pluginPath, executable, entries) {
     const output = await fileIdentity(outputPath);
     if (output === null) return;
     const paths = new Set([this.#mapPath, pluginPath, executable]);
-    for (const entry of (await this.#entries()).values()) {
+    for (const entry of (entries ?? await this.#entries()).values()) {
       paths.add(entry.path);
       if (entry.preset) paths.add(entry.preset.path);
     }

@@ -123,7 +123,7 @@ export const clapToolSchemas = toolSchemas.map(tool => {
     case 'audio_export':
       return {
         ...tool,
-        description: 'Export MIDI or full 48 kHz 24-bit CLAP WAV (1–8 basic-sine tracks, 1–8 bars of 4/4 at 120 BPM, static gain, pan, mute and solo). For WAV, stems=true writes a ZIP of all unmuted tracks before master gain, regardless of solo.',
+        description: 'Export MIDI or full 48 kHz 24-bit CLAP WAV (1–8 tracks using one registered plugin, 1–8 bars of 4/4 at 120 BPM, static gain, pan, mute and solo). Choose basic-sine or registered Surge presets. For WAV, stems=true writes a ZIP of all unmuted tracks before master gain, regardless of solo.',
         inputSchema: object({ outputPath: string, format: choice('wav24_48k', 'midi'),
           stems: boolean, ...range }, ['outputPath', 'format']),
       };
