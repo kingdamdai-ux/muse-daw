@@ -108,6 +108,24 @@ test('M4: MCP VCA survives save/load and affects the master and stem WAV', { tim
     assert.ok(shaped.master.samplePeakDbfs > dry.master.samplePeakDbfs + 0.5);
     assert.ok(shaped.stems[0].truePeakDbtp > dry.stems[0].truePeakDbtp + 0.5);
   });
+  await t.test('MCP dynamic EQ reduces the selected band in a rendered stem', async () => {
+    await call('mixer_set_channel', { trackId, mute: true });
+    const { trackId: tone } = await call('track_configure', {
+      action: 'add', name: 'Tone', instrument: { patchId: 'basic-sine' },
+    });
+    await call('clip_write', {
+      trackId: tone, startBar: 1, endBar: 1,
+      notes: [{ tick: 0, pitch: 84, duration: 1920, velocity: 110 }],
+    });
+    const dry = await call('audio_analyze_mix', { includeStems: true });
+    await call('mixer_set_channel', { trackId: tone, inserts: [{
+      id: 'eq', type: 'dynamic-eq', enabled: true,
+      params: { frequencyHz: 1046.5, thresholdDb: -40, maxCutDb: 9 },
+    }] });
+    const wet = await call('audio_analyze_mix', { includeStems: true });
+    assert.equal(wet.stems[0].trackId, tone);
+    assert.ok(wet.stems[0].bandRmsDbfs.mid_400_2k < dry.stems[0].bandRmsDbfs.mid_400_2k - 3);
+  });
 });
 
 function tonePower(wav, frequency, start, count) {
