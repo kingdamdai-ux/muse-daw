@@ -1528,36 +1528,56 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
     if (!settings?.enabled || !settings.depth) return;
     var trigger = project.tracks[settings.trigger];
     if (!sources.has(trigger) || trackFolder(trigger, project)?.vol === 0 || (trigger.frozen && tick >= trigger.frozen.stepCount * TICKS_PER_STEP)) return;
-    if (!hits.has(trigger)){
+    var isLegacyTrigger = trigger.type === 'drum' || trigger.type === 'sample';
+    var hitKey = isLegacyTrigger ? trigger : settings.trigger + ':' + (settings.triggerPitch ?? 'any');
+    if (!hits.has(hitKey)){
       var volumePoints = !trigger.frozen && project.automationEnabled && trigger.automation.vol;
       var volume = volumePoints ? automationValue(volumePoints, tick) : trigger.vol;
       if (volume === 0 && (!trigger.frozen || trigger.freezeFader > 0)){
-        hits.set(trigger, []);
+        hits.set(hitKey, []);
         return;
       }
-      var positions = [];
-      var key = trigger.type === 'drum' ? 'kick' : 'sample';
-      if (key === 'kick'){
-        var kick = trigger.parts.find(function(part){ return part.id === 'kick'; });
-        if (partAudible(kick, hasPartSolo(trigger)) && kick.vol > 0){
-          var take = compTakeAt(trigger, tick);
-          var part = take ? clipPattern(trigger, take).parts[DRUMS.findIndex(drum => drum.id === 'kick')] : kick;
-          forEachDrumHitAtTick(part, tick, function(position){
-            if (drumStepTriggers(part, position, trigger.frozen ? 0 : pass)) positions.push(position);
+      if (isLegacyTrigger){
+        var positions = [];
+        var key = trigger.type === 'drum' ? 'kick' : 'sample';
+        if (key === 'kick'){
+          var kick = trigger.parts.find(function(part){ return part.id === 'kick'; });
+          if (partAudible(kick, hasPartSolo(trigger)) && kick.vol > 0){
+            var take = compTakeAt(trigger, tick);
+            var part = take ? clipPattern(trigger, take).parts[DRUMS.findIndex(drum => drum.id === 'kick')] : kick;
+            forEachDrumHitAtTick(part, tick, function(position){
+              if (drumStepTriggers(part, position, trigger.frozen ? 0 : pass)) positions.push(position);
+            });
+          }
+        } else {
+          Object.keys(trigger.hits).forEach(function(hit){
+            var position = Number(hit);
+            if (position >= tick && position < tick + 1) positions.push(position);
           });
         }
+        hits.set(hitKey, positions.map(function(position){
+          var shifted = groovePosition(project, trigger, key, position, firstTick, endTick);
+          return Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, shifted));
+        }));
       } else {
-        Object.keys(trigger.hits).forEach(function(hit){
-          var position = Number(hit);
-          if (position >= tick && position < tick + 1) positions.push(position);
-        });
+        var seen = new Set();
+        var events = [];
+        var pitchedTake = compTakeAt(trigger, tick);
+        var notes = pitchedTake ? clipPattern(trigger, pitchedTake).notes : trigger.notes;
+        forEachNote(trigger, function(midi, position){
+          if (position < tick || position >= tick + 1) return;
+          if (settings.triggerPitch !== null && settings.triggerPitch !== undefined && midi !== settings.triggerPitch) return;
+          if (seen.has(position)) return;
+          seen.add(position);
+          events.push({ midi, position });
+        }, notes);
+        hits.set(hitKey, events.map(function(event){
+          var shifted = groovePosition(project, trigger, event.midi, event.position, firstTick, endTick);
+          return Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, shifted));
+        }));
       }
-      hits.set(trigger, positions.map(function(position){
-        var shifted = groovePosition(project, trigger, key, position, firstTick, endTick);
-        return Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, shifted));
-      }));
     }
-    hits.get(trigger).forEach(function(hitTime){ g.triggerDuck(target, hitTime); });
+    hits.get(hitKey).forEach(function(hitTime){ g.triggerDuck(target, hitTime); });
   });
 }
 

@@ -300,6 +300,50 @@ test('MCP renders SFZ velocity layers to master and stems', { timeout: 60000 }, 
     assert.ok(muted.length < wet.length);
     assert.ok(muted.subarray(44 + 48000 * 2 * 6).every(byte => byte === 0));
   });
+
+  await t.test('sfz-acoustic-kit kick triggers sidechain ducking on bass while hi-hat does not', async () => {
+    await call('project_manage', { action: 'create' });
+    const { trackId: drumId } = await call('track_configure', {
+      action: 'add', kind: 'instrument', instrument: { patchId: 'sfz-acoustic-kit' },
+    });
+    const { trackId: bassId } = await call('track_configure', {
+      action: 'add', kind: 'instrument', instrument: { patchId: 'synth-bass' },
+    });
+    // Four-on-the-floor kick (36) against sustained bass across bar 1
+    await call('clip_write', {
+      trackId: drumId, startBar: 1, endBar: 1,
+      notes: [1, 2, 3, 4].map(beat => ({ bar: 1, beat, pitch: 36, velocity: 110, durationBeats: 0.25 })),
+    });
+    await call('clip_write', {
+      trackId: bassId, startBar: 1, endBar: 1,
+      notes: [{ bar: 1, beat: 1, pitch: 36, velocity: 100, durationBeats: 4 }],
+    });
+    const withoutDuck = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: true });
+    const bassBefore = withoutDuck.stems.find(s => s.trackId === bassId);
+
+    await call('mixer_set_channel', {
+      trackId: bassId,
+      sidechain: { enabled: true, sourceTrackId: drumId, depthPct: 95, releaseMs: 450 },
+    });
+    const withKickDuck = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: true });
+    const bassAfterKick = withKickDuck.stems.find(s => s.trackId === bassId);
+    assert.ok(
+      bassAfterKick.integratedLufs < bassBefore.integratedLufs - 3.0,
+      `Expected sfz-acoustic-kit kick to duck bass stem LUFS (${bassBefore.integratedLufs} -> ${bassAfterKick.integratedLufs})`
+    );
+
+    // Replace four-on-the-floor kick with hi-hat (42) only: bass stem must NOT be ducked
+    await call('clip_write', {
+      trackId: drumId, startBar: 1, endBar: 1, mode: 'replace_range',
+      notes: [1, 2, 3, 4].map(beat => ({ bar: 1, beat, pitch: 42, velocity: 110, durationBeats: 0.25 })),
+    });
+    const withHatOnly = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: true });
+    const bassAfterHat = withHatOnly.stems.find(s => s.trackId === bassId);
+    assert.ok(
+      Math.abs(bassAfterHat.integratedLufs - bassBefore.integratedLufs) < 0.05,
+      `Expected hi-hat alone NOT to duck bass stem (${bassBefore.integratedLufs} vs ${bassAfterHat.integratedLufs})`
+    );
+  });
 });
 
 test('MCP stdio composes, measures, revises, compares and exports an eight-bar mix', { timeout: 180000 }, async t => {
