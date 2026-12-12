@@ -1,0 +1,186 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
+import { ClapBackend } from '../mcp/backends/clap.mjs';
+import { prepareClapRender } from '../mcp/backends/clap-render.mjs';
+
+const mockHost = fileURLToPath(new URL('./fixtures/mock-clap-host.mjs', import.meta.url));
+const sha256 = data => createHash('sha256').update(data).digest('hex');
+const format = 'wav24_48k';
+
+function arrangement() {
+  const project = createEmptyProjectV2();
+  project.master.gainDb = 0;
+  project.tracks.push({
+    id: 'lead', name: 'Lead', kind: 'instrument', instrument: { patchId: 'basic-sine' },
+    channel: { gainDb: 0, pan: 0, mute: false, solo: false },
+    clips: [{ id: 'a', startTick: 100, durationTicks: 3740,
+      notes: [{ tick: 1, duration: 960, pitch: 69, velocity: 127 }] }],
+  });
+  return project;
+}
+
+async function fixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'muse CLAP 音源 '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const outputPath = join(dir, 'existing.wav');
+  const mapPath = join(dir, 'native-patch-map.json');
+  const path = join(dir, 'test.clap');
+  const plugin = { path, pluginId: 'org.muse-daw.test.sine', sha256: sha256('fixture') };
+  const saveMap = entry => writeFile(mapPath, JSON.stringify({ 'basic-sine': entry }));
+  await writeFile(path, 'fixture');
+  await writeFile(outputPath, 'previous');
+  await saveMap(plugin);
+  const backend = (mode = 'success', options = {}) =>
+    new ClapBackend({ mapPath, command: [process.execPath, mockHost, mode], ...options });
+  return { dir, backend, plugin, saveMap, mapPath, request: { outputPath, format, project: arrangement() } };
+}
+
+test('CLAP schedules absolute frames, off before on, and the song-end release without mutating IR', () => {
+  const project = arrangement();
+  const [track] = project.tracks;
+  track.clips[0].notes[0].duration = 411;
+  track.clips.unshift({ id: 'b', startTick: 512, durationTicks: 3328,
+    notes: [{ tick: 0, duration: 3328, pitch: 69, velocity: 64 }] });
+  const original = structuredClone(project);
+  const plan = prepareClapRender({ project, format, startBar: 1, endBar: 1 });
+  assert.equal(plan.frames, 96000);
+  assert.deepEqual(plan.events.map(({ frame, type, noteId }) => [frame, type, noteId]), [
+    [2525, 'on', 1], [12800, 'off', 1], [12800, 'on', 0], [96000, 'off', 0],
+  ]);
+  assert.deepEqual(plan.events.slice(0, 3).map(event => event.frame % plan.blockSize), [477, 0, 0]);
+  assert.equal(plan.events[2].velocity, 64 / 127);
+  assert.deepEqual(project, original);
+});
+
+test('CLAP only accepts the supported full-song render subset', () => {
+  const project = arrangement();
+  Object.assign(project.transport, { swing: 0, totalBars: 8, tempoMap: [], timeSignatures: [] });
+  const [track] = project.tracks;
+  track.instrument.params = { waveform: 'sine', octave: 0 };
+  Object.assign(track.channel, { inserts: [], sends: [], eq: { enabled: false, bands: [] } });
+  project.buses = [];
+  assert.equal(prepareClapRender({ project, format }).frames, 768000);
+  for (const [options, message] of [
+    [{ stems: true }, /stems/], [{ format: 'wav16' }, /wav24/],
+    [{ startBar: 2 }, /full song/], [{ endBar: 7 }, /full song/],
+  ]) assert.throws(() => prepareClapRender({ project, format, ...options }), message);
+
+  for (const [change, message] of [
+    [p => p.transport.ppqn = 12, /960/],
+    [p => p.transport.totalBars = 9, /bars/],
+    [p => p.transport.initialTimeSignature = [3, 4], /4\/4/],
+    [p => p.transport.swing = 0.1, /swing/],
+    [p => p.transport.tempoMap.push({ tick: 500, bpm: 110, curve: 'step' }), /120 BPM/],
+    [p => p.tracks.push(track), /one instrument/],
+    [p => p.master.maximizer = { enabled: true }, /master DSP/],
+    [(_, t) => t.channel.pan = 0.3, /centered/],
+    [(_, t) => t.channel.sends.push({ busId: 'aux', gainDb: 0 }), /sends/],
+    [(_, t) => t.channel.eq.enabled = true, /track DSP/],
+    [(_, t) => t.automation = { pan: { points: [{ tick: 1, value: 0.1 }] } }, /automation/],
+    [(_, t) => t.instrument.patchId = 'wasm-fm-keys', /basic-sine/],
+    [(_, t) => t.instrument.params.octave = 1, /default settings/],
+    [(_, t) => t.clips[0].audioAssetId = 'sample', /audio/],
+    [(_, t) => t.clips[0].notes[0].probability = 99, /probability/],
+    [(_, t) => t.clips[0].notes[0].duration = 30720, /within the song/],
+  ]) {
+    const copy = structuredClone(project);
+    change(copy, copy.tracks[0]);
+    assert.throws(() => prepareClapRender({ project: copy, format }), message);
+  }
+});
+
+test('CLAP catalog stays public and verifies the configured file on each resolution', async t => {
+  const { backend, plugin, saveMap, mapPath, request } = await fixture(t);
+  const adapter = backend();
+  const resolver = adapter.patchResolver;
+  const [entry] = resolver.search({ kind: 'instrument', query: 'sine' });
+  assert.equal(entry.patchId, 'basic-sine');
+  assert.equal(entry.parameters, undefined);
+  assert.equal(resolver.search().length, 1);
+  assert.deepEqual(resolver.search({ kind: 'drum' }), []);
+  assert.ok(!Object.hasOwn(entry, 'path') && !Object.hasOwn(entry, 'pluginId'));
+  assert.equal(await resolver.resolve({ patchId: 'basic-square' }), null);
+  assert.deepEqual(await resolver.resolve(entry), plugin);
+  await assert.rejects(adapter.analyzeMix({}), /not supported/);
+  await writeFile(plugin.path, 'changed');
+  await assert.rejects(adapter.renderExport(request), /SHA-256/);
+  await saveMap({ ...plugin, path: 'relative.clap' });
+  await assert.rejects(adapter.renderExport(request), /patch map/);
+  await rm(mapPath);
+  await assert.rejects(adapter.renderExport(request), { code: 'ENOENT' });
+  assert.equal(await readFile(request.outputPath, 'utf8'), 'previous');
+  await saveMap(plugin);
+  await writeFile(plugin.path, 'fixture');
+  assert.equal((await adapter.renderExport(request)).bytes, 576044);
+});
+
+test('mock CLAP host renders deterministic stereo PCM at the specified frames and gain', async t => {
+  const { backend, request } = await fixture(t);
+  const adapter = backend();
+  const original = structuredClone(request.project);
+  const { outputPath } = request;
+  assert.deepEqual(await adapter.renderExport(request), { outputPath, format, bytes: 576044, sampleRate: 48000 });
+  assert.deepEqual(request.project, original);
+  const wav = await readFile(outputPath);
+  let sum = 0;
+  for (let i = 0; i < 96000; i++) {
+    const left = wav.readIntLE(44 + 6 * i, 3);
+    assert.equal(left, wav.readIntLE(47 + 6 * i, 3));
+    if (i < 2525 || i >= 26525) assert.equal(left, 0);
+    else sum += (left / 8388608) ** 2;
+  }
+  assert.equal(wav.readIntLE(44 + 6 * 2525, 3), 2097152);
+  assert.ok(Math.abs(Math.sqrt(sum / 24000) - 0.25 / Math.SQRT2) < 1e-5);
+  await adapter.renderExport(request);
+  assert.equal(sha256(await readFile(outputPath)), sha256(wav));
+  request.project.master.gainDb = -4;
+  request.project.tracks[0].channel.gainDb = -6;
+  await adapter.renderExport(request);
+  assert.equal((await readFile(outputPath)).readIntLE(44 + 6 * 2525, 3), Math.round(2097152 * 10 ** -0.5));
+});
+
+test('CLAP WAV export cannot replace its own inputs', async t => {
+  const { backend, request, plugin, mapPath } = await fixture(t);
+  const adapter = backend();
+  for (const outputPath of [plugin.path, mapPath]) {
+    const original = await readFile(outputPath);
+    await assert.rejects(adapter.renderExport({ ...request, outputPath }), /CLAP input/);
+    assert.deepEqual(await readFile(outputPath), original);
+  }
+});
+
+test('host failures preserve the original file and remove temporary output', async t => {
+  const { backend, request, dir } = await fixture(t);
+  const initial = await readdir(dir);
+  for (const [mode, message, options] of [
+    ['crash', /host failed/], ['bad-json', /host JSON/], ['wrong-id', /host response/],
+    ['bad-header', /host WAV/], ['truncated', /host WAV/],
+    ['missing', /host failed/, { command: [join(dir, 'missing.exe')] }],
+    ['hang', /timed out/, { timeoutMs: 300 }],
+  ]) {
+    await assert.rejects(backend(mode, options).renderExport(request), message);
+    assert.deepEqual(await readdir(dir), initial);
+    assert.equal(await readFile(request.outputPath, 'utf8'), 'previous');
+  }
+});
+
+test('dispose waits for an active host to exit and cleans up the incomplete export', async t => {
+  const { backend, request, dir } = await fixture(t);
+  const adapter = backend('hang');
+  t.after(() => adapter.dispose());
+  const rejected = assert.rejects(adapter.renderExport(request), /disposed/);
+  const hasTemp = async () => (await readdir(dir)).some(name => name.endsWith('.tmp'));
+  for (let i = 0; i < 200 && !await hasTemp(); i++) await delay(10);
+  assert.ok(await hasTemp());
+  await adapter.dispose();
+  await rejected;
+  assert.ok(!await hasTemp());
+  assert.equal(await readFile(request.outputPath, 'utf8'), 'previous');
+});
