@@ -6,11 +6,39 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { surgePatches } from '../tools/native/surge.mjs';
+import { registerSurge, checkCatalog } from '../tools/native/register-surge.mjs';
+import { startClient } from './mcp-client.mjs';
 import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
 import { measure7BandRmsDbfs } from '../src/audio/analysis/spectrum.js';
 
 const host = fileURLToPath(new URL('../tools/native/build/Release/muse-clap-host.exe', import.meta.url));
 const rate = 48000;
+
+test('MCP searches four registered patches and round-trips only portable IDs', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'Muse catalog '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const map = await registerSurge(dir);
+  await assert.rejects(registerSurge(dir), { code: 'EEXIST' });
+  const patches = await checkCatalog(map);
+  const { call } = startClient(t, { LOCALAPPDATA: dir, MUSE_AUDIO_BACKEND: 'clap' });
+  const { sounds } = await call('catalog_search_sounds', {});
+  assert.deepEqual(sounds, patches);
+  assert.equal(sounds.length, 4);
+  assert.equal((await call('catalog_search_sounds', { query: 'bell' })).sounds[0].patchId, 'synth-pad');
+  const path = join(dir, 'song.json');
+  await call('project_manage', { action: 'create' });
+  for (const { patchId, name } of sounds) {
+    await call('track_configure', { action: 'add', name, instrument: { patchId } });
+  }
+  await call('project_manage', { action: 'save', path });
+  const project = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual(project.tracks.map(track => track.instrument), sounds.map(({ patchId }) => ({ patchId })));
+  assert.doesNotMatch(JSON.stringify({ project, sounds }), /pluginId|sha256|\.fxp|\.clap|bindings/);
+  await call('project_manage', { action: 'load', path });
+  const copy = join(dir, 'copy.json');
+  await call('project_manage', { action: 'save', path: copy });
+  assert.deepEqual(JSON.parse(await readFile(copy, 'utf8')), project);
+});
 
 test('Surge XT loads four distinct factory presets with stable loudness', async t => {
   const patches = await surgePatches();

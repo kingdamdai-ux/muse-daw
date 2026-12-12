@@ -1,82 +1,19 @@
 import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AudioBackendAdapter, PatchResolver } from './backend-interface.mjs';
+import { AudioBackendAdapter } from './backend-interface.mjs';
 import { analyzeClapRender } from './clap-analysis.mjs';
-import { prepareClapRender, referencePatch, selectClapTracks } from './clap-render.mjs';
+import { prepareClapRender, selectClapTracks } from './clap-render.mjs';
 import { finishZip, zipEntry } from '../../src/audio/stem-zip.js';
 
+import { ClapPatchResolver } from './clap-catalog.mjs';
+
+export { ClapPatchResolver };
+
 const hostPath = fileURLToPath(new URL('../../tools/native/build/Release/muse-clap-host.exe', import.meta.url));
-
-async function fileIdentity(path) {
-  try {
-    const { dev, ino } = await stat(path, { bigint: true });
-    return `${dev}:${ino}`;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
-  }
-}
-
-export class ClapPatchResolver extends PatchResolver {
-  #mapPath;
-
-  constructor(mapPath = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'muse-daw', 'native-patch-map.json')) {
-    super();
-    this.#mapPath = mapPath;
-  }
-
-  async checkOutputPath(outputPath, pluginPath, executable) {
-    // Compare file identities so case variations and directory aliases cannot
-    // turn a successful export into a replacement of an active input.
-    const output = await fileIdentity(outputPath);
-    if (output === null) return;
-    for (const input of [this.#mapPath, pluginPath, executable]) {
-      if (output === await fileIdentity(input)) throw new Error('WAV output conflicts with a CLAP input file');
-    }
-  }
-
-  search(filters) {
-    const entry = super.search(filters).find(item => item.patchId === referencePatch);
-    if (!entry) return [];
-    // Do not advertise the variable waveform and octave controls of Route A.
-    delete entry.parameters;
-    return [entry];
-  }
-
-  async resolve({ patchId }) {
-    if (patchId !== referencePatch) return null;
-    if (!this.#mapPath) throw new Error('Missing CLAP patch map location');
-    let map;
-    try {
-      // Windows editors may write a UTF-8 BOM. Avoid returning the user's
-      // local paths or JSON fragments in an MCP tool error.
-      map = JSON.parse((await readFile(this.#mapPath, 'utf8')).replace(/^\uFEFF/, ''));
-    } catch (cause) {
-      const error = new Error('Cannot read native-patch-map.json. Check the CLAP setup and UTF-8 JSON.', { cause });
-      error.code = cause.code;
-      throw error;
-    }
-    const { path, pluginId, sha256 } = map?.[patchId] ?? {};
-    if (typeof path !== 'string' || !isAbsolute(path) || !/\.clap$/i.test(path) ||
-        typeof pluginId !== 'string' || !pluginId.trim() || pluginId.includes('\0') ||
-        typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sha256)) {
-      throw new Error('Invalid CLAP patch map entry for ' + patchId);
-    }
-    const hash = createHash('sha256');
-    try {
-      for await (const chunk of createReadStream(path)) hash.update(chunk);
-    } catch (cause) {
-      throw new Error('Cannot read the CLAP plugin. Check the path in native-patch-map.json.', { cause });
-    }
-    if (hash.digest('hex') !== sha256.toLowerCase()) throw new Error('CLAP plugin SHA-256 mismatch');
-    return { path, pluginId, sha256: sha256.toLowerCase() };
-  }
-}
 
 // Protocol v1 uses a canonical 44-byte PCM header, with no optional chunks.
 async function verifyWav(path, { frames, sampleRate }) {
@@ -135,6 +72,7 @@ export class ClapBackend extends AudioBackendAdapter {
     return this.#runExclusive(() => analyzeClapRender(options, async (request, dir) => {
       const plan = prepareClapRender(request);
       const plugin = await this.patchResolver.resolve(request.project.tracks[0].instrument);
+      if (!plugin) throw new Error('Unregistered CLAP patch');
       return this.#renderFiles(request.project, plan, plugin, request.outputPath, dir);
     }));
   }
@@ -158,6 +96,7 @@ export class ClapBackend extends AudioBackendAdapter {
     const { outputPath, format, project } = options;
     const plan = prepareClapRender(options);
     const plugin = await this.patchResolver.resolve(project.tracks[0].instrument);
+    if (!plugin) throw new Error('Unregistered CLAP patch');
     await this.patchResolver.checkOutputPath(outputPath, plugin.path, this.#command[0]);
     const temporaryPath = resolve(outputPath) + '.' + randomUUID() + '.tmp';
     try {

@@ -1,0 +1,110 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+import { PatchResolver } from './backend-interface.mjs';
+import { referencePatch } from './clap-render.mjs';
+
+export const surgeId = 'org.surge-synth-team.surge-xt';
+export const surgeIds = ['synth-bass', 'synth-chords', 'synth-lead', 'synth-pad'];
+
+async function fileIdentity(path) {
+  try {
+    const { dev, ino } = await stat(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
+function validFile(file, extension) {
+  return typeof file?.path === 'string' && isAbsolute(file.path) && !file.path.includes('\0') &&
+    file.path.toLowerCase().endsWith(extension) && typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(file.sha256);
+}
+
+async function verify(file, label) {
+  const hash = createHash('sha256');
+  try {
+    for await (const chunk of createReadStream(file.path)) hash.update(chunk);
+  } catch (cause) {
+    throw new Error('Cannot read the CLAP ' + label + '. Check native-patch-map.json.', { cause });
+  }
+  const sha256 = hash.digest('hex');
+  if (sha256 !== file.sha256.toLowerCase()) throw new Error('CLAP ' + label + ' SHA-256 mismatch');
+  return { path: file.path, sha256 };
+}
+
+export class ClapPatchResolver extends PatchResolver {
+  #mapPath;
+
+  constructor(mapPath = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'muse-daw', 'native-patch-map.json')) {
+    super();
+    this.#mapPath = mapPath;
+  }
+
+  async #entries() {
+    if (!this.#mapPath) throw new Error('Missing CLAP patch map location');
+    let map;
+    try {
+      map = JSON.parse((await readFile(this.#mapPath, 'utf8')).replace(/^\uFEFF/, ''));
+    } catch (cause) {
+      const error = new Error('Cannot read native-patch-map.json. Check the CLAP setup and UTF-8 JSON.', { cause });
+      error.code = cause.code;
+      throw error;
+    }
+    // Version 2 uses an array so duplicate IDs cannot silently overwrite each other.
+    const entries = map?.version === 2 ? map.patches : [{ ...map?.[referencePatch], patchId: referencePatch }];
+    if (!Array.isArray(entries) || !entries.length) throw new Error('Invalid CLAP patch map');
+    const result = new Map();
+    for (const entry of entries) {
+      const { patchId, pluginId, name, category, preset } = entry ?? {};
+      const validPatch = patchId === referencePatch ? preset === undefined :
+        surgeIds.includes(patchId) && pluginId === surgeId && validFile(preset, '.fxp') &&
+        [name, category].every(value => typeof value === 'string' && value.trim() && !/[\\/:\x00-\x1f]/.test(value));
+      if (!validPatch || !validFile(entry, '.clap') || typeof pluginId !== 'string' || !pluginId.trim() ||
+          pluginId.includes('\0')) throw new Error('Invalid CLAP patch map entry');
+      if (result.has(patchId)) throw new Error('Duplicate CLAP patch ID');
+      result.set(patchId, entry);
+    }
+    return result;
+  }
+
+  async search({ query = '', category, kind } = {}) {
+    const entries = await this.#entries();
+    const terms = query.toLowerCase().trim().split(/\s+/);
+    const sounds = [];
+    for (const { patchId, name, category: group } of entries.values()) {
+      const item = patchId === referencePatch
+        ? super.search({}).find(sound => sound.patchId === referencePatch)
+        : { patchId, name, category: group, kind: 'instrument' };
+      delete item.parameters;
+      if ((!kind || kind === item.kind) && (!category || category.toLowerCase() === item.category.toLowerCase()) &&
+          terms.every(term => `${item.patchId} ${item.name} ${item.category}`.toLowerCase().includes(term))) {
+        sounds.push(item);
+      }
+    }
+    return sounds;
+  }
+
+  async resolve({ patchId }) {
+    const entry = (await this.#entries()).get(patchId);
+    if (!entry) return null;
+    const plugin = { ...await verify(entry, 'plugin'), pluginId: entry.pluginId };
+    if (entry.preset) plugin.preset = await verify(entry.preset, 'preset');
+    return plugin;
+  }
+
+  async checkOutputPath(outputPath, pluginPath, executable) {
+    const output = await fileIdentity(outputPath);
+    if (output === null) return;
+    const paths = new Set([this.#mapPath, pluginPath, executable]);
+    for (const entry of (await this.#entries()).values()) {
+      paths.add(entry.path);
+      if (entry.preset) paths.add(entry.preset.path);
+    }
+    for (const input of paths) {
+      if (output === await fileIdentity(input)) throw new Error('WAV output conflicts with a CLAP input file');
+    }
+  }
+}

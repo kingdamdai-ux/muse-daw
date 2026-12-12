@@ -136,11 +136,11 @@ test('CLAP catalog stays public and verifies the configured file on each resolut
   const { backend, plugin, saveMap, mapPath, request } = await fixture(t);
   const adapter = backend();
   const resolver = adapter.patchResolver;
-  const [entry] = resolver.search({ kind: 'instrument', query: 'sine' });
+  const [entry] = await resolver.search({ kind: 'instrument', query: 'sine' });
   assert.equal(entry.patchId, 'basic-sine');
   assert.equal(entry.parameters, undefined);
-  assert.equal(resolver.search().length, 1);
-  assert.deepEqual(resolver.search({ kind: 'drum' }), []);
+  assert.equal((await resolver.search()).length, 1);
+  assert.deepEqual(await resolver.search({ kind: 'drum' }), []);
   assert.ok(!Object.hasOwn(entry, 'path') && !Object.hasOwn(entry, 'pluginId'));
   assert.equal(await resolver.resolve({ patchId: 'basic-square' }), null);
   assert.deepEqual(await resolver.resolve(entry), plugin);
@@ -158,6 +158,29 @@ test('CLAP catalog stays public and verifies the configured file on each resolut
   await assert.rejects(adapter.renderExport(request), /Cannot read the CLAP plugin/);
   await writeFile(plugin.path, 'fixture');
   assert.equal((await adapter.renderExport(request)).bytes, 576044);
+});
+
+test('local CLAP patches expose only public fields and validate presets before use', async t => {
+  const { backend, plugin, dir, mapPath } = await fixture(t);
+  const path = join(dir, 'local.fxp');
+  await writeFile(path, 'preset');
+  const entry = { ...plugin, patchId: 'synth-pad', name: 'Bell Pad', category: 'pad',
+    pluginId: 'org.surge-synth-team.surge-xt', preset: { path, sha256: sha256('preset') } };
+  const save = patches => writeFile(mapPath, JSON.stringify({ version: 2, patches }));
+  await save([entry]);
+  const resolver = backend().patchResolver;
+  assert.deepEqual(await resolver.search({ query: 'bell synth', category: 'PAD' }),
+    [{ patchId: 'synth-pad', name: 'Bell Pad', kind: 'instrument', category: 'pad' }]);
+  assert.deepEqual((await resolver.resolve(entry)).preset, entry.preset);
+  await assert.rejects(resolver.checkOutputPath(path, plugin.path, process.execPath), /CLAP input/);
+  await writeFile(path, 'changed');
+  await assert.rejects(resolver.resolve(entry), /preset SHA-256/);
+  await rm(path);
+  await assert.rejects(resolver.resolve(entry), /Cannot read the CLAP preset/);
+  await save([entry, entry]);
+  await assert.rejects(resolver.search(), /Duplicate/);
+  await save([{ ...entry, preset: { ...entry.preset, path: 'relative.fxp' } }]);
+  await assert.rejects(resolver.resolve(entry), /patch map/);
 });
 
 test('mock CLAP host renders deterministic stereo PCM at the specified frames and gain', async t => {

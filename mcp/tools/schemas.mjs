@@ -110,7 +110,7 @@ export const toolSchemas = [
 export const clapToolSchemas = toolSchemas.map(tool => {
   switch (tool.name) {
     case 'catalog_search_sounds':
-      return { ...tool, description: 'Search the CLAP reference catalog (basic-sine only).' };
+      return { ...tool, description: 'Search locally registered CLAP instruments by patch ID, name or category.' };
     case 'audio_analyze_mix':
       return {
         ...tool,
