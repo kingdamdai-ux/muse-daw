@@ -5,6 +5,7 @@ Read this file first before modifying `muse-daw`. Detailed specs live in:
 - `docs/project-ir-v2.schema.json` — `MuseProject IR v2` (`960 PPQN`) JSON Schema
 - `docs/mcp-protocol.md` — `muse-daw-mcp` tool set & objective audio analysis spec
 - `docs/codex/milestone-2-issues.md` — Sequenced Milestone 2 implementation tasks (`M2-1` .. `M2-5`)
+- `docs/codex/milestone-5a-issues.md` — Route A completion tasks (`M5A-1` .. `M5A-5`: sustained/live SFZ & FM, CC0 melodic SFZ packs, browser IR v2 & 128-bar UI, live DSP UI, and SSE `browser_preview_sync`)
 
 ---
 
