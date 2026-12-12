@@ -157,6 +157,18 @@ RenderedAudio render(const clap_plugin_entry_t &entry, const std::string &path,
     const auto *factory = static_cast<const clap_plugin_factory_t *>(entry.get_factory(CLAP_PLUGIN_FACTORY_ID));
     require(factory, "Missing CLAP factory");
 
+    // A fully muted mix creates no instances. Check the configured ID even then.
+    bool found = false;
+    const auto count = factory->get_plugin_count(factory);
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto *desc = factory->get_plugin_descriptor(factory, i);
+        if (desc && desc->id && pluginId == desc->id && clap_version_is_compatible(desc->clap_version)) {
+            found = true;
+            break;
+        }
+    }
+    require(found, "Unknown CLAP plugin ID");
+
     RenderedAudio result;
     result.stems.resize(plan.tracks.size());
     std::vector<double> mix(plan.frames * 2);

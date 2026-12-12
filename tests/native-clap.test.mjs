@@ -222,6 +222,17 @@ test('native CLAP pans independent instances and keeps hard pans exactly silent'
   assert.ok(!(await render()).some(Boolean));
 });
 
+test('a silent CLAP mix still validates the plugin ID before replacing an existing WAV', async t => {
+  const { request, render, plugin, saveMap } = await fixture(t);
+  const original = await render();
+  request.project.tracks[0].channel.mute = true;
+  await saveMap({ ...plugin, pluginId: 'org.muse-daw.test.missing' });
+  await assert.rejects(render(), /host failed/);
+  assert.equal(digest((await readFile(request.outputPath)).subarray(44)), digest(original));
+  await saveMap(plugin);
+  assert.ok(!(await render()).some(Boolean));
+});
+
 test('native CLAP sums eight tracks before clipping and rolls back on a late voice failure', async t => {
   const { request, render, dir } = await fixture(t);
   const { tracks, master } = request.project;
