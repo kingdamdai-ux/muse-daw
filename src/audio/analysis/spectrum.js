@@ -31,6 +31,27 @@ function transform(real, imaginary, cosine, sine){
   }
 }
 
+export function createRealFft(size){
+  const half = size / 2;
+  const real = new Float64Array(size);
+  const imaginary = new Float64Array(size);
+  const reversed = new Uint32Array(size);
+  const cosine = Float64Array.from({ length: half }, (_, i) => Math.cos(2 * Math.PI * i / size));
+  const sine = Float64Array.from({ length: half }, (_, i) => -Math.sin(2 * Math.PI * i / size));
+  for (let i = 1; i < size; i++){
+    reversed[i] = (reversed[i >> 1] >> 1) + (i % 2) * half;
+  }
+  return { real, imaginary, read(samples, start, window, frames){
+    real.fill(0);
+    imaginary.fill(0);
+    const end = Math.min(window.length, frames - start);
+    for (let i = Math.max(0, -start); i < end; i++){
+      real[reversed[i]] = samples[start + i] * window[i];
+    }
+    transform(real, imaginary, cosine, sine);
+  } };
+}
+
 /** Integrate one-sided FFT power, averaging power across channels. Zero power is -Infinity dBFS. */
 export function measure7BandRmsDbfs(channels, sampleRate){
   const frames = channels[0]?.length ?? 0;
@@ -41,15 +62,9 @@ export function measure7BandRmsDbfs(channels, sampleRate){
     const size = 2 ** Math.max(1, Math.ceil(Math.log2(sampleRate)));
     const hop = size / 2;
     const binHz = sampleRate / size;
-    const real = new Float64Array(size);
-    const imaginary = new Float64Array(size);
-    const reversed = new Uint32Array(size);
+    const fft = createRealFft(size);
+    const { real, imaginary } = fft;
     const window = Float64Array.from(real, (_, i) => Math.sin(Math.PI * (i + 0.5) / size));
-    const cosine = Float64Array.from({ length: hop }, (_, i) => Math.cos(2 * Math.PI * i / size));
-    const sine = Float64Array.from({ length: hop }, (_, i) => -Math.sin(2 * Math.PI * i / size));
-    for (let i = 1; i < size; i++){
-      reversed[i] = (reversed[i >> 1] >> 1) + (i % 2) * hop;
-    }
     const binRanges = BANDS.map(([, low, high], index) => [
       Math.ceil(low / binHz),
       Math.min(hop + 1, index === BANDS.length - 1
@@ -61,13 +76,7 @@ export function measure7BandRmsDbfs(channels, sampleRate){
     // Zero padding both ends gives every input sample the same total weight.
     for (const samples of channels){
       for (let start = -hop; start < frames; start += hop){
-        real.fill(0);
-        imaginary.fill(0);
-        const end = Math.min(size, frames - start);
-        for (let i = Math.max(0, -start); i < end; i++){
-          real[reversed[i]] = samples[start + i] * window[i];
-        }
-        transform(real, imaginary, cosine, sine);
+        fft.read(samples, start, window, frames);
         for (let band = 0; band < binRanges.length; band++){
           const [first, endBin] = binRanges[band];
           for (let bin = first; bin < endBin; bin++){

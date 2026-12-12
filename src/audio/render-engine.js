@@ -761,6 +761,7 @@ function usesMasterBus(project, routing){
 }
 
 function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = false, renderPlugins = null, hooks = {}){
+  const masking = routing === 'masking';
   const instrumentPlayers = new Map();
   for (const [track, patch] of project.instrumentPatches ?? []) {
     if (project.tracks.includes(track)) instrumentPlayers.set(track, patch.createPlayer(c));
@@ -782,7 +783,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   var mix = c.createGain();
   var masterMeter = null;
   var mixMonitor, referenceMonitor, referenceLevel;
-  var masterQuality = (routing === 'freeze' || routing === 'analysis') ? null : createQualityChain(c);
+  var masterQuality = (routing === 'freeze' || routing === 'analysis' || masking) ? null : createQualityChain(c);
   if (masterQuality) mix.connect(masterQuality.input);
   var masterSource = masterQuality?.output ?? mix;
   if (bypassMaster) masterSource.connect(c.destination);
@@ -834,7 +835,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   damp.connect(delayWet); delayWet.connect(mix);
   delay.connect(legacyDelayWet); legacyDelayWet.connect(mix);
 
-  var verb = project.fdnReverb
+  var verb = project.fdnReverb && !masking
     ? createRouteEffectNode(c, project.fdnReverb, reportRouteEffectError)
     : c.createConvolver();
   var reverbPreset;
@@ -845,8 +846,8 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   var inputs = new Map();
   var channels = new Map();
   var folderBuses = new Map();
-  var folderRouting = routing === 'mix' || routing === 'stem';
-  var outputDestinations = { dry: mix, reverbSend: verb, delaySend: delayInput };
+  var folderRouting = routing === 'mix' || routing === 'stem' || masking;
+  var outputDestinations = masking ? { dry: mix } : { dry: mix, reverbSend: verb, delaySend: delayInput };
   var duckSources = new Set();
   var spectrum = withMeters ? c.createAnalyser() : null;
   var spectrumSource = null;
@@ -908,7 +909,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         channel.destinations[key] = destination;
       }
       route('dry', channel.output);
-      if (channel.sends) SEND_KEYS.forEach(key => route(key, channel.sends[key]));
+      if (!masking && channel.sends) SEND_KEYS.forEach(key => route(key, channel.sends[key]));
     });
     folderBuses.forEach(function(buses, folder){
       if (active.has(folder)) return;
@@ -1197,6 +1198,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   }
 
   function applyFx(){
+    if (masking) return;
     if (!project.fdnReverb && reverbPreset !== project.reverbPreset){
       reverbPreset = project.reverbPreset;
       verb.buffer = project.reverbImpulse ?? impulseResponse(c, reverbPreset);
@@ -2677,14 +2679,15 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var settings = project.mastering ?? DEFAULT_MASTERING;
   var useMaximizer = usesMasterBus(project, routing) && settings.maximizer.enabled;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
-  var audioProject = routing === 'stem' || useMaximizer ? {
+  const separateTrack = routing === 'stem' || routing === 'masking';
+  var audioProject = separateTrack || useMaximizer ? {
     ...project,
-    tracks: routing === 'stem' ? tracks : project.tracks,
+    tracks: separateTrack ? tracks : project.tracks,
     ...(useMaximizer && { mastering: structuredClone(settings) }),
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
-  const routeEffectsReady = !!audioProject.fdnReverb ||
+  const routeEffectsReady = (routing !== 'masking' && !!audioProject.fdnReverb) ||
     audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
   if (routeEffectsReady) await loadRouteEffects(off);
   for (const track of audioProject.tracks) {
@@ -2704,7 +2707,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var sliceStarted = performance.now();
   for (var tick = firstTick; tick < end; tick++){
     var time = secondsBetweenTicks(project, firstTick, tick);
-    if (routing === 'mix' || routing === 'stem'){
+    if (routing === 'mix' || separateTrack){
       scheduleDucking(off, g, tick, time, project, tracks, sources, firstTick, end);
     }
     scheduleAutomation(g, tick, time, audioProject);
