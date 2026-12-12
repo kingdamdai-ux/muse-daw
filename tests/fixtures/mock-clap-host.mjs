@@ -49,7 +49,7 @@ for (let start = 0; start < frames; start += blockSize) {
     }
     const pcm = Math.max(-8388608, Math.min(8388607, Math.round(sample * 8388608)));
     wav.writeIntLE(pcm, 44 + frame * 6, 3);
-    wav.writeIntLE(pcm, 47 + frame * 6, 3);
+    wav.writeIntLE(mode === 'opposite' ? -pcm : pcm, 47 + frame * 6, 3);
   }
 }
 for (const event of events.slice(next)) {
