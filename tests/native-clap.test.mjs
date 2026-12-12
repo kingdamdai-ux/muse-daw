@@ -82,7 +82,9 @@ test('MCP stdio exports a real CLAP WAV and retries a failed host in the same se
   const { call, request, dir, plugin, saveMap, outputPath } = await startReferenceSession(t);
   const args = { outputPath, format };
   const before = await call('project_get_overview', {});
-  await assert.rejects(call('audio_analyze_mix', { includeStems: true }), /includeStems/);
+  const analysis = await call('audio_analyze_mix', { includeStems: true });
+  assert.deepEqual(analysis.master, (await call('audio_analyze_mix', {})).master);
+  assert.equal(analysis.stems[0].integratedLufs, analysis.master.integratedLufs);
   await assert.rejects(call('audio_analyze_mix', { includeMasking: true }), /includeMasking/);
   await assert.rejects(call('audio_export', { ...args, format: 'mp3' }), /wav24_48k/);
   await assert.rejects(call('audio_export', { ...args, format: 'midi', stems: true }), /audio format/);

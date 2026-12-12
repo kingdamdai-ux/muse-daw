@@ -8,6 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 import { readStemArchive } from './stem-archive.mjs';
+import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
+import { measure7BandRmsDbfs } from '../src/audio/analysis/spectrum.js';
 import { ClapBackend } from '../mcp/backends/clap.mjs';
 import { analyzeClapRender } from '../mcp/backends/clap-analysis.mjs';
 import { SessionStore } from '../mcp/session-store.mjs';
@@ -237,9 +239,7 @@ test('CLAP measures inclusive bars after rendering sustained notes from the prev
   for (const [startBar, endBar] of [[0, 2], [2, 1], [1, 4], [1.5, 2]]) {
     await assert.rejects(adapter.analyzeMix({ project, startBar, endBar }), /bar range/);
   }
-  for (const flag of ['includeMasking', 'includeStems']) {
-    await assert.rejects(adapter.analyzeMix({ project, [flag]: true }), /stems or masking/);
-  }
+  await assert.rejects(adapter.analyzeMix({ project, includeMasking: true }), /masking/);
 });
 
 test('CLAP MCP tools compare the common range and leave the editing session intact', async t => {
@@ -263,7 +263,10 @@ test('CLAP MCP tools compare the common range and leave the editing session inta
   assert.ok(Math.abs(delta.bandRmsDbfs.mid_400_2k + 6) < 0.05);
   await assert.rejects(call('audio_ab_compare', { baselineSnapshotId: snapshotId, endBar: 2 }), /bar range/);
   await assert.rejects(call('audio_analyze_mix', { includeMasking: true }), /includeMasking/);
-  await assert.rejects(call('audio_analyze_mix', { includeStems: true }), /includeStems/);
+  const report = await call('audio_analyze_mix', { includeStems: true, endBar: 1 });
+  assert.deepEqual(report.master, current.master);
+  assert.equal(report.stems[0].trackId, 'lead');
+  assert.equal(report.stems[0].integratedLufs, before.master.integratedLufs);
   assert.deepEqual(store.session.getProject(), edited);
 });
 
@@ -299,6 +302,46 @@ test('CLAP stem ZIP keeps unmuted tracks in order, even with solo and duplicate 
   await assert.rejects(adapter.renderExport(options), /No unmuted/);
   assert.equal(sha256(await readFile(outputPath)), sha256(zip));
   assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
+});
+
+test('CLAP bar reports match the same PCM in each exported stem, including sustained notes', async t => {
+  const { backend, request } = await fixture(t);
+  const adapter = backend();
+  const { project } = request;
+  project.transport.totalBars = 2;
+  project.master.gainDb = -8;
+  const [first] = project.tracks;
+  first.role = 'lead';
+  first.clips = [{ id: 'a', startTick: 0, durationTicks: 7680,
+    notes: [{ tick: 3600, duration: 1200, pitch: 69, velocity: 127 }] }];
+  const second = { ...structuredClone(first), id: 'second', name: 'Bass', role: 'bass' };
+  second.clips[0].notes[0].pitch = 40;
+  second.channel.pan = 0.75;
+  first.channel.solo = true;
+  const muted = { ...structuredClone(first), id: 'muted' };
+  muted.channel.mute = true;
+  project.tracks.push(second, muted);
+  await adapter.renderExport({ ...request, stems: true });
+  const files = [...readStemArchive(await readFile(request.outputPath)).values()];
+  const options = { project, startBar: 2, endBar: 2 };
+  const original = structuredClone(project);
+  const report = await adapter.analyzeMix({ ...options, includeStems: true });
+  assert.deepEqual(report.master, (await adapter.analyzeMix(options)).master);
+  assert.equal(report.stems.length, 2);
+  for (const [i, stem] of report.stems.entries()) {
+    const channels = [0, 1].map(c => Float32Array.from({ length: 96000 }, (_, frame) =>
+      files[i].readIntLE(44 + (96000 + frame) * 6 + c * 3, 3) / 8388608));
+    const { integratedLufs, truePeakDbtp, crestFactorDb } = measureObjectiveAudioMetrics(channels, 48000);
+    assert.ok(Number.isFinite(integratedLufs));
+    const { id, name, role } = project.tracks[i];
+    assert.deepEqual(stem, { trackId: id, name, role, integratedLufs, truePeakDbtp, crestFactorDb,
+      bandRmsDbfs: measure7BandRmsDbfs(channels, 48000) });
+  }
+  assert.deepEqual(project, original);
+  for (const track of project.tracks) track.channel.mute = true;
+  const silence = await adapter.analyzeMix({ ...options, includeStems: true });
+  assert.deepEqual(silence.stems, []);
+  assert.equal(silence.master.rmsDbfs, -Infinity);
 });
 
 test('CLAP WAV export cannot replace its own inputs', async t => {

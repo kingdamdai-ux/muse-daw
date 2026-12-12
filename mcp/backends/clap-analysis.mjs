@@ -15,8 +15,8 @@ function decodeStereo(wav, first, end) {
   return [left, right];
 }
 
-export async function analyzeClapRender({ project, startBar = 1, endBar = project.transport.totalBars },
-  renderExport, tempRoot = tmpdir()) {
+export async function analyzeClapRender({ project, startBar = 1, endBar = project.transport.totalBars, includeStems = false },
+  renderFiles, tempRoot = tmpdir()) {
   const { totalBars } = project.transport;
   if (!Number.isInteger(startBar) || !Number.isInteger(endBar) ||
       startBar < 1 || endBar < startBar || endBar > totalBars) {
@@ -26,13 +26,22 @@ export async function analyzeClapRender({ project, startBar = 1, endBar = projec
   try {
     // Render from the beginning to retain sustained notes and oscillator phase.
     const outputPath = join(dir, 'master.wav');
-    const { sampleRate, bytes } = await renderExport({ project, outputPath, format: 'wav24_48k' });
-    const wav = await readFile(outputPath);
-    if (wav.length !== bytes) throw new Error('Invalid CLAP host WAV');
+    const { sampleRate, bytes, stems = [] } = await renderFiles({
+      project, outputPath, format: 'wav24_48k', stems: includeStems,
+    }, includeStems ? dir : undefined);
     // The reference host accepts only fixed-tempo 4/4 with equal-length bars.
     const framesPerBar = (bytes - 44) / 6 / totalBars;
-    const masterChannels = decodeStereo(wav, (startBar - 1) * framesPerBar, endBar * framesPerBar);
-    return await buildMixAnalysisReport({ masterChannels, sampleRate, startBar, endBar });
+    async function channels(path) {
+      const wav = await readFile(path);
+      if (wav.length !== bytes) throw new Error('Invalid CLAP host WAV');
+      return decodeStereo(wav, (startBar - 1) * framesPerBar, endBar * framesPerBar);
+    }
+    const masterChannels = await channels(outputPath);
+    const measured = [];
+    for (const { trackId, name, role, path } of stems) {
+      measured.push({ trackId, name, role, channels: await channels(path) });
+    }
+    return await buildMixAnalysisReport({ masterChannels, sampleRate, startBar, endBar, stems: measured });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

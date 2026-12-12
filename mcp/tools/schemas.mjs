@@ -114,8 +114,8 @@ export const clapToolSchemas = toolSchemas.map(tool => {
     case 'audio_analyze_mix':
       return {
         ...tool,
-        description: 'Measure the CLAP master WAV over inclusive bars (default: full song). Requires the same project as CLAP WAV export. No stems or masking.',
-        inputSchema: object({ ...range, includeStems: { ...boolean, const: false },
+        description: 'Measure the CLAP master WAV over inclusive bars (default: full song). Set includeStems=true to measure all unmuted tracks before master gain, regardless of solo. No masking.',
+        inputSchema: object({ ...range, includeStems: boolean,
           includeMasking: { ...boolean, const: false } }),
       };
     case 'audio_ab_compare':
