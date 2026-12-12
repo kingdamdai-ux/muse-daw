@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { amplitudeDb, compressorGainDb, createCompressor } from '../src/audio/dsp/dynamics.js';
+import { ProjectSession } from '../src/core/commands.js';
+import { normalizeEffectParams } from '../src/core/effect-params.js';
+
+test('VCA transfer has the expected ratio and a continuous soft knee', () => {
+  assert.equal(compressorGainDb(-6, -18, 4, 0), -9);
+  assert.equal(compressorGainDb(-22, -18, 4, 6), 0);
+  assert.equal(compressorGainDb(-18, -18, 4, 6), -0.5625);
+  for (const edge of [-21, -15]) {
+    assert.ok(Math.abs(compressorGainDb(edge - 1e-6, -18, 4, 6) -
+      compressorGainDb(edge + 1e-6, -18, 4, 6)) < 0.000002);
+  }
+});
+
+for (const sampleRate of [44100, 48000]) {
+  test(`VCA links stereo gain and respects attack/release at ${sampleRate} Hz`, () => {
+    const process = createCompressor(sampleRate, normalizeEffectParams('vca-compressor', { kneeDb: 0 }));
+    const frames = sampleRate / 2;
+    const peak = 10 ** (-6 / 20);
+    const loud = new Float32Array(frames).fill(peak);
+    const quiet = new Float32Array(frames).fill(peak / 4);
+    const output = [new Float32Array(frames), new Float32Array(frames)];
+    process([loud, quiet], output);
+    const expectedGain = -9 * (1 - Math.exp(-1));
+    assert.ok(Math.abs(amplitudeDb(output[0][sampleRate / 100 - 1]) + 6 - expectedGain) < 0.01);
+    assert.ok(Math.abs(amplitudeDb(output[0].at(-1)) + 15) < 0.1);
+    assert.equal(output[1].at(-1) * 4, output[0].at(-1));
+
+    quiet.fill(0.01);
+    process([quiet, quiet], output);
+    assert.ok(Math.abs(amplitudeDb(output[0][sampleRate * 0.12 - 1]) + 40 + 9 * Math.exp(-1)) < 0.01);
+    process([new Float32Array(frames)], output);
+    assert.ok(output.every(channel => channel.every(sample => sample === 0)));
+  });
+}
+
+test('unity VCA settings preserve samples and drive softens large peaks', () => {
+  const input = Float32Array.of(-1, -0.2, 0, 0.2, 1);
+  const output = new Float32Array(input.length);
+  createCompressor(48000, normalizeEffectParams('vca-compressor', { ratio: 1 }))([input], [output]);
+  assert.deepEqual(output, input);
+  createCompressor(48000, normalizeEffectParams('vca-compressor', { ratio: 1, driveDb: 6 }))([input], [output]);
+  assert.ok(output[4] < input[4]);
+  assert.equal(output[0], -output[4]);
+});
+
+test('invalid VCA params identify the effect and roll back a whole batch', () => {
+  const session = new ProjectSession();
+  const trackId = session.configureTrack({ action: 'add' });
+  const before = session.getProject();
+  assert.throws(() => session.applyBatch([
+    { command: 'setChannelStrip', params: { trackId, gainDb: -6 } },
+    { command: 'setChannelStrip', params: {
+      trackId, inserts: [{ id: 'comp', type: 'vca-compressor', enabled: true, params: { ratio: 0 } }],
+    } },
+  ]), /track .* insert comp\.params\.ratio/);
+  assert.deepEqual(session.getProject(), before);
+  assert.throws(() => normalizeEffectParams('vca-compressor', { attack: 20 }), /unknown parameter/);
+});

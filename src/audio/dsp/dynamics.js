@@ -1,0 +1,37 @@
+export function timeCoefficient(milliseconds, sampleRate) {
+  return Math.exp(-1000 / (milliseconds * sampleRate));
+}
+
+export function amplitudeDb(amplitude) {
+  return 20 * Math.log10(Math.max(1e-12, amplitude));
+}
+
+export function compressorGainDb(inputDb, thresholdDb, ratio, kneeDb) {
+  const excess = inputDb - thresholdDb;
+  const halfKnee = kneeDb / 2;
+  const slope = 1 / ratio - 1;
+  if (excess <= -halfKnee) return 0;
+  if (excess >= halfKnee) return slope * excess;
+  return slope * (excess + halfKnee) ** 2 / (2 * kneeDb);
+}
+
+export function createCompressor(sampleRate, params) {
+  const { thresholdDb, ratio, kneeDb, attackMs, releaseMs, makeupDb, driveDb } = params;
+  const attack = timeCoefficient(attackMs, sampleRate);
+  const release = timeCoefficient(releaseMs, sampleRate);
+  const drive = 10 ** (driveDb / 20) - 1;
+  let gainDb = 0;
+  return (input, output) => {
+    for (let frame = 0; frame < output[0].length; frame++) {
+      const peak = Math.max(Math.abs(input[0]?.[frame] ?? 0), Math.abs(input[1]?.[frame] ?? 0));
+      const target = compressorGainDb(amplitudeDb(peak), thresholdDb, ratio, kneeDb);
+      const coefficient = target < gainDb ? attack : release;
+      gainDb = target + coefficient * (gainDb - target);
+      const gain = 10 ** ((gainDb + makeupDb) / 20);
+      for (let channel = 0; channel < output.length; channel++) {
+        const sample = (input[channel]?.[frame] ?? 0) * gain;
+        output[channel][frame] = drive > 0 ? Math.tanh(sample * drive) / drive : sample;
+      }
+    }
+  };
+}

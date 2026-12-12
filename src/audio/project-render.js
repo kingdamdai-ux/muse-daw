@@ -3,6 +3,7 @@ import { isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
 import { secondsBetweenTicks } from '../core/timeline.js';
 import { buildMixAnalysisReport } from './analysis/report.js';
+import { prepareTrackEffects } from './dsp/route-effects.js';
 import { prepareRouteAPatches, prepareRouteAReverb } from './instruments/route-a-patches.js';
 import {
   audibleTracks, encodeWav, MAX_SAMPLE_BYTES, prepareProjectAudio, renderWav,
@@ -60,7 +61,8 @@ async function renderRange({ project, startBar = 1, endBar, includeStems, wavFor
       prepareRouteAPatches(project, audioProject.tracks),
       prepareRouteAReverb(project, wavSampleRate(audioProject)),
     ]);
-    Object.assign(audioProject, { instrumentPatches }, reverb);
+    const trackEffects = prepareTrackEffects(project, audioProject.tracks);
+    Object.assign(audioProject, { instrumentPatches, trackEffects }, reverb);
   }
   await prepareProjectAudio(audioProject);
   const firstStep = (startBar - 1) * DEFAULT_STEPS;

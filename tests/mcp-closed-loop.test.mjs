@@ -56,6 +56,53 @@ function assertWav(bytes, { rate = 48000, bits, encoding = 1 }) {
   assert.ok(bytes.subarray(44).some(byte => byte !== 0));
 }
 
+test('M4: MCP VCA survives save/load and affects the master and stem WAV', { timeout: 60000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'muse-daw-vca-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create' });
+  const { trackId } = await call('track_configure', {
+    action: 'add', name: 'Kit', instrument: { patchId: 'sfz-acoustic-kit' },
+  });
+  await call('clip_write', {
+    trackId, startBar: 1, endBar: 1,
+    notes: [36, 38, 36, 38].map((pitch, index) => ({
+      bar: 1, beat: index + 1, pitch, velocity: 114, durationBeats: 0.4,
+    })),
+  });
+  let dry;
+  try {
+    dry = await call('audio_analyze_mix', { includeStems: true });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    t.skip(error.message);
+    return;
+  }
+  const { snapshotId } = await call('project_manage', { action: 'snapshot' });
+  const insert = { id: 'comp', type: 'vca-compressor', enabled: true,
+    params: { thresholdDb: -30, ratio: 8, kneeDb: 0, attackMs: 0.1 } };
+  await call('mixer_set_channel', { trackId, inserts: [insert] });
+  const ab = await call('audio_ab_compare', { baselineSnapshotId: snapshotId });
+  assert.ok(ab.delta.samplePeakDbfs < -1, JSON.stringify(ab.delta));
+  assert.ok(Number.isFinite(ab.delta.integratedLufs));
+  assert.ok(Number.isFinite(ab.delta.crestFactorDb));
+  const path = join(directory, 'comp.json');
+  await call('project_manage', { action: 'save', path });
+  const loaded = await call('project_manage', { action: 'load', path });
+  assert.deepEqual(loaded.tracks[0].channel.inserts, [insert]);
+  const wet = await call('audio_analyze_mix', { includeStems: true });
+  assert.ok(wet.stems[0].truePeakDbtp < dry.stems[0].truePeakDbtp - 1);
+  const outputPath = join(directory, 'master.wav');
+  await call('audio_export', { outputPath, format: 'wav24_48k' });
+  assertWav(await readFile(outputPath), { bits: 24 });
+  const stemPath = join(directory, 'stems.zip');
+  await call('audio_export', { outputPath: stemPath, format: 'wav24_48k', stems: true });
+  const zip = await readFile(stemPath);
+  assert.equal(zip.readUInt32LE(0), 0x04034b50);
+  const offset = 30 + zip.readUInt16LE(26);
+  assertWav(zip.subarray(offset, offset + zip.readUInt32LE(18)), { bits: 24 });
+});
+
 function tonePower(wav, frequency, start, count) {
   let real = 0, imaginary = 0;
   for (let frame = 0; frame < count; frame++) {

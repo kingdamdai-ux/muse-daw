@@ -1,4 +1,5 @@
 import { V2_PPQN } from './constants.js';
+import { validateEffectSettings } from './effect-params.js';
 import { projectV2Rules } from './schema-v2-rules.js';
 
 export const PROJECT_V2_SCHEMA = 'muse-daw.project/v2';
@@ -96,5 +97,6 @@ export function validateSchema(value, rule, path){
 
 export function validateProjectV2(doc){
   validateSchema(doc, projectV2Rules, 'project');
+  validateEffectSettings(doc);
   return doc;
 }

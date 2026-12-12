@@ -11,6 +11,7 @@ import {
   createLimiter, createMultiband, createMaximizer, createQualityChain, configureBiquad,
   createEqFilter,
 } from './dsp/mastering-dsp.js';
+import { createRouteEffectNode, loadRouteEffects } from './dsp/route-effects.js';
 import {
   synthWave, instrumentWave,
 } from './instruments/periodic-waves.js';
@@ -968,6 +969,16 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var eqInput = c.createGain();
     var equalized = c.createGain();
     var pluginOutput = c.createGain();
+    const effectNodes = (project.trackEffects?.get(track) ?? []).map(effect =>
+      createRouteEffectNode(c, effect, error => {
+        if (onInsertError) onInsertError(error);
+        else hooks.onStatus?.(error.message);
+      }));
+    let trackOutput = pluginOutput;
+    for (const effect of effectNodes) {
+      trackOutput.connect(effect);
+      trackOutput = effect;
+    }
     var quality = createQualityChain(c);
     var dynamics = c.createGain();
     var duck = duckControl(dynamics);
@@ -976,10 +987,10 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     if (track.type === 'drum'){
       // パートごとのミックスを維持したまま、ドラム全体を操作する。
       var drumBus = trackInput(track, quality.input);
-      pluginOutput.connect(drumBus.gain);
+      trackOutput.connect(drumBus.gain);
       inputs.set(track, drumBus);
     } else {
-      pluginOutput.connect(quality.input);
+      trackOutput.connect(quality.input);
     }
     var sends = {};
     SEND_KEYS.forEach(function(key){
@@ -1014,7 +1025,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     });
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
                           output: output, duck: duck, quality: quality, dynamics: dynamics,
-                          sends: sends, destinations: {}, midi: midi, bands: [], filters: [], pluginOutput, pluginNodes: [] });
+                          sends: sends, destinations: {}, midi: midi, bands: [], filters: [], pluginOutput, pluginNodes: [], effectNodes });
     applyTrackFx(track);
   }
 
@@ -1166,6 +1177,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       channel.inserts?.disconnect();
       channel.equalized.disconnect();
       channel.pluginNodes.forEach(node => node.disconnect());
+      channel.effectNodes.forEach(node => node.disconnect());
       channel.pluginOutput.disconnect();
       channel.quality.output.disconnect();
       channel.compressor?.disconnect();
@@ -2666,6 +2678,8 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
+  const routeEffectsReady = audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
+  if (routeEffectsReady) await loadRouteEffects(off);
   for (const track of audioProject.tracks) {
     const patch = audioProject.instrumentPatches?.get(track);
     if (patch?.prepareContext) await patch.prepareContext(off);
@@ -2695,7 +2709,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
     }
   }
   const scheduledPlayers = [...g.instrumentPlayers.values()].filter(player => player.finishScheduling);
-  if (!useMaximizer && !insertsReady && !scheduledPlayers.length) return off.startRendering();
+  if (!useMaximizer && !insertsReady && !routeEffectsReady && !scheduledPlayers.length) return off.startRendering();
   var maximizer = useMaximizer ? await createMaximizer(off) : null;
   if (maximizer) g.attachMaximizer(maximizer);
   var failed = new Promise(function(_, reject){

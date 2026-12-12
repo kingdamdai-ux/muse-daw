@@ -43,6 +43,8 @@
 | `mixer_set_channel` | `trackId`, `gainDb?`, `pan?`, `mute?`, `solo?`, `eq?`, `inserts?`, `sends?`, `sidechain?` | チャンネルストリップ一式（8バンドEQ、コンプ、歪み/空間インサート、センド、サイドチェイン）の設定 |
 | `master_set_chain` | `gainDb?`, `quality?`, `multiband?`, `maximizer?` | マスターバス（オーバーサンプリング、サチュレーション、M/Sイメージャー、3バンドマルチバンド、True-Peakマキシマイザー）の設定 |
 
+`mixer_set_channel` の `inserts` に `{ "id": "comp", "type": "vca-compressor", "enabled": true, "params": { "thresholdDb": -18, "ratio": 4 } }` を渡すと、トラックにVCAコンプを適用します。指定できるパラメータは `thresholdDb`（−60〜0 dBFS、既定 −18）、`ratio`（1〜20、既定4）、`kneeDb`（0〜24 dB、既定6）、`attackMs`（0.1〜100 ms、既定10）、`releaseMs`（10〜1000 ms、既定120）、`makeupDb`（−12〜24 dB、既定0）、`driveDb`（0〜12 dB、既定0）です。設定はIR v2に保存され、MCPの解析と書き出しで使われます。`inserts` を更新するときは保持したいインサートも配列に含めます。
+
 ### 2.5 レンダリング・客観音響解析（Render & Objective Ear）
 
 | ツール名 | 主な引数 | 戻り値・役割 |
