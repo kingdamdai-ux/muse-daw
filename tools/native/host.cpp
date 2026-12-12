@@ -30,7 +30,7 @@ double number(const Json &value, double low, double high) {
 std::string textField(const Json &value);
 
 TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy) {
-    TrackPlan plan{number(j.at("trackGainDb"), -120, 24), 0, true, {}, {}};
+    TrackPlan plan{number(j.at("trackGainDb"), -120, 24), 0, true, {}, {}, {}};
     if (!legacy) {
         plan.pan = number(j.at("pan"), -1, 1);
         plan.inMix = j.at("inMix").get<bool>();
@@ -129,11 +129,11 @@ void save(const std::filesystem::path &path, const std::vector<uint8_t> &data) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     try {
         const auto request = Json::parse(std::cin);
-        const auto plan = parsePlan(request);
+        auto plan = parsePlan(request);
         const auto &plugin = request.at("plugin");
         const auto path = textField(plugin.at("path"));
         const auto dll = std::filesystem::u8path(path);
@@ -147,6 +147,19 @@ int main() {
                               FILE_ATTRIBUTE_NORMAL, nullptr));
         require(file.get() != INVALID_HANDLE_VALUE, "Cannot open CLAP file");
         require(plugin.at("sha256") == sha256(file.get()), "Plugin SHA-256 mismatch");
+        File preset;
+        if (argc == 2 && std::string(argv[1]) == "--probe-surge") {
+            require(id == "org.surge-synth-team.surge-xt" && request.at("version") == 1, "Expected Surge XT probe");
+            const auto &spec = request.at("preset");
+            auto &location = plan.tracks.front().preset;
+            location = textField(spec.at("path"));
+            const auto fxp = std::filesystem::u8path(location);
+            require(fxp.is_absolute() && fxp.extension() == L".fxp" && location.size() < 256, "Invalid preset path");
+            preset.reset(CreateFileW(fxp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr));
+            require(preset.get() != INVALID_HANDLE_VALUE && sha256(preset.get()) == spec.at("sha256"),
+                    "Preset file or hash mismatch");
+        }
         const auto module = LoadLibraryExW(dll.c_str(), nullptr,
                                            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         require(module, "Cannot load CLAP file");
