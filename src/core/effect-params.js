@@ -8,6 +8,10 @@ const effects = {
     makeupDb: [0, -12, 24],
     driveDb: [0, 0, 12],
   },
+  'transient-shaper': {
+    attackDb: [0, -12, 12],
+    sustainDb: [0, -12, 12],
+  },
 };
 
 export function isTrackEffect(type) {

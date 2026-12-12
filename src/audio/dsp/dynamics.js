@@ -6,6 +6,10 @@ export function amplitudeDb(amplitude) {
   return 20 * Math.log10(Math.max(1e-12, amplitude));
 }
 
+export function linkedPeak(input, frame) {
+  return Math.max(Math.abs(input[0]?.[frame] ?? 0), Math.abs(input[1]?.[frame] ?? 0));
+}
+
 export function compressorGainDb(inputDb, thresholdDb, ratio, kneeDb) {
   const excess = inputDb - thresholdDb;
   const halfKnee = kneeDb / 2;
@@ -23,8 +27,7 @@ export function createCompressor(sampleRate, params) {
   let gainDb = 0;
   return (input, output) => {
     for (let frame = 0; frame < output[0].length; frame++) {
-      const peak = Math.max(Math.abs(input[0]?.[frame] ?? 0), Math.abs(input[1]?.[frame] ?? 0));
-      const target = compressorGainDb(amplitudeDb(peak), thresholdDb, ratio, kneeDb);
+      const target = compressorGainDb(amplitudeDb(linkedPeak(input, frame)), thresholdDb, ratio, kneeDb);
       const coefficient = target < gainDb ? attack : release;
       gainDb = target + coefficient * (gainDb - target);
       const gain = 10 ** ((gainDb + makeupDb) / 20);

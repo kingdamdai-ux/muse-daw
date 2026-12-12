@@ -45,6 +45,8 @@
 
 `mixer_set_channel` の `inserts` に `{ "id": "comp", "type": "vca-compressor", "enabled": true, "params": { "thresholdDb": -18, "ratio": 4 } }` を渡すと、トラックにVCAコンプを適用します。指定できるパラメータは `thresholdDb`（−60〜0 dBFS、既定 −18）、`ratio`（1〜20、既定4）、`kneeDb`（0〜24 dB、既定6）、`attackMs`（0.1〜100 ms、既定10）、`releaseMs`（10〜1000 ms、既定120）、`makeupDb`（−12〜24 dB、既定0）、`driveDb`（0〜12 dB、既定0）です。設定はIR v2に保存され、MCPの解析と書き出しで使われます。`inserts` を更新するときは保持したいインサートも配列に含めます。
 
+`type: "transient-shaper"` は発音直後を `attackDb`、減衰部を `sustainDb` で増減します。両方とも範囲は −12〜12 dB、既定値は 0 dB です。
+
 ### 2.5 レンダリング・客観音響解析（Render & Objective Ear）
 
 | ツール名 | 主な引数 | 戻り値・役割 |
