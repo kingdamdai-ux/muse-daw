@@ -192,13 +192,65 @@ test('native CLAP retriggers on block boundaries, isolates note IDs and stops at
   assert.equal(sample(loud, 54), -8388608);
 });
 
+test('native CLAP pans independent instances and keeps hard pans exactly silent', async t => {
+  const { request, render } = await fixture(t);
+  const { tracks } = request.project;
+  const [first] = tracks;
+  first.channel.pan = -1;
+  const second = { ...structuredClone(first), id: 'second' };
+  second.channel.pan = 1;
+  second.clips[0].notes[0].tick += 960;
+  tracks.push(second);
+  const pcm = await render();
+  const right = (data, frame) => data.readIntLE(6 * frame + 3, 3);
+  const peak = Math.round(2097152 * Math.SQRT2);
+  assert.equal(sample(pcm, 2525), peak);
+  assert.equal(right(pcm, 26525), peak);
+  for (let i = 0; i < 96000; i++) {
+    if (i < 26525) assert.equal(right(pcm, i), 0);
+    else assert.equal(sample(pcm, i), 0);
+  }
+  first.channel.solo = true;
+  first.channel.pan = 0.5;
+  const solo = await render();
+  assert.equal(right(solo, 26525), 0);
+  assert.ok(Math.abs(Math.hypot(sample(solo, 2525), right(solo, 2525)) - peak) <= 1);
+  assert.ok(right(solo, 2525) > sample(solo, 2525));
+  first.channel.mute = true;
+  assert.ok(!(await render()).some(Boolean));
+  second.channel.mute = true;
+  assert.ok(!(await render()).some(Boolean));
+});
+
+test('native CLAP sums eight tracks before clipping and rolls back on a late voice failure', async t => {
+  const { request, render, dir } = await fixture(t);
+  const { tracks, master } = request.project;
+  tracks[0].channel.gainDb = 18;
+  for (let i = 1; i < 8; ++i) tracks.push({ ...structuredClone(tracks[0]), id: 't' + i });
+  master.gainDb = -30;
+  const pcm = await render();
+  assert.equal(sample(pcm, 2525), Math.round(8 * 2097152 * 10 ** (-12 / 20)));
+  const last = tracks[7].clips[0];
+  const original = last.notes;
+  last.notes = Array(257).fill(original[0]);
+  await assert.rejects(render(), /host failed/);
+  assert.equal(digest((await readFile(request.outputPath)).subarray(44)), digest(pcm));
+  assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
+  last.notes = original;
+  assert.equal(digest(await render()), digest(pcm));
+  master.gainDb = 0;
+  assert.equal(sample(await render(), 2525), 8388607);
+});
+
 test('native host rejects invalid requests and never overwrites an existing output', async t => {
   const { dir, plugin, request } = await fixture(t);
   const plan = prepareClapRender(request);
   const outputPath = request.outputPath;
   await writeFile(outputPath, 'previous');
   for (const [changes, reason] of [
-    [{ version: 2 }, /protocol/],
+    [{ version: 3 }, /protocol/],
+    [{ version: 2, tracks: Array(9).fill({}) }, /tracks/],
+    [{ version: 2, tracks: [{ trackGainDb: 0, pan: 2, inMix: true }] }, /range/],
     [{ events: [...plan.events].reverse() }, /note off/],
     [{ events: [{ ...plan.events[0], key: 128 }] }, /integer/],
     [{ plugin: { ...plugin, sha256: '0'.repeat(64) } }, /SHA-256/],
