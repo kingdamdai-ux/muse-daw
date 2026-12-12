@@ -12,6 +12,7 @@ import {
   createEqFilter,
 } from './dsp/mastering-dsp.js';
 import { createRouteEffectNode, loadRouteEffects } from './dsp/route-effects.js';
+import { fdnTailSeconds } from './dsp/fdn-room.js';
 import {
   synthWave, instrumentWave,
 } from './instruments/periodic-waves.js';
@@ -833,7 +834,9 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   damp.connect(delayWet); delayWet.connect(mix);
   delay.connect(legacyDelayWet); legacyDelayWet.connect(mix);
 
-  var verb = c.createConvolver();
+  var verb = project.fdnReverb
+    ? createRouteEffectNode(c, project.fdnReverb, reportRouteEffectError)
+    : c.createConvolver();
   var reverbPreset;
   var verbWet = c.createGain();
   verb.connect(verbWet);
@@ -951,6 +954,10 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   }
 
   var onInsertError;
+  function reportRouteEffectError(error){
+    if (onInsertError) onInsertError(error);
+    else hooks.onStatus?.(error.message);
+  }
 
   function addChannel(track){
     if (track.frozen){
@@ -970,10 +977,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var equalized = c.createGain();
     var pluginOutput = c.createGain();
     const effectNodes = (project.trackEffects?.get(track) ?? []).map(effect =>
-      createRouteEffectNode(c, effect, error => {
-        if (onInsertError) onInsertError(error);
-        else hooks.onStatus?.(error.message);
-      }));
+      createRouteEffectNode(c, effect, reportRouteEffectError));
     let trackOutput = pluginOutput;
     for (const effect of effectNodes) {
       trackOutput.connect(effect);
@@ -1193,7 +1197,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   }
 
   function applyFx(){
-    if (reverbPreset !== project.reverbPreset){
+    if (!project.fdnReverb && reverbPreset !== project.reverbPreset){
       reverbPreset = project.reverbPreset;
       verb.buffer = project.reverbImpulse ?? impulseResponse(c, reverbPreset);
     }
@@ -2636,9 +2640,11 @@ function wavDuration(project, tracks, loop = null){
     });
   }
   if (project.reverbEnabled && project.reverbMix > 0 && hasSend('reverbSend')){
-    const reverbTail = project.reverbImpulse
-      ? project.reverbImpulse.duration + instrumentTail
-      : REVERB_PRESETS[project.reverbPreset].duration;
+    const reverbTail = project.fdnReverb
+      ? fdnTailSeconds(project.fdnReverb.params) + instrumentTail
+      : project.reverbImpulse
+        ? project.reverbImpulse.duration + instrumentTail
+        : REVERB_PRESETS[project.reverbPreset].duration;
     tail = Math.max(tail, reverbTail);
   }
   if (project.delayEnabled && project.delayMix > 0 && hasSend('delaySend')){
@@ -2678,7 +2684,8 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
-  const routeEffectsReady = audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
+  const routeEffectsReady = !!audioProject.fdnReverb ||
+    audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
   if (routeEffectsReady) await loadRouteEffects(off);
   for (const track of audioProject.tracks) {
     const patch = audioProject.instrumentPatches?.get(track);
