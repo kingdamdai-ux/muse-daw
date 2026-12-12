@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { surgePatches } from '../tools/native/surge.mjs';
 import { registerSurge, checkCatalog } from '../tools/native/register-surge.mjs';
 import { startClient } from './mcp-client.mjs';
+import { readStemArchive } from './stem-archive.mjs';
 import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
 import { measure7BandRmsDbfs } from '../src/audio/analysis/spectrum.js';
 
@@ -80,6 +81,52 @@ test('MCP searches four registered patches and round-trips only portable IDs', a
   const copy = join(dir, 'copy.json');
   await call('project_manage', { action: 'save', path: copy });
   assert.deepEqual(JSON.parse(await readFile(copy, 'utf8')), project);
+});
+
+test('MCP renders, compares and restores registered Surge sounds and recovers from map errors', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'Muse Surge MCP '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const map = await registerSurge(dir);
+  const { call } = startClient(t, { LOCALAPPDATA: dir, MUSE_AUDIO_BACKEND: 'clap' });
+  await call('project_manage', { action: 'create' });
+  await call('arrangement_set_structure', { initialBpm: 120, totalBars: 1 });
+  await call('master_set_chain', { gainDb: -12 });
+  const ids = [];
+  for (const { patchId, name } of (await call('catalog_search_sounds', {})).sounds) {
+    const { trackId } = await call('track_configure', { action: 'add', name, instrument: { patchId } });
+    ids.push(trackId);
+    await call('mixer_set_channel', { trackId, gainDb: -6, pan: 0 });
+    await call('clip_write', { trackId, startBar: 1, endBar: 1,
+      notes: [{ tick: 0, duration: 1920, pitch: [48, 55, 64, 72][ids.length - 1], velocity: 102 }] });
+  }
+  const analyze = () => call('audio_analyze_mix', { includeStems: true });
+  const before = await analyze();
+  assert.deepEqual(before.stems.map(s => s.trackId), ids);
+  const { snapshotId } = await call('project_manage', { action: 'snapshot' });
+  await call('master_set_chain', { gainDb: -18 });
+  const { delta } = await call('audio_ab_compare', { baselineSnapshotId: snapshotId });
+  assert.ok(Math.abs(delta.integratedLufs + 6) < 0.5);
+  await call('track_configure', { action: 'update', trackId: ids[0], instrument: { patchId: 'synth-pad' } });
+  const edited = await analyze();
+  assert.ok(edited.stems[0].integratedLufs < before.stems[0].integratedLufs - 6);
+  await call('project_manage', { action: 'restore', snapshotId });
+  const restored = await analyze();
+  for (const [i, stem] of restored.stems.entries()) {
+    assert.ok(Math.abs(stem.integratedLufs - before.stems[i].integratedLufs) < 0.5);
+  }
+  assert.ok(Math.abs(restored.master.integratedLufs - before.master.integratedLufs) < 0.5);
+  const outputPath = join(dir, 'parts.zip');
+  const exportParts = () => call('audio_export', { outputPath, format: 'wav24_48k', stems: true });
+  const saved = await readFile(map, 'utf8');
+  const broken = JSON.parse(saved);
+  broken.patches[3].preset.sha256 = '0'.repeat(64);
+  await writeFile(outputPath, 'previous');
+  await writeFile(map, JSON.stringify(broken));
+  await assert.rejects(exportParts(), /preset SHA-256 mismatch/);
+  assert.equal(await readFile(outputPath, 'utf8'), 'previous');
+  await writeFile(map, saved);
+  assert.deepEqual((await exportParts()).stems.map(s => s.trackId), ids);
+  assert.equal(readStemArchive(await readFile(outputPath)).size, 4);
 });
 
 test('Surge XT loads four distinct factory presets with stable loudness', async t => {

@@ -104,6 +104,38 @@ test('CLAP only accepts the supported full-song render subset', () => {
   }
 });
 
+test('CLAP binds Surge presets from one local map without changing the portable project', async t => {
+  const { dir, mapPath, plugin, backend, request } = await fixture(t);
+  const { project } = request;
+  const { tracks } = project;
+  const preset = { path: join(dir, 'test.fxp'), sha256: sha256('file') };
+  await writeFile(preset.path, 'file');
+  const patch = { ...plugin, pluginId: 'org.surge-synth-team.surge-xt', preset,
+    patchId: 'synth-bass', category: 'bass', name: 'Bass' };
+  const register = patches => writeFile(mapPath, JSON.stringify({ version: 2, patches }));
+  const { patchResolver } = backend();
+  const bind = async () => {
+    const plan = prepareClapRender(request);
+    assert.equal(plan.version, 3);
+    await patchResolver.bindPlan(project, plan);
+    return plan.tracks.map(track => track.preset);
+  };
+  tracks[0].instrument = { patchId: patch.patchId };
+  await assert.rejects(bind(), /Unregistered/);
+  await register([patch]);
+  assert.deepEqual(await bind(), [preset]);
+  tracks.push({ ...structuredClone(tracks[0]), id: 'second' });
+  assert.deepEqual(await bind(), [preset, preset]);
+  assert.doesNotMatch(JSON.stringify(project), /fxp|sha256/);
+  tracks[1].instrument.params = { octave: 0 };
+  assert.throws(() => prepareClapRender(request), /default settings/);
+  tracks[1].instrument = { patchId: 'basic-sine' };
+  assert.throws(() => prepareClapRender(request), /one CLAP binary/);
+  tracks[1].instrument = { patchId: 'synth-pad' };
+  await register([patch, { ...patch, patchId: 'synth-pad', path: join(dir, 'other.clap') }]);
+  await assert.rejects(bind(), /one CLAP binary/);
+});
+
 test('CLAP v2 isolates eight event lists and separates solo from stem selection', async t => {
   const { backend, request } = await fixture(t);
   const { tracks } = request.project;
