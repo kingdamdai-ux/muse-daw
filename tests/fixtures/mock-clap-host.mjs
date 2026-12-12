@@ -77,6 +77,10 @@ const channels = version === 1 ? [{ events, trackGainDb, pan: 0, inMix: true }] 
 assert.ok(channels.length >= 1 && channels.length <= 8);
 for (const channel of channels) {
   const samples = render(channel);
+  if (channel.stemPath) {
+    const stem = encode(samples, 1);
+    await writeFile(channel.stemPath, mode === 'bad-stem' ? stem.subarray(0, -1) : stem);
+  }
   if (!channel.inMix) continue;
   for (let c = 0; c < 2; c++) {
     for (let i = 0; i < frames; i++) mix[c][i] += samples[c][i];

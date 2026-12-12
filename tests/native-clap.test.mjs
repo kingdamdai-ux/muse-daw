@@ -10,6 +10,7 @@ import { ClapBackend } from '../mcp/backends/clap.mjs';
 import { prepareClapRender } from '../mcp/backends/clap-render.mjs';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 import { startClient } from './mcp-client.mjs';
+import { readStemArchive } from './stem-archive.mjs';
 
 const build = fileURLToPath(new URL('../tools/native/build/Release/', import.meta.url));
 const host = join(build, 'muse-clap-host.exe');
@@ -84,10 +85,15 @@ test('MCP stdio exports a real CLAP WAV and retries a failed host in the same se
   await assert.rejects(call('audio_analyze_mix', { includeStems: true }), /includeStems/);
   await assert.rejects(call('audio_analyze_mix', { includeMasking: true }), /includeMasking/);
   await assert.rejects(call('audio_export', { ...args, format: 'mp3' }), /wav24_48k/);
-  await assert.rejects(call('audio_export', { ...args, stems: true }), /stems/);
+  await assert.rejects(call('audio_export', { ...args, format: 'midi', stems: true }), /audio format/);
+  const zipPath = join(dir, 'stems.zip');
+  const archive = await call('audio_export', { outputPath: zipPath, format, stems: true });
+  assert.equal(archive.stems.length, 1);
   const result = await call('audio_export', args);
   assert.deepEqual(result, { ...args, sampleRate: 48000, bytes: 576044 });
   const wav = await readFile(outputPath);
+  const entries = readStemArchive(await readFile(zipPath));
+  assert.equal(digest(entries.get('1_Reference.wav')), digest(wav));
   assert.equal(wav.readUInt16LE(34), 24);
   const pcm = wav.subarray(44);
   assert.equal(sample(pcm, 2524), 0);
