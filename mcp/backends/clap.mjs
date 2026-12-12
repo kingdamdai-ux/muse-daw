@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { open, readFile, rename, rm } from 'node:fs/promises';
+import { open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AudioBackendAdapter, PatchResolver } from './backend-interface.mjs';
@@ -9,12 +9,32 @@ import { prepareClapRender, referencePatch } from './clap-render.mjs';
 
 const hostPath = fileURLToPath(new URL('../../tools/native/build/Release/muse-clap-host.exe', import.meta.url));
 
+async function fileIdentity(path) {
+  try {
+    const { dev, ino } = await stat(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
 export class ClapPatchResolver extends PatchResolver {
   #mapPath;
 
   constructor(mapPath = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'muse-daw', 'native-patch-map.json')) {
     super();
     this.#mapPath = mapPath;
+  }
+
+  async checkOutputPath(outputPath, pluginPath, executable) {
+    // Compare file identities so case variations and directory aliases cannot
+    // turn a successful export into a replacement of an active input.
+    const output = await fileIdentity(outputPath);
+    if (output === null) return;
+    for (const input of [this.#mapPath, pluginPath, executable]) {
+      if (output === await fileIdentity(input)) throw new Error('WAV output conflicts with a CLAP input file');
+    }
   }
 
   search(filters) {
@@ -97,6 +117,7 @@ export class ClapBackend extends AudioBackendAdapter {
     const { outputPath, format, project } = options;
     const plan = prepareClapRender(options);
     const plugin = await this.patchResolver.resolve(project.tracks[0].instrument);
+    await this.patchResolver.checkOutputPath(outputPath, plugin.path, this.#command[0]);
     if (this.#disposed) throw new Error('CLAP backend disposed');
     const temporaryPath = resolve(outputPath) + '.' + randomUUID() + '.tmp';
     try {

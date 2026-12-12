@@ -146,6 +146,16 @@ test('mock CLAP host renders deterministic stereo PCM at the specified frames an
   assert.equal((await readFile(outputPath)).readIntLE(44 + 6 * 2525, 3), Math.round(2097152 * 10 ** -0.5));
 });
 
+test('CLAP WAV export cannot replace its own inputs', async t => {
+  const { backend, request, plugin, mapPath } = await fixture(t);
+  const adapter = backend();
+  for (const outputPath of [plugin.path, mapPath]) {
+    const original = await readFile(outputPath);
+    await assert.rejects(adapter.renderExport({ ...request, outputPath }), /CLAP input/);
+    assert.deepEqual(await readFile(outputPath), original);
+  }
+});
+
 test('host failures preserve the original file and remove temporary output', async t => {
   const { backend, request, dir } = await fixture(t);
   const initial = await readdir(dir);
