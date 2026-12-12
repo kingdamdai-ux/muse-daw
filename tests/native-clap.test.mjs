@@ -344,7 +344,7 @@ test('native host rejects invalid requests and never overwrites an existing outp
   const outputPath = request.outputPath;
   await writeFile(outputPath, 'previous');
   for (const [changes, reason] of [
-    [{ version: 3 }, /protocol/],
+    [{ version: 4 }, /protocol/],
     [{ version: 2, tracks: Array(9).fill({}) }, /tracks/],
     [{ version: 2, tracks: [{ trackGainDb: 0, pan: 2, inMix: true }] }, /range/],
     [{ events: [...plan.events].reverse() }, /note off/],
