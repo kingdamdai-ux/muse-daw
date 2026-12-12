@@ -1,0 +1,19 @@
+// See SOURCES.md for recording credits and mappings.
+<control> default_path=samples/
+<global> loop_mode=loop_sustain amp_veltrack=70 ampeg_attack=0.12 ampeg_release=0.5
+
+<region> sample=36-1-1.flac lokey=36 hikey=38 pitch_keycenter=36 loop_start=30720 loop_end=95999 volume=10.9
+<region> sample=40-1-1.flac lokey=39 hikey=41 pitch_keycenter=40 loop_start=30720 loop_end=95999 volume=13.2
+<region> sample=43-1-1.flac lokey=42 hikey=45 pitch_keycenter=43 loop_start=30720 loop_end=95999 volume=5.7
+<region> sample=48-1-1.flac lokey=46 hikey=50 pitch_keycenter=48 loop_start=30720 loop_end=95999 volume=16.5
+<region> sample=52-1-1.flac lokey=51 hikey=53 pitch_keycenter=52 loop_start=30720 loop_end=95999 volume=18.3
+<region> sample=55-1-1.flac lokey=54 hikey=57 pitch_keycenter=55 loop_start=30720 loop_end=95999 volume=19.6
+<region> sample=59-1-1.flac lokey=58 hikey=60 pitch_keycenter=59 loop_start=30720 loop_end=95999 volume=23.5
+<region> sample=62-1-1.flac lokey=61 hikey=64 pitch_keycenter=62 loop_start=30720 loop_end=95999 volume=19.4
+<region> sample=66-1-1.flac lokey=65 hikey=67 pitch_keycenter=66 loop_start=30720 loop_end=95999 volume=16.4
+<region> sample=69-1-1.flac lokey=68 hikey=70 pitch_keycenter=69 loop_start=30720 loop_end=95999 volume=17.0
+<region> sample=72-1-1.flac lokey=71 hikey=74 pitch_keycenter=72 loop_start=30720 loop_end=95999 volume=10.9
+<region> sample=76-1-1.flac lokey=75 hikey=77 pitch_keycenter=76 loop_start=30720 loop_end=95999 volume=17.9
+<region> sample=79-1-1.flac lokey=78 hikey=81 pitch_keycenter=79 loop_start=30720 loop_end=95999 volume=17.1
+<region> sample=83-1-1.flac lokey=82 hikey=84 pitch_keycenter=83 loop_start=30720 loop_end=95999 volume=22.2
+<region> sample=86-1-1.flac lokey=85 hikey=87 pitch_keycenter=86 loop_start=30720 loop_end=95999 volume=14.1

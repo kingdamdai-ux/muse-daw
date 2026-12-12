@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createSfzPatch, parseSfz } from '../src/audio/instruments/sfz.js';
 import { PatchResolver } from '../mcp/backends/backend-interface.mjs';
@@ -150,4 +151,44 @@ test('SFZ releases a live looping note from its current level and fires a releas
   assert.equal(sources.length, 2);
   assert.equal(play({}, 61, 2, null, 64), undefined);
   assert.equal(sources[2].stopped, undefined);
+});
+
+test('bundled melodic SFZ packs cover their advertised ranges with recorded layers and loops', async () => {
+  const packs = [
+    ['sfz-grand-piano', 36, 84, 1, true],
+    ['sfz-electric-bass', 40, 50, 2, true],
+    ['sfz-strings-ensemble', 36, 84, 1, false],
+  ];
+  const resolver = new PatchResolver();
+  let size = 0;
+  for (const [id, low, high, rounds, velocityLayers] of packs) {
+    const [patch] = resolver.search({ query: id, kind: 'instrument' });
+    assert.equal(patch.patchId, id);
+    const uri = new URL('../' + patch.asset.uri, import.meta.url);
+    const regions = parseSfz(await readFile(uri, 'utf8'));
+    assert.ok((await readFile(new URL('LICENSE-CC0.txt', uri), 'utf8')).includes('CC0 1.0 Universal'));
+    assert.ok((await readFile(new URL('SOURCES.md', uri), 'utf8')).includes('github.com/'));
+    for (const region of regions) {
+      const data = await readFile(new URL(region.defaultPath + region.sample, uri));
+      size += data.length;
+      assert.equal(data.toString('ascii', 0, 4), 'fLaC');
+      const frames = Number(data.readBigUInt64BE(18) & 0xfffffffffn);
+      assert.equal(data.readUInt32BE(18) >>> 12, 48000);
+      if (id === 'sfz-strings-ensemble') {
+        assert.equal(region.loop_mode, 'loop_sustain');
+        assert.ok(region.loop_start < region.loop_end && region.loop_end < frames);
+        assert.ok(region.ampeg_attack > 0 && region.ampeg_release > 0);
+      }
+    }
+    for (let pitch = low; pitch <= high; pitch++) {
+      const selected = velocity => regions.filter(region => region.lokey <= pitch && pitch <= region.hikey &&
+        region.lovel <= velocity && velocity <= region.hivel);
+      const soft = selected(45), loud = selected(110);
+      assert.deepEqual(soft.map(region => region.seq_position ?? 1), rounds === 2 ? [1, 2] : [1]);
+      assert.equal(loud.length, rounds);
+      const distinct = new Set([...soft, ...loud].map(region => region.sample));
+      assert.equal(distinct.size, velocityLayers ? 2 * rounds : rounds);
+    }
+  }
+  assert.ok(size <= 12 * 1024 * 1024);
 });

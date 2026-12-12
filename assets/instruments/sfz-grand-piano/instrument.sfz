@@ -1,0 +1,30 @@
+// See SOURCES.md for recording credits and mappings.
+<control> default_path=samples/
+<global> ampeg_release=0.28 amp_veltrack=42
+
+<region> sample=36-2-1.flac lokey=34 hikey=38 pitch_keycenter=36 hivel=75
+<region> sample=36-4-1.flac lokey=34 hikey=38 pitch_keycenter=36 lovel=76
+<region> sample=40-2-1.flac lokey=39 hikey=42 pitch_keycenter=40 hivel=75
+<region> sample=40-4-1.flac lokey=39 hikey=42 pitch_keycenter=40 lovel=76
+<region> sample=44-2-1.flac lokey=43 hikey=46 pitch_keycenter=44 hivel=75
+<region> sample=44-4-1.flac lokey=43 hikey=46 pitch_keycenter=44 lovel=76
+<region> sample=48-2-1.flac lokey=47 hikey=50 pitch_keycenter=48 hivel=75
+<region> sample=48-4-1.flac lokey=47 hikey=50 pitch_keycenter=48 lovel=76
+<region> sample=52-2-1.flac lokey=51 hikey=54 pitch_keycenter=52 hivel=75
+<region> sample=52-4-1.flac lokey=51 hikey=54 pitch_keycenter=52 lovel=76
+<region> sample=56-2-1.flac lokey=55 hikey=58 pitch_keycenter=56 hivel=75
+<region> sample=56-4-1.flac lokey=55 hikey=58 pitch_keycenter=56 lovel=76
+<region> sample=60-2-1.flac lokey=59 hikey=62 pitch_keycenter=60 hivel=75
+<region> sample=60-4-1.flac lokey=59 hikey=62 pitch_keycenter=60 lovel=76
+<region> sample=64-2-1.flac lokey=63 hikey=66 pitch_keycenter=64 hivel=75
+<region> sample=64-4-1.flac lokey=63 hikey=66 pitch_keycenter=64 lovel=76
+<region> sample=68-2-1.flac lokey=67 hikey=70 pitch_keycenter=68 hivel=75
+<region> sample=68-4-1.flac lokey=67 hikey=70 pitch_keycenter=68 lovel=76
+<region> sample=72-2-1.flac lokey=71 hikey=74 pitch_keycenter=72 hivel=75
+<region> sample=72-4-1.flac lokey=71 hikey=74 pitch_keycenter=72 lovel=76
+<region> sample=76-2-1.flac lokey=75 hikey=78 pitch_keycenter=76 hivel=75
+<region> sample=76-4-1.flac lokey=75 hikey=78 pitch_keycenter=76 lovel=76
+<region> sample=80-2-1.flac lokey=79 hikey=82 pitch_keycenter=80 hivel=75
+<region> sample=80-4-1.flac lokey=79 hikey=82 pitch_keycenter=80 lovel=76
+<region> sample=84-2-1.flac lokey=83 hikey=86 pitch_keycenter=84 hivel=75
+<region> sample=84-4-1.flac lokey=83 hikey=86 pitch_keycenter=84 lovel=76
