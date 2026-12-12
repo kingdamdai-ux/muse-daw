@@ -604,7 +604,7 @@ test('M5A-2: MCP analyzes and exports the five-instrument ensemble as 24-bit WAV
   });
   const part = [
     ['sfz-acoustic-kit', 'Kit', 'drum', [36, 38, 42, 38], 0.3, 'transient-shaper'],
-    ['sfz-electric-bass', 'Bass', 'instrument', [40, 40, 40, 40], 0.85, 'vca-compressor'],
+    ['sfz-electric-bass', 'Bass', 'instrument', [28, 28, 40, 50], 0.85, 'vca-compressor'],
     ['sfz-grand-piano', 'Piano', 'instrument', [60, 60], 0.85, 'dynamic-eq'],
     ['sfz-strings-ensemble', 'Strings', 'instrument', [55], 8],
     ['wasm-fm-keys', 'FM', 'instrument', [72, 67, 64, 60], 0.75],

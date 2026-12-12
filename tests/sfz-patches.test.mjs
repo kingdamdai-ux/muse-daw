@@ -156,7 +156,7 @@ test('SFZ releases a live looping note from its current level and fires a releas
 test('bundled melodic SFZ packs cover their advertised ranges with recorded layers and loops', async () => {
   const packs = [
     ['sfz-grand-piano', 36, 84, 1, true],
-    ['sfz-electric-bass', 40, 50, 2, true],
+    ['sfz-electric-bass', 28, 50, 2, true],
     ['sfz-strings-ensemble', 36, 84, 1, false],
   ];
   const resolver = new PatchResolver();
@@ -186,6 +186,9 @@ test('bundled melodic SFZ packs cover their advertised ranges with recorded laye
       const soft = selected(45), loud = selected(110);
       assert.deepEqual(soft.map(region => region.seq_position ?? 1), rounds === 2 ? [1, 2] : [1]);
       assert.equal(loud.length, rounds);
+      if (id === 'sfz-electric-bass' && pitch === 28) {
+        assert.ok([...soft, ...loud].every(region => region.pitch_keycenter === 28));
+      }
       const distinct = new Set([...soft, ...loud].map(region => region.sample));
       assert.equal(distinct.size, velocityLayers ? 2 * rounds : rounds);
     }
