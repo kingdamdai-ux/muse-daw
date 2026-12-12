@@ -1,3 +1,5 @@
+export const FDN_ROOM = 'fdn-room';
+
 const effects = {
   'vca-compressor': {
     thresholdDb: [-18, -60, 0],
@@ -12,10 +14,15 @@ const effects = {
     attackDb: [0, -12, 12],
     sustainDb: [0, -12, 12],
   },
+  [FDN_ROOM]: {
+    decaySec: [1.6, 0.2, 8],
+    dampingHz: [6000, 1000, 12000],
+    preDelayMs: [20, 0, 120],
+  },
 };
 
 export function isTrackEffect(type) {
-  return Object.hasOwn(effects, type);
+  return type !== FDN_ROOM && Object.hasOwn(effects, type);
 }
 
 export function normalizeEffectParams(type, params = {}, path = type) {
@@ -36,11 +43,20 @@ export function validateEffectSettings(project) {
   for (const track of project.tracks) {
     for (const effect of track.channel.inserts ?? []) {
       if (isTrackEffect(effect.type)) normalizeEffectParams(effect.type, effect.params, `track ${track.id} insert ${effect.id}`);
+      if (effect.type === 'reverb' && effect.preset === FDN_ROOM) {
+        throw new Error(`track ${track.id} insert ${effect.id}: ${FDN_ROOM} requires an aux bus`);
+      }
     }
   }
   for (const bus of project.buses ?? []) {
     for (const effect of bus.inserts ?? []) {
       if (isTrackEffect(effect.type)) throw new Error(`bus ${bus.id} insert ${effect.id}: ${effect.type} requires a track`);
+      if (effect.type === 'reverb' && effect.preset === FDN_ROOM) {
+        const path = `bus ${bus.id} insert ${effect.id}`;
+        if (bus.kind !== 'aux') throw new Error(`${path}: ${FDN_ROOM} requires an aux bus`);
+        if (effect.assetId !== undefined) throw new Error(`${path}.assetId: unsupported for ${FDN_ROOM}`);
+        normalizeEffectParams(FDN_ROOM, effect.params, path);
+      }
     }
   }
 }

@@ -1,5 +1,6 @@
 import { findRouteAPatch } from '../../core/patch-catalog.js';
 import { findLegacyAuxBus } from '../../core/migrate-v1.js';
+import { FDN_ROOM, normalizeEffectParams } from '../../core/effect-params.js';
 import { createSfzPatch, parseSfz } from './sfz.js';
 import { createWasmFmPatch } from './wasm-fm.js';
 
@@ -24,6 +25,12 @@ export async function prepareRouteAReverb(project, sampleRate) {
   const bus = findLegacyAuxBus(project, 'reverb');
   const effect = bus?.inserts?.find(insert => insert.type === 'reverb');
   if (!effect) return null;
+  if (effect.preset === FDN_ROOM) {
+    if (bus.mute || !effect.enabled) return { reverbEnabled: false };
+    return { reverbEnabled: true, fdnReverb: {
+      id: effect.id, type: FDN_ROOM, params: normalizeEffectParams(FDN_ROOM, effect.params),
+    } };
+  }
   const catalogAsset = findRouteAPatch(effect.preset)?.asset;
   if (effect.assetId === undefined && catalogAsset?.kind !== 'audio-ir') return null;
   if (bus.mute || !effect.enabled) return { reverbEnabled: false };

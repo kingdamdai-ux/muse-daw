@@ -215,6 +215,32 @@ test('MCP renders SFZ velocity layers to master and stems', { timeout: 60000 }, 
     assert.ok(report.range.durationSec >= 7.9);
     assert.ok(Number.isFinite(report.master.integratedLufs));
   });
+  await t.test('FDN aux reverb extends the WAV and obeys bus mute', async () => {
+    await call('project_manage', { action: 'create' });
+    const { trackId } = await call('track_configure', {
+      action: 'add', instrument: { patchId: 'sfz-demo' },
+    });
+    await call('clip_write', {
+      trackId, startBar: 1, endBar: 1,
+      notes: [{ bar: 1, beat: 4, pitch: 60, velocity: 100, durationBeats: 0.6 }],
+    });
+    const { busId } = await call('bus_configure', { kind: 'aux', gainDb: -3,
+      inserts: [{ id: 'room', type: 'reverb', enabled: true, preset: 'fdn-room',
+        params: { preDelayMs: 30, decaySec: 3 } }] });
+    await call('mixer_set_channel', { trackId, sends: [{ busId, gainDb: 0 }] });
+    const outputPath = join(directory, 'fdn.wav');
+    await call('audio_export', { outputPath, format: 'wav24_48k' });
+    const wet = await readFile(outputPath);
+    assertWav(wet, { bits: 24 });
+    assert.ok(wet.subarray(44 + 48000 * 2 * 6).some(byte => byte !== 0));
+    assert.ok(wet.length > 44 + 48000 * 6 * 6);
+    await call('bus_configure', { busId, mute: true });
+    const mutedPath = join(directory, 'fdn-muted.wav');
+    await call('audio_export', { outputPath: mutedPath, format: 'wav24_48k' });
+    const muted = await readFile(mutedPath);
+    assert.ok(muted.length < wet.length);
+    assert.ok(muted.subarray(44 + 48000 * 2 * 6).every(byte => byte === 0));
+  });
 });
 
 test('MCP stdio composes, measures, revises, compares and exports an eight-bar mix', { timeout: 180000 }, async t => {

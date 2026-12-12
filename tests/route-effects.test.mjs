@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { amplitudeDb, compressorGainDb, createCompressor } from '../src/audio/dsp/dynamics.js';
 import { createTransientShaper } from '../src/audio/dsp/transient-shaper.js';
+import { createFdnRoom, fdnTailSeconds } from '../src/audio/dsp/fdn-room.js';
 import { ProjectSession } from '../src/core/commands.js';
 import { normalizeEffectParams } from '../src/core/effect-params.js';
 
@@ -80,4 +81,30 @@ test('transient shaper adjusts the onset and decay independently with linked ste
   render({ sustainDb: -6 });
   assert.equal(output[0][onset], signal[onset]);
   assert.ok(output[0][tail] < signal[tail] * 0.85);
+});
+
+test('FDN impulse has the configured predelay, a stereo tail and stable decay', () => {
+  const sampleRate = 48000;
+  const frames = sampleRate * 4;
+  const impulse = new Float32Array(frames);
+  impulse[0] = 1;
+  const silence = new Float32Array(frames);
+  function render(overrides) {
+    const params = normalizeEffectParams('fdn-room', overrides);
+    const result = [new Float32Array(frames), new Float32Array(frames)];
+    createFdnRoom(sampleRate, params)([impulse, silence], result);
+    return result;
+  }
+  const short = render({ decaySec: 0.4, preDelayMs: 0 });
+  const long = render({ decaySec: 2.4, preDelayMs: 30 });
+  const onset = buffer => buffer.findIndex(sample => Math.abs(sample) > 1e-7);
+  const energyAfter = (buffer, seconds) => buffer.subarray(seconds * sampleRate)
+    .reduce((energy, sample) => energy + sample * sample, 0);
+  assert.equal(onset(short[0]), Math.round(0.0173 * sampleRate));
+  assert.equal(onset(long[0]) - onset(short[0]), 1440);
+  assert.ok(long[1].some((sample, index) => Math.abs(sample - long[0][index]) > 0.01));
+  assert.ok(energyAfter(long[0], 0.8) > 100 * energyAfter(short[0], 0.8));
+  assert.ok(energyAfter(long[0], 2) < 1e-4);
+  assert.ok(energyAfter(long[0], 0) < 10);
+  assert.ok(fdnTailSeconds({ decaySec: 2.4, preDelayMs: 30 }) > 3.6);
 });

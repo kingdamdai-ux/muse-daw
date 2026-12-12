@@ -47,6 +47,8 @@
 
 `type: "transient-shaper"` は発音直後を `attackDb`、減衰部を `sustainDb` で増減します。両方とも範囲は −12〜12 dB、既定値は 0 dB です。
 
+`bus_configure` で `kind: "aux"` を選び、`inserts` に `{ "id": "room", "type": "reverb", "enabled": true, "preset": "fdn-room" }` を設定すると、共有リバーブにFDNを使用します。調整値は `decaySec`（0.2〜8 秒、既定1.6）、`dampingHz`（1000〜12000 Hz、既定6000）、`preDelayMs`（0〜120 ms、既定20）です。既存のトラックセンドで残響を加え、バスの `gainDb` と `mute` で戻りを調整します。
+
 ### 2.5 レンダリング・客観音響解析（Render & Objective Ear）
 
 | ツール名 | 主な引数 | 戻り値・役割 |
