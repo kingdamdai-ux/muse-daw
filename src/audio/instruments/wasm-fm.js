@@ -28,31 +28,57 @@ export function createWasmFmPatch(module, params) {
       }
       return worklets.get(context);
     },
-    createPlayer(context) {
+    createPlayer(context, onError) {
       const destinations = new Map();
       const attack = Math.max(1, Math.round(attackMs * context.sampleRate / 1000));
       const release = Math.max(1, Math.round(releaseMs * context.sampleRate / 1000));
-      function schedule(destination, midi, time, duration, velocity, controls) {
-        if (!destinations.has(destination)) destinations.set(destination, { notes: [], controls });
-        const start = Math.round(time * context.sampleRate);
-        const gate = Math.max(1, Math.round((duration ?? 0.5) * context.sampleRate));
-        destinations.get(destination).notes.push({
-          start, end: start + gate + release, attack: Math.min(gate, attack), release,
-          phase: 0, increment: midiFreq(midi) / context.sampleRate, level: 0.18 * velocity / 127,
+      const offline = typeof OfflineAudioContext !== 'undefined' && context instanceof OfflineAudioContext;
+      const frameAt = time => Math.round(time * context.sampleRate);
+      function connect(destination, controls, options, notify) {
+        const node = new AudioWorkletNode(context, 'muse-wasm-fm', {
+          numberOfInputs: 0, outputChannelCount: [1],
+          processorOptions: { module, ratio, modulationIndex, ...options },
         });
+        node.onprocessorerror = () => notify?.(new Error('The WASM FM audio processor stopped'));
+        const detune = node.parameters.get('detune');
+        controls?.pitch.connect(detune);
+        controls?.mod.connect(detune);
+        node.connect(destination);
+        return node;
       }
-      schedule.finishScheduling = onError => {
+      let nextVoiceId = 0;
+      function schedule(destination, midi, time, duration, velocity, controls) {
+        const start = frameAt(time);
+        const gate = duration === null && !offline ? null : Math.max(1, frameAt(duration ?? 0.5));
+        const note = {
+          start, end: gate === null ? Infinity : start + gate + release,
+          attack: gate === null ? attack : Math.min(gate, attack), release,
+          phase: 0, increment: midiFreq(midi) / context.sampleRate, level: 0.18 * velocity / 127,
+        };
+        if (offline) {
+          if (!destinations.has(destination)) destinations.set(destination, { notes: [], controls });
+          destinations.get(destination).notes.push(note);
+          return;
+        }
+        if (!destinations.has(destination)) {
+          destinations.set(destination, connect(destination, controls, { live: true }, onError));
+        }
+        const { port } = destinations.get(destination);
+        const voiceId = gate === null ? nextVoiceId++ : null;
+        port.postMessage({ type: 'noteOn', voiceId, startFrame: start, gateFrames: gate,
+          attack: note.attack, release, increment: note.increment, level: note.level });
+        if (gate !== null) return;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          port.postMessage({ type: 'noteOff', voiceId, releaseFrame: frameAt(context.currentTime) });
+        };
+      }
+      if (offline) schedule.finishScheduling = notify => {
         for (const [destination, { notes, controls }] of destinations) {
           notes.sort((a, b) => a.start - b.start);
-          const node = new AudioWorkletNode(context, 'muse-wasm-fm', {
-            numberOfInputs: 0, outputChannelCount: [1],
-            processorOptions: { module, notes, ratio, modulationIndex },
-          });
-          node.onprocessorerror = () => onError(new Error('The WASM FM audio processor stopped'));
-          const detune = node.parameters.get('detune');
-          controls?.pitch.connect(detune);
-          controls?.mod.connect(detune);
-          node.connect(destination);
+          connect(destination, controls, { notes }, notify);
         }
       };
       return schedule;

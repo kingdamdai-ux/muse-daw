@@ -5,13 +5,38 @@ class MuseFmProcessor extends AudioWorkletProcessor {
 
   constructor({ processorOptions }) {
     super();
-    const { module, notes, ratio, modulationIndex } = processorOptions;
+    const { module, notes = [], ratio, modulationIndex, live = false } = processorOptions;
     this.sample = new WebAssembly.Instance(module).exports.fm_sample;
     this.notes = notes;
     this.next = 0;
     this.active = [];
     this.ratio = ratio;
     this.modulationIndex = modulationIndex;
+    this.live = live;
+    if (live) {
+      const held = new Map();
+      this.port.onmessage = ({ data }) => {
+        if (data.type === 'noteOn') {
+          const { voiceId, startFrame, gateFrames, attack, release, increment, level } = data;
+          const start = Math.max(startFrame, currentFrame);
+          const note = {
+            start, attack, release, increment, level, phase: 0,
+            end: gateFrames === null ? Infinity : start + gateFrames + release,
+          };
+          if (voiceId !== null) held.set(voiceId, note);
+          this.notes.push(note);
+          this.notes.sort((a, b) => a.start - b.start);
+        } else if (data.type === 'noteOff') {
+          const note = held.get(data.voiceId);
+          if (!note) return;
+          held.delete(data.voiceId);
+          const releaseFrame = Math.max(data.releaseFrame, currentFrame, note.start);
+          note.releaseFrame = releaseFrame;
+          note.releaseLevel = Math.min(1, (releaseFrame - note.start) / note.attack);
+          note.end = releaseFrame + note.release;
+        }
+      };
+    }
   }
 
   process(_inputs, [output], { detune }) {
@@ -24,13 +49,19 @@ class MuseFmProcessor extends AudioWorkletProcessor {
       for (let voice = this.active.length - 1; voice >= 0; voice--) {
         const note = this.active[voice];
         if (frame >= note.end) { this.active.splice(voice, 1); continue; }
-        const envelope = Math.min(1, (frame - note.start) / note.attack, (note.end - frame) / note.release);
+        const envelope = frame >= note.releaseFrame
+          ? note.releaseLevel * (note.end - frame) / note.release
+          : Math.min(1, (frame - note.start) / note.attack, (note.end - frame) / note.release);
         sum += this.sample(note.phase, this.ratio, this.modulationIndex) * envelope * note.level;
         note.phase += note.increment * pitchScale;
       }
       channel[index] = sum;
     }
-    return this.next < this.notes.length || this.active.length > 0;
+    if (this.live && this.next) {
+      this.notes.splice(0, this.next);
+      this.next = 0;
+    }
+    return this.live || this.next < this.notes.length || this.active.length > 0;
   }
 }
 

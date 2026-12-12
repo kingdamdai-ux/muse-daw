@@ -16,6 +16,67 @@ async function launchBrowser() {
   }
 }
 
+test('live WASM FM releases held notes and plays scheduled notes after silence', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No headless Chromium/Chrome binary available in this environment');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await browser.close();
+    server.close();
+  });
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${server.address().port}/tests/headless-runner.html`);
+  await page.mouse.click(5, 5);
+  const result = await page.evaluate(async () => {
+    const { createWasmFmPatch } = await import('/src/audio/instruments/wasm-fm.js');
+    const module = await WebAssembly.compileStreaming(fetch('/assets/instruments/wasm-fm-keys/fm.wasm'));
+    const context = new AudioContext();
+    await context.resume();
+    try {
+      const patch = createWasmFmPatch(module, { releaseMs: 180 });
+      await patch.prepareContext(context);
+      const play = patch.createPlayer(context);
+      const analyser = context.createAnalyser();
+      analyser.connect(context.destination);
+      const data = new Float32Array(analyser.fftSize);
+      const measure = () => {
+        analyser.getFloatTimeDomainData(data);
+        return Math.sqrt(data.reduce((sum, sample) => sum + sample * sample, 0) / data.length);
+      };
+      const waitUntil = async time => {
+        while (context.currentTime < time) await new Promise(resolve => setTimeout(resolve, 10));
+      };
+      const start = context.currentTime + 0.08;
+      const release = play(analyser, 60, start, null, 110);
+      await waitUntil(start + 0.63);
+      const held = measure();
+      const releasedAt = context.currentTime;
+      release();
+      release();
+      await waitUntil(releasedAt + 0.13);
+      const fading = measure();
+      await waitUntil(releasedAt + 0.38);
+      const quiet = measure();
+      const next = context.currentTime + 0.16;
+      play(analyser, 67, next, 0.22, 110);
+      await waitUntil(next - 0.06);
+      const before = measure();
+      await waitUntil(next + 0.13);
+      const timed = measure();
+      await waitUntil(next + 0.53);
+      return { held, fading, quiet, before, timed, after: measure() };
+    } finally {
+      await context.close();
+    }
+  });
+  assert.ok(result.held > 0.02 && result.timed > 0.02, JSON.stringify(result));
+  assert.ok(result.fading > 0.003 && result.fading < result.held * 0.8, JSON.stringify(result));
+  assert.equal(result.quiet, 0);
+  assert.equal(result.before, 0);
+  assert.equal(result.after, 0);
+});
+
 test('ES Modules app boots with 0 errors, round-trips JSON, and matches pre-split WAV golden baseline', async (t) => {
   const browser = await launchBrowser();
   if (!browser) {

@@ -3,6 +3,12 @@ const KEY_OPCODES = new Set(['key', 'lokey', 'hikey', 'pitch_keycenter']);
 const INTEGER_OPCODES = {
   lovel: [0, 127], hivel: [0, 127], seq_length: [1, 100], seq_position: [1, 100],
   group: [-2147483648, 2147483647], off_by: [-2147483648, 2147483647],
+  loop_start: [0, Number.MAX_SAFE_INTEGER], loop_end: [0, Number.MAX_SAFE_INTEGER],
+  offset: [0, Number.MAX_SAFE_INTEGER],
+};
+const NUMBER_OPCODES = {
+  volume: [-60, 24], tune: [-100, 100], ampeg_attack: [0, 10],
+  amp_veltrack: [0, 100], ampeg_release: [0, 100],
 };
 const CHOKE_SECONDS = 0.005;
 
@@ -55,10 +61,15 @@ export function parseSfz(text) {
     if (key === 'key') target.lokey = target.hikey = target.pitch_keycenter = midiKey(value, key);
     else if (KEY_OPCODES.has(key)) target[key] = midiKey(value, key);
     else if (Object.hasOwn(INTEGER_OPCODES, key)) target[key] = integer(value, ...INTEGER_OPCODES[key], key);
-    else if (key === 'loop_mode' && ['no_loop', 'one_shot'].includes(value)) target[key] = value;
+    else if (key === 'loop_mode' && ['no_loop', 'one_shot', 'loop_continuous', 'loop_sustain'].includes(value)) target[key] = value;
     else if (key === 'trigger' && ['attack', 'release'].includes(value)) target[key] = value;
-    else if (key === 'ampeg_release' && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 100) {
-      target[key] = Number(value);
+    else if (Object.hasOwn(NUMBER_OPCODES, key)) {
+      const number = Number(value);
+      const [min, max] = NUMBER_OPCODES[key];
+      if (!Number.isFinite(number) || number < min || number > max) {
+        throw new Error('Invalid SFZ ' + key + ': ' + value);
+      }
+      target[key] = number;
     }
     else if (key === 'sample') target.sample = value;
     else throw new Error('Unsupported SFZ opcode: ' + opcode);
@@ -76,13 +87,37 @@ export function parseSfz(text) {
   });
 }
 
+function isLooped(region) {
+  return region.loop_mode === 'loop_continuous' || region.loop_mode === 'loop_sustain';
+}
+
 function playRegion(context, destination, region, midi, time, duration, velocity, controls) {
   const source = context.createBufferSource();
   source.buffer = region.buffer;
-  source.playbackRate.value = 2 ** ((midi - region.pitch_keycenter) / 12);
+  source.playbackRate.value = 2 ** ((midi - region.pitch_keycenter + (region.tune ?? 0) / 100) / 12);
+  const loop = isLooped(region) && region.trigger !== 'release';
+  const offset = region.offset === undefined ? 0 : region.offset / source.buffer.sampleRate;
+  if (loop) {
+    source.loop = true;
+    source.loopStart = region.loop_start / source.buffer.sampleRate;
+    source.loopEnd = (region.loop_end + 1) / source.buffer.sampleRate;
+  }
   const gain = context.createGain();
-  const level = velocity / 127;
+  const tracking = (region.amp_veltrack ?? 100) / 100;
+  const level = ((1 - tracking) + tracking * (velocity / 127)) * 10 ** ((region.volume ?? 0) / 20);
+  const attack = region.ampeg_attack ?? 0;
+  const oneShot = region.loop_mode === 'one_shot' || region.trigger === 'release';
+  let releaseStart = !oneShot && duration !== null ? time + duration : Infinity;
+  const release = region.ampeg_release ?? CHOKE_SECONDS;
+  const naturalEnd = loop ? Infinity : time + (source.buffer.duration - offset) / source.playbackRate.value;
+  let end = naturalEnd;
+  const attackLevel = when => attack ? level * Math.min(1, (when - time) / attack) : level;
   gain.gain.value = level;
+  if (attack) {
+    gain.gain.setValueAtTime(0, time);
+    const attackEnd = Math.min(time + attack, releaseStart);
+    gain.gain.linearRampToValueAtTime(attackLevel(attackEnd), attackEnd);
+  }
   if (controls && source.detune) {
     controls.pitch.connect(source.detune);
     controls.mod.connect(source.detune);
@@ -93,25 +128,36 @@ function playRegion(context, destination, region, midi, time, duration, velocity
     }, { once: true });
   }
   source.connect(gain).connect(destination);
-  source.start(time);
-  const oneShot = duration === null || region.loop_mode === 'one_shot' || region.trigger === 'release';
-  const releaseStart = oneShot ? Infinity : time + duration;
-  const release = region.ampeg_release ?? CHOKE_SECONDS;
-  let end = time + source.buffer.duration / source.playbackRate.value;
-  if (releaseStart < end) {
-    gain.gain.setValueAtTime(level, releaseStart);
-    gain.gain.linearRampToValueAtTime(0, releaseStart + release);
-    end = Math.min(end, releaseStart + release);
+  source.start(time, offset);
+  function fade(when, seconds, startLevel) {
+    gain.gain.setValueAtTime(startLevel, when);
+    gain.gain.linearRampToValueAtTime(0, when + seconds);
+    end = Math.min(naturalEnd, when + seconds);
     source.stop(end);
   }
+  if (releaseStart < end) fade(releaseStart, release, attackLevel(releaseStart));
   return {
     time,
     get end() { return end; },
+    noteOff: !oneShot && duration === null ? when => {
+      if (when >= end || releaseStart !== Infinity) return;
+      releaseStart = when;
+      if (attack && when < time + attack) {
+        gain.gain.cancelScheduledValues(when);
+        // Restore the attack slope up to the release point after canceling its endpoint.
+        gain.gain.linearRampToValueAtTime(attackLevel(when), when);
+      }
+      fade(when, release, attackLevel(when));
+    } : null,
     choke(when) {
       const cutoff = Math.min(end, when + CHOKE_SECONDS);
       gain.gain.cancelScheduledValues(when);
-      const fraction = when <= releaseStart ? 1 : Math.max(0, 1 - (when - releaseStart) / release);
-      gain.gain.setValueAtTime(level * fraction, when);
+      const startLevel = when <= releaseStart ? attackLevel(when)
+        : attackLevel(releaseStart) * Math.max(0, 1 - (when - releaseStart) / release);
+      if (attack && when < Math.min(time + attack, releaseStart)) {
+        gain.gain.linearRampToValueAtTime(startLevel, when);
+      }
+      gain.gain.setValueAtTime(startLevel, when);
       gain.gain.linearRampToValueAtTime(0, cutoff);
       end = cutoff;
       source.stop(end);
@@ -120,10 +166,18 @@ function playRegion(context, destination, region, midi, time, duration, velocity
 }
 
 export function createSfzPatch(regions) {
+  for (const region of regions) {
+    if (region.offset !== undefined && region.offset >= region.buffer.length) {
+      throw new Error('Invalid SFZ offset for ' + region.sample);
+    }
+    if (isLooped(region) && !(region.loop_start < region.loop_end && region.loop_end < region.buffer.length)) {
+      throw new Error('Invalid SFZ loop points for ' + region.sample);
+    }
+  }
   return {
     tailSeconds: Math.max(...regions.map(region =>
       region.loop_mode === 'one_shot' || region.trigger === 'release'
-        ? region.buffer.duration * 2 ** ((region.pitch_keycenter - region.lokey) / 12)
+        ? region.buffer.duration * 2 ** ((region.pitch_keycenter - region.lokey - (region.tune ?? 0) / 100) / 12)
         : region.ampeg_release ?? CHOKE_SECONDS)),
     createPlayer(context) {
       const sequence = new Map();
@@ -152,15 +206,27 @@ export function createSfzPatch(regions) {
           voice.choke(time);
           return false;
         });
+        const sustained = [];
         for (const region of attacks) {
           const voice = playRegion(context, destination, region, midi, time, duration, velocity, controls);
+          if (voice.noteOff) sustained.push(voice);
           if (region.off_by !== undefined) voices.push({ offBy: region.off_by, voice });
         }
-        if (attacks.length && duration !== null) {
+        function playReleases(when) {
           for (const region of select(midi, velocity, 'release')) {
-            playRegion(context, destination, region, midi, time + duration, null, velocity, controls);
+            playRegion(context, destination, region, midi, when, null, velocity, controls);
           }
         }
+        if (attacks.length && duration !== null) playReleases(time + duration);
+        if (!sustained.length) return;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          const when = Math.max(time, context.currentTime);
+          for (const voice of sustained) voice.noteOff(when);
+          playReleases(when);
+        };
       };
     },
   };
