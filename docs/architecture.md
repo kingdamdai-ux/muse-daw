@@ -105,3 +105,4 @@ muse-daw/
 - **Milestone 3**: SFZ マルチサンプル音源エンジン（ベロシティレイヤー・ラウンドロビン・リリース・チョークグループ）・実録ドラム＆実録 IR パック・WASM シンセ統合
 - **Milestone 4**: AudioWorklet / WASM による商用クラス DSP（アナログモデリング系コンプ、トランジェントシェイパー、FDN アルゴリズムリバーブ、ダイナミック EQ、時間窓ベースの精密マスキング解析）
 - **Milestone 5**: Route B ネイティブレンダリングバックエンド（CLAP / VST3 ホストまたは DAW ブリッジ）の接続
+  - [M5B の設計案](codex/milestone-5b-design.md) では、Windows で CLAP 音源1個を使い、IR v2 から 24-bit WAV を書き出す手順と合格条件を定める。
