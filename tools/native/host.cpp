@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -73,7 +74,7 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy) {
 
 RenderPlan parsePlan(const Json &j) {
     const auto &version = j.at("version");
-    require((version == 1 || version == 2) && j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
+    require((version == 1 || version == 2 || version == 3) && j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
             "Unsupported CLAP render protocol");
     const auto frames = integer(j.at("frames"), 8 * 96000);
     require(frames && frames % 96000 == 0, "Expected 1 to 8 bars");
@@ -81,6 +82,7 @@ RenderPlan parsePlan(const Json &j) {
     if (version == 1) {
         plan.tracks.push_back(parseTrack(j, frames, true));
     } else {
+        require(j.contains("tracks"), "Invalid CLAP render protocol");
         const auto &tracks = j.at("tracks");
         require(tracks.is_array() && !tracks.empty() && tracks.size() <= 8, "Expected 1 to 8 tracks");
         for (const auto &track : tracks) plan.tracks.push_back(parseTrack(track, frames, false));
@@ -120,6 +122,30 @@ std::string textField(const Json &value) {
     return text;
 }
 
+File openPreset(const Json &spec, TrackPlan &track) {
+    track.preset = textField(spec.at("path"));
+    const auto fxp = std::filesystem::u8path(track.preset);
+    require(fxp.is_absolute() && !_wcsicmp(fxp.extension().c_str(), L".fxp") && track.preset.size() < 256,
+            "Invalid preset path");
+    File file(CreateFileW(fxp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                          FILE_ATTRIBUTE_NORMAL, nullptr));
+    require(file.get() != INVALID_HANDLE_VALUE && sha256(file.get()) == spec.at("sha256"),
+            "Preset file or hash mismatch");
+    // The loader may acknowledge a queued file before reading it. Reject broken
+    // Surge FXP envelopes before invoking the plugin.
+    LARGE_INTEGER size{}, start{};
+    std::array<unsigned char, 64> bytes{};
+    DWORD count = 0;
+    require(GetFileSizeEx(file.get(), &size) && SetFilePointerEx(file.get(), start, nullptr, FILE_BEGIN) &&
+            ReadFile(file.get(), bytes.data(), 64, &count, nullptr) && count == 64, "Invalid preset file");
+    const auto length = (uint32_t(bytes[56]) << 24) | (uint32_t(bytes[57]) << 16) |
+                        (uint32_t(bytes[58]) << 8) | bytes[59];
+    require(size.QuadPart == 60LL + length && length > 4 && !memcmp(bytes.data(), "CcnK", 4) &&
+            !memcmp(bytes.data() + 8, "FPCh", 4) && !memcmp(bytes.data() + 16, "cjs3", 4) &&
+            !memcmp(bytes.data() + 60, "sub3", 4), "Invalid Surge preset");
+    return file;
+}
+
 void save(const std::filesystem::path &path, const std::vector<uint8_t> &data) {
     File out(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     require(out.get() != INVALID_HANDLE_VALUE, "Cannot create temporary WAV");
@@ -147,18 +173,17 @@ int main(int argc, char **argv) {
                               FILE_ATTRIBUTE_NORMAL, nullptr));
         require(file.get() != INVALID_HANDLE_VALUE, "Cannot open CLAP file");
         require(plugin.at("sha256") == sha256(file.get()), "Plugin SHA-256 mismatch");
-        File preset;
+        std::vector<File> presets;
         if (argc == 2 && std::string(argv[1]) == "--probe-surge") {
             require(id == "org.surge-synth-team.surge-xt" && request.at("version") == 1, "Expected Surge XT probe");
-            const auto &spec = request.at("preset");
-            auto &location = plan.tracks.front().preset;
-            location = textField(spec.at("path"));
-            const auto fxp = std::filesystem::u8path(location);
-            require(fxp.is_absolute() && fxp.extension() == L".fxp" && location.size() < 256, "Invalid preset path");
-            preset.reset(CreateFileW(fxp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                     FILE_ATTRIBUTE_NORMAL, nullptr));
-            require(preset.get() != INVALID_HANDLE_VALUE && sha256(preset.get()) == spec.at("sha256"),
-                    "Preset file or hash mismatch");
+            presets.push_back(openPreset(request.at("preset"), plan.tracks.front()));
+        } else if (request.at("version") == 3) {
+            require(id == "org.surge-synth-team.surge-xt", "Expected Surge XT for protocol v3");
+            for (size_t i = 0; i < plan.tracks.size(); ++i) {
+                presets.push_back(openPreset(request.at("tracks").at(i).at("preset"), plan.tracks[i]));
+            }
+        } else {
+            require(id != "org.surge-synth-team.surge-xt", "Surge XT requires protocol v3");
         }
         const auto module = LoadLibraryExW(dll.c_str(), nullptr,
                                            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

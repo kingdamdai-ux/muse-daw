@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,47 @@ import { measure7BandRmsDbfs } from '../src/audio/analysis/spectrum.js';
 
 const host = fileURLToPath(new URL('../tools/native/build/Release/muse-clap-host.exe', import.meta.url));
 const rate = 48000;
+
+test('protocol v3 isolates four presets and refuses corrupt files before publishing', async t => {
+  const entries = Object.values(await surgePatches());
+  const dir = await mkdtemp(join(tmpdir(), 'Surge 検証 '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { path, pluginId, sha256 } = entries[0];
+  const tracks = entries.map(({ preset }, i) => ({
+    preset, trackGainDb: -6, pan: 0, inMix: true, stemPath: join(dir, i + '.wav'),
+    events: ['on', 'off'].map((type, k) => ({ frame: k * rate, type, noteId: 0, key: 60, velocity: k ? 0 : 0.8 })),
+  }));
+  const outputPath = join(dir, 'master.wav');
+  const render = () => spawnSync(host, [], {
+    input: JSON.stringify({ version: 3, tracks, plugin: { path, pluginId, sha256 }, outputPath,
+      sampleRate: rate, blockSize: 512, frames: 96000, masterGainDb: -12 }),
+    encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
+  const saved = tracks[3].preset;
+  await writeFile(outputPath, 'previous');
+  tracks[3].preset = { ...saved, sha256: '0'.repeat(64) };
+  assert.match(render().stderr, /hash mismatch/);
+  const bad = join(dir, 'broken.fxp');
+  const data = Buffer.alloc(100);
+  await writeFile(bad, data);
+  tracks[3].preset = { path: bad, sha256: createHash('sha256').update(data).digest('hex') };
+  assert.match(render().stderr, /Invalid Surge preset/);
+  assert.equal(await readFile(outputPath, 'utf8'), 'previous');
+  await rm(outputPath);
+  tracks[3].preset = saved;
+  const result = render();
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).version, 3);
+  const expected = [-19.99, -20.46, -19.13, -32.17];
+  for (const [i, track] of tracks.entries()) {
+    const wav = await readFile(track.stemPath);
+    const channels = [0, 1].map(c => Float32Array.from({ length: 96000 }, (_, j) =>
+      wav.readIntLE(44 + 6 * j + 3 * c, 3) / 8388608));
+    const { integratedLufs } = measureObjectiveAudioMetrics(channels, rate);
+    assert.ok(Math.abs(integratedLufs - expected[i]) < 0.5, 'unexpected preset level ' + integratedLufs);
+  }
+});
 
 test('MCP searches four registered patches and round-trips only portable IDs', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'Muse catalog '));

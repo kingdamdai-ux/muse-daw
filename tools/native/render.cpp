@@ -102,6 +102,15 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames
     block.audio_inputs_count = ports.inputs;
     block.in_events = &input;
     block.out_events = &output;
+    clap_event_transport_t transport{};
+    transport.header.size = sizeof(transport);
+    transport.header.type = CLAP_EVENT_TRANSPORT;
+    transport.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE |
+                      CLAP_TRANSPORT_HAS_SECONDS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE |
+                      CLAP_TRANSPORT_IS_PLAYING;
+    transport.tempo = 120;
+    transport.tsig_num = transport.tsig_denom = 4;
+    if (!plan.preset.empty()) block.transport = &transport;
 
     require(plugin->start_processing(plugin), "Cannot start CLAP processing");
     std::unique_ptr<const clap_plugin_t, decltype(plugin->stop_processing)> stop(plugin, plugin->stop_processing);
@@ -112,6 +121,12 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames
         const uint32_t count = std::min(blockSize, frames - start);
         block.frames_count = count ? count : 1;
         block.steady_time = start;
+        if (block.transport) {
+            transport.song_pos_beats = int64_t(start) * CLAP_BEATTIME_FACTOR / (sampleRate / 2);
+            transport.song_pos_seconds = int64_t(start) * CLAP_SECTIME_FACTOR / sampleRate;
+            transport.bar_number = static_cast<int32_t>(start / (2 * sampleRate));
+            transport.bar_start = int64_t(transport.bar_number) * 4 * CLAP_BEATTIME_FACTOR;
+        }
         events.clear();
         while (next != plan.events.end() && next->header.time < start + block.frames_count) {
             events.push_back(*next++);
