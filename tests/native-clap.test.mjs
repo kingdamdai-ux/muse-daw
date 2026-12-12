@@ -50,9 +50,11 @@ async function fixture(t) {
 
 const sample = (pcm, frame) => pcm.readIntLE(frame * 6, 3);
 
-test('MCP stdio exports a real CLAP WAV and retries a failed host in the same session', { timeout: 45000 }, async t => {
+async function startReferenceSession(t) {
   const { dir, plugin, request: { outputPath }, saveMap } = await fixture(t);
-  const { call, request, send } = startClient(t, { MUSE_AUDIO_BACKEND: 'clap', LOCALAPPDATA: dir });
+  const { call, request, send } = startClient(t, {
+    MUSE_AUDIO_BACKEND: 'clap', LOCALAPPDATA: dir, TEMP: dir, TMP: dir,
+  });
   await request('initialize', {
     protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'native-test', version: '1' },
   });
@@ -72,6 +74,11 @@ test('MCP stdio exports a real CLAP WAV and retries a failed host in the same se
   await call('master_set_chain', { gainDb: 0 });
   await call('clip_write', { trackId, startBar: 1, endBar: 1,
     notes: [{ tick: 101, duration: 960, pitch: 69, velocity: 127 }] });
+  return { call, request, dir, plugin, saveMap, outputPath, trackId };
+}
+
+test('MCP stdio exports a real CLAP WAV and retries a failed host in the same session', { timeout: 45000 }, async t => {
+  const { call, request, dir, plugin, saveMap, outputPath } = await startReferenceSession(t);
   const args = { outputPath, format };
   const before = await call('project_get_overview', {});
   await assert.rejects(call('audio_analyze_mix', { includeStems: true }), /includeStems/);
@@ -97,6 +104,50 @@ test('MCP stdio exports a real CLAP WAV and retries a failed host in the same se
   assert.deepEqual(await call('audio_export', args), result);
   assert.equal(digest(await readFile(outputPath)), digest(wav));
   assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
+});
+
+test('MCP measures CLAP edits, recovers from host failure and restores identical audio', { timeout: 45000 }, async t => {
+  const { call, request, dir, plugin, saveMap, outputPath, trackId } = await startReferenceSession(t);
+  await call('arrangement_set_structure', { totalBars: 2 });
+  await call('clip_write', { trackId, startBar: 2, endBar: 2,
+    notes: [{ tick: 3840, duration: 3840, pitch: 72, velocity: 96 }] });
+  const exportHash = async () => {
+    await call('audio_export', { outputPath, format });
+    return digest(await readFile(outputPath));
+  };
+  const original = await call('audio_analyze_mix', {});
+  assert.deepEqual(original.range, { startBar: 1, endBar: 2, sampleRate: 48000, durationSec: 4 });
+  assert.ok(Number.isFinite(original.master.shortTermMaxLufs));
+  assert.ok(Math.abs(original.master.samplePeakDbfs - 20 * Math.log10(0.25)) < 0.001);
+  assert.equal(Object.keys(original.master.bandRmsDbfs).length, 7);
+  assert.deepEqual(original.stems, []);
+  assert.ok(!Object.hasOwn(original, 'masking'));
+  const { snapshotId } = await call('project_manage', { action: 'snapshot' });
+  const originalHash = await exportHash();
+  const files = await readdir(dir);
+  assert.ok(!files.some(name => name.startsWith('muse-clap-')));
+  await call('master_set_chain', { gainDb: -6 });
+  const edited = await call('audio_analyze_mix', {});
+
+  // Fail the native process during comparison, then retry the same snapshot.
+  const compare = () => call('audio_ab_compare', { baselineSnapshotId: snapshotId });
+  await saveMap({ ...plugin, pluginId: 'org.muse-daw.test.missing' });
+  await assert.rejects(compare(), /CLAP host failed \(1\)/);
+  assert.deepEqual(await request('ping'), {});
+  assert.equal(digest(await readFile(outputPath)), originalHash);
+  assert.deepEqual(await readdir(dir), files);
+  await saveMap(plugin);
+  const { baseline, current, delta } = await compare();
+  assert.deepEqual(baseline, original);
+  assert.deepEqual(current, edited);
+  for (const key of ['integratedLufs', 'rmsDbfs', 'samplePeakDbfs', 'truePeakDbtp']) {
+    assert.ok(Math.abs(delta[key] + 6) < 0.05, key + ' delta: ' + delta[key]);
+  }
+  assert.notEqual(await exportHash(), originalHash);
+  await call('project_manage', { action: 'restore', snapshotId });
+  assert.deepEqual(await call('audio_analyze_mix', {}), original);
+  assert.equal(await exportHash(), originalHash);
+  assert.deepEqual(await readdir(dir), files);
 });
 
 test('native CLAP renders sample-accurate deterministic 440 Hz stereo PCM', async t => {

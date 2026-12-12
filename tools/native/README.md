@@ -90,6 +90,30 @@ x64 版 Node.js 20 以上を使う。MCP クライアントのサーバー設定
 
 成功時は `sampleRate: 48000`、`bytes: 576044` が返る。設定エラーなら `%LOCALAPPDATA%\muse-daw\native-patch-map.json` とハッシュを、`CLAP host failed` なら Release ビルドと音源 ID を確認する。失敗した書き出しで既存の WAV は置き換わらない。
 
+### 4. マスターゲインを変更して音量差を測る
+
+手順3と同じセッションで、2小節目に音を追加してからゲインを変更する。`$trackId` は手順3のトラック ID、`$snapshotId` は下記の `snapshot` 操作が返す `snapshotId` に置き換える。書き出し先には別々の新しいファイル名を指定する。
+
+```json
+[
+  ["arrangement_set_structure", {"totalBars":2}],
+  ["clip_write", {"trackId":"$trackId","startBar":2,"endBar":2,"notes":[{"tick":3840,"duration":3840,"pitch":72,"velocity":96}]}],
+  ["audio_analyze_mix", {}],
+  ["project_manage", {"action":"snapshot"}],
+  ["audio_export", {"outputPath":"C:/MuseTest/before.wav","format":"wav24_48k"}],
+  ["master_set_chain", {"gainDb":-6}],
+  ["audio_ab_compare", {"baselineSnapshotId":"$snapshotId"}],
+  ["audio_export", {"outputPath":"C:/MuseTest/quieter.wav","format":"wav24_48k"}],
+  ["project_manage", {"action":"restore","snapshotId":"$snapshotId"}],
+  ["audio_analyze_mix", {}],
+  ["audio_export", {"outputPath":"C:/MuseTest/restored.wav","format":"wav24_48k"}]
+]
+```
+
+`audio_ab_compare` の `baseline` が変更前、`current` が変更後、`delta` が変更後から変更前を引いた差になる。この例では `delta.integratedLufs` が約 −6 LU、`delta.rmsDbfs`、`delta.samplePeakDbfs`、`delta.truePeakDbtp` がそれぞれ約 −6 dB になる。比較だけではゲインは変わらない。復元後の解析値は最初の値に戻り、同じ音源とホストを使えば `before.wav` と `restored.wav` の SHA-256 が一致する。
+
+2小節目だけを測る場合は `audio_analyze_mix` に `{"startBar":2,"endBar":2}` を渡す。比較でも同じ範囲を `baselineSnapshotId` と一緒に指定できる。
+
 ## 検証範囲
 
 [実機テスト](../../tests/native-clap.test.mjs) は一時フォルダに専用の音源対応表と出力先を作る。ユーザーの設定は変更しない。ホストまたは音源が見つからない場合は失敗する。
@@ -98,6 +122,7 @@ x64 版 Node.js 20 以上を使う。MCP クライアントのサーバー設定
 - 512フレームのブロック境界での再発音、同じ高さの重複音、曲末のノートオフ、ゲインと24-bitの上下限を検証する。
 - 不正なイベント、ハッシュ、音源 ID、出力先の衝突で失敗し、既存ファイルが維持されることを確認する。
 - MCP の標準入出力経由で上記の曲を書き出す。音源 ID の不一致でホストが終了した後、同じセッションで登録を直し、最初の WAV と一致することを確認する。
+- 手順4の音量差を許容差 ±0.05 で検証する。比較中にホストが異常終了しても同じスナップショットで再試行でき、復元後のレポートと WAV が元に戻ることを確認する。
 
 ## ホストの通信仕様
 
