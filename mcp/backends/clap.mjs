@@ -131,10 +131,12 @@ export class ClapBackend extends AudioBackendAdapter {
   }
 
   async analyzeMix(options) {
-    if (options.includeStems || options.includeMasking) {
-      throw new Error('CLAP analysis does not support stems or masking');
-    }
-    return this.#runExclusive(() => analyzeClapRender(options, request => this.#render(request)));
+    if (options.includeMasking) throw new Error('CLAP analysis does not support masking');
+    return this.#runExclusive(() => analyzeClapRender(options, async (request, dir) => {
+      const plan = prepareClapRender(request);
+      const plugin = await this.patchResolver.resolve(request.project.tracks[0].instrument);
+      return this.#renderFiles(request.project, plan, plugin, request.outputPath, dir);
+    }));
   }
 
   async renderExport(options) {
@@ -161,6 +163,9 @@ export class ClapBackend extends AudioBackendAdapter {
     try {
       let metadata;
       if (options.stems) {
+        if (!project.tracks.some(track => !track.channel.mute)) {
+          throw new Error('No unmuted tracks for CLAP stems');
+        }
         const dir = await mkdtemp(join(tmpdir(), 'muse-clap-'));
         try {
           const { stems } = await this.#renderFiles(project, plan, plugin, join(dir, 'master.wav'), dir);
@@ -192,7 +197,6 @@ export class ClapBackend extends AudioBackendAdapter {
         plan.tracks[index].stemPath = path;
         stems.push({ trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
       }
-      if (!stems.length) throw new Error('No unmuted tracks for CLAP stems');
     }
     if (this.#disposed) throw new Error('CLAP backend disposed');
     const result = await this.#runHost({ ...plan, plugin, outputPath });
@@ -201,6 +205,7 @@ export class ClapBackend extends AudioBackendAdapter {
     }
     const bytes = await verifyWav(outputPath, plan);
     for (const stem of stems) await verifyWav(stem.path, plan);
+    if (this.#disposed) throw new Error('CLAP backend disposed');
     return { bytes, sampleRate: plan.sampleRate, stems };
   }
 
