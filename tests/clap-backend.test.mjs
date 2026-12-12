@@ -115,8 +115,12 @@ test('CLAP catalog stays public and verifies the configured file on each resolut
   await assert.rejects(adapter.renderExport(request), /patch map/);
   await rm(mapPath);
   await assert.rejects(adapter.renderExport(request), { code: 'ENOENT' });
+  await writeFile(mapPath, '{"private":"invalid');
+  await assert.rejects(adapter.renderExport(request), /Cannot read native-patch-map.json/);
   assert.equal(await readFile(request.outputPath, 'utf8'), 'previous');
-  await saveMap(plugin);
+  await writeFile(mapPath, '\uFEFF' + JSON.stringify({ 'basic-sine': plugin }));
+  await rm(plugin.path);
+  await assert.rejects(adapter.renderExport(request), /Cannot read the CLAP plugin/);
   await writeFile(plugin.path, 'fixture');
   assert.equal((await adapter.renderExport(request)).bytes, 576044);
 });

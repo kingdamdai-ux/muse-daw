@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ClapBackend } from '../mcp/backends/clap.mjs';
 import { prepareClapRender } from '../mcp/backends/clap-render.mjs';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
+import { startClient } from './mcp-client.mjs';
 
 const build = fileURLToPath(new URL('../tools/native/build/Release/', import.meta.url));
 const host = join(build, 'muse-clap-host.exe');
@@ -22,8 +23,10 @@ async function fixture(t) {
   const plugin = { path, pluginId: 'org.muse-daw.test.sine', sha256: digest(await readFile(path)) };
   const dir = await mkdtemp(join(tmpdir(), 'Muse 音声 '));
   const outputPath = join(dir, '結果.wav');
-  const mapPath = join(dir, 'map.json');
-  await writeFile(mapPath, JSON.stringify({ 'basic-sine': plugin }));
+  await mkdir(join(dir, 'muse-daw'));
+  const mapPath = join(dir, 'muse-daw', 'native-patch-map.json');
+  const saveMap = entry => writeFile(mapPath, JSON.stringify({ 'basic-sine': entry }));
+  await saveMap(plugin);
   const backend = new ClapBackend({ mapPath });
   t.after(async () => {
     await backend.dispose();
@@ -42,10 +45,58 @@ async function fixture(t) {
     assert.deepEqual(await backend.renderExport(request), { format, outputPath, sampleRate: 48000, bytes: 576044 });
     return (await readFile(outputPath)).subarray(44);
   };
-  return { dir, plugin, request, clip, render };
+  return { dir, plugin, request, clip, render, saveMap };
 }
 
 const sample = (pcm, frame) => pcm.readIntLE(frame * 6, 3);
+
+test('MCP stdio exports a real CLAP WAV and retries a failed host in the same session', { timeout: 45000 }, async t => {
+  const { dir, plugin, request: { outputPath }, saveMap } = await fixture(t);
+  const { call, request, send } = startClient(t, { MUSE_AUDIO_BACKEND: 'clap', LOCALAPPDATA: dir });
+  await request('initialize', {
+    protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'native-test', version: '1' },
+  });
+  send({ method: 'notifications/initialized' });
+  const { tools } = await request('tools/list');
+  const exporter = tools.find(tool => tool.name === 'audio_export');
+  assert.deepEqual(exporter.inputSchema.properties.format.enum, ['wav24_48k', 'midi']);
+  const { sounds } = await call('catalog_search_sounds', {});
+  assert.deepEqual(sounds.map(sound => sound.patchId), ['basic-sine']);
+  assert.ok(!JSON.stringify(sounds).includes(plugin.pluginId));
+  await call('project_manage', { action: 'create', title: 'CLAP check' });
+  await call('arrangement_set_structure', { totalBars: 1, initialBpm: 120 });
+  const { trackId } = await call('track_configure', {
+    action: 'add', name: 'Reference', kind: 'instrument', instrument: { patchId: sounds[0].patchId },
+  });
+  await call('mixer_set_channel', { trackId, gainDb: 0, pan: 0 });
+  await call('master_set_chain', { gainDb: 0 });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1,
+    notes: [{ tick: 101, duration: 960, pitch: 69, velocity: 127 }] });
+  const args = { outputPath, format };
+  const before = await call('project_get_overview', {});
+  await assert.rejects(call('audio_analyze_mix', {}), /not supported/);
+  await assert.rejects(call('audio_export', { ...args, format: 'mp3' }), /wav24_48k/);
+  await assert.rejects(call('audio_export', { ...args, stems: true }), /stems/);
+  const result = await call('audio_export', args);
+  assert.deepEqual(result, { ...args, sampleRate: 48000, bytes: 576044 });
+  const wav = await readFile(outputPath);
+  assert.equal(wav.readUInt16LE(34), 24);
+  const pcm = wav.subarray(44);
+  assert.equal(sample(pcm, 2524), 0);
+  assert.equal(sample(pcm, 2525), 2097152);
+  assert.equal(sample(pcm, 26525), 0);
+
+  // A valid binary with an unknown ID makes the actual host exit with code 1.
+  await saveMap({ ...plugin, pluginId: 'org.muse-daw.test.missing' });
+  await assert.rejects(call('audio_export', args), /CLAP host failed \(1\)/);
+  assert.equal(digest(await readFile(outputPath)), digest(wav));
+  assert.deepEqual(await call('project_get_overview', {}), before);
+  assert.deepEqual(await request('ping'), {});
+  await saveMap(plugin);
+  assert.deepEqual(await call('audio_export', args), result);
+  assert.equal(digest(await readFile(outputPath)), digest(wav));
+  assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
+});
 
 test('native CLAP renders sample-accurate deterministic 440 Hz stereo PCM', async t => {
   const { render } = await fixture(t);

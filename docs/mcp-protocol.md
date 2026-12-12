@@ -5,7 +5,15 @@
 `muse-daw-mcp` は、AI エージェントが DOM 操作や生 JSON 全体の書き換えを行わずに、`muse-daw` の楽曲構造・打ち込み・音色・ミキシング・オフラインレンダリング・音響解析を精密に扱うための Model Context Protocol (MCP) サーバー仕様です（Milestone 2 で実装）。
 
 - **内部時間基準**: `960 PPQN`（4/4拍子 1小節 = `3840 ticks`、16分音符 = `240 ticks`）。ただし AI が直感的に指定できるよう、`clip_write` 等では `{ bar, beat, durationBeats }` 形式と生 `tick` 形式の両方を受け付けます。
-- **バックエンド透過性**: MCP ツール群は `AudioBackendAdapter` 越しにレンダリングと解析を実行します。Route A では常駐ヘッドレス Chromium（実 Web Audio + AudioWorklet + WASM）、将来の Route B ではローカルのネイティブエンジンへ透過的に切り替わります。
+- **バックエンド選択** — 起動時に `MUSE_AUDIO_BACKEND` が未指定または `web` なら、従来の Route A（ヘッドレス Chromium）を使います。`clap` は Windows x64 と x64 版 Node.js でのみ有効です。未知の値や非対応環境では起動に失敗します。
+
+### Route B の試験モード
+
+[CLAP の導入手順](../tools/native/README.md)を参照してください。下記のツール一覧は既定の Route A を基準にしています。`clap` の場合は同じツール名を維持し、`tools/list` に次の制限を反映します。
+
+- `catalog_search_sounds` は `basic-sine` のみを公開します。ホストは書き出しごとにローカルの登録内容を確認します。IR v2 やツール引数に音源パスは含めません。
+- `audio_export` の音声形式は `wav24_48k` のみです。固定120 BPM、4/4、1〜8小節、1トラック、全曲、ノートと固定ゲインに限ります。ステムは非対応です。標準 MIDI の書き出しは引き続き利用できます。
+- `audio_analyze_mix` と `audio_ab_compare` は非対応です。未対応の操作やホストの失敗はツールエラーとして返り、同じセッションで編集や再試行ができます。`browser_preview_sync` の試聴にはブラウザの Route A が使われます。
 
 ---
 

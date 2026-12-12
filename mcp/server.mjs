@@ -1,14 +1,14 @@
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { WebHeadlessBackend } from './backends/web-headless.mjs';
+import { serverConfig } from './server-config.mjs';
 import { SessionStore } from './session-store.mjs';
-import { createToolHandler, toolSchemas } from './tools/index.mjs';
+import { createToolHandler } from './tools/index.mjs';
 
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-async function serve(input, output, backend) {
-  const callTool = createToolHandler(new SessionStore(), backend);
+async function serve(input, output, { backend, tools }) {
+  const callTool = createToolHandler(new SessionStore(), backend, tools);
   const lines = createInterface({ input, crlfDelay: Infinity });
   const send = async payload => {
     if (!output.write(JSON.stringify({ jsonrpc: '2.0', ...payload }) + '\n')) {
@@ -36,7 +36,7 @@ async function serve(input, output, backend) {
       case 'ping':
         return { result: {} };
       case 'tools/list':
-        return { result: { tools: toolSchemas } };
+        return { result: { tools } };
       case 'tools/call': {
         if (typeof params.name !== 'string' || !params.name) {
           return { error: { code: -32602, message: 'Expected a tool name' } };
@@ -85,7 +85,7 @@ async function serve(input, output, backend) {
 }
 
 try {
-  await serve(process.stdin, process.stdout, new WebHeadlessBackend());
+  await serve(process.stdin, process.stdout, serverConfig(process.env.MUSE_AUDIO_BACKEND));
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

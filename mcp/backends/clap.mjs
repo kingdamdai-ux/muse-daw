@@ -48,7 +48,16 @@ export class ClapPatchResolver extends PatchResolver {
   async resolve({ patchId }) {
     if (patchId !== referencePatch) return null;
     if (!this.#mapPath) throw new Error('Missing CLAP patch map location');
-    const map = JSON.parse(await readFile(this.#mapPath, 'utf8'));
+    let map;
+    try {
+      // Windows editors may write a UTF-8 BOM. Avoid returning the user's
+      // local paths or JSON fragments in an MCP tool error.
+      map = JSON.parse((await readFile(this.#mapPath, 'utf8')).replace(/^\uFEFF/, ''));
+    } catch (cause) {
+      const error = new Error('Cannot read native-patch-map.json. Check the CLAP setup and UTF-8 JSON.', { cause });
+      error.code = cause.code;
+      throw error;
+    }
     const { path, pluginId, sha256 } = map?.[patchId] ?? {};
     if (typeof path !== 'string' || !isAbsolute(path) || !/\.clap$/i.test(path) ||
         typeof pluginId !== 'string' || !pluginId.trim() || pluginId.includes('\0') ||
@@ -56,7 +65,11 @@ export class ClapPatchResolver extends PatchResolver {
       throw new Error('Invalid CLAP patch map entry for ' + patchId);
     }
     const hash = createHash('sha256');
-    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    try {
+      for await (const chunk of createReadStream(path)) hash.update(chunk);
+    } catch (cause) {
+      throw new Error('Cannot read the CLAP plugin. Check the path in native-patch-map.json.', { cause });
+    }
     if (hash.digest('hex') !== sha256.toLowerCase()) throw new Error('CLAP plugin SHA-256 mismatch');
     return { path, pluginId, sha256: sha256.toLowerCase() };
   }
