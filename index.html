@@ -802,7 +802,7 @@
         <ol class="plugin-chain"></ol>
       </details>
       <details class="track-inserts">
-        <summary>ディストーション／ビットクラッシャー／フェイザー</summary>
+        <summary>トラックインサート</summary>
       </details>
       <label><input type="checkbox" name="trackCompressor"> トラックコンプ <output name="trackCompressorValues"></output></label>
       <label class="ctl"><span>リバーブセンド <strong>0%</strong></span>
@@ -847,8 +847,12 @@
           <option value="hall">ホール</option>
           <option value="room">ルーム</option>
           <option value="plate">プレート</option>
+          <option value="openair-patrington">Patrington 教会（実測IR）</option>
+          <option value="fdn-room">FDN ルーム</option>
+          <option value="custom-ir" hidden>カスタム実測IR</option>
         </select>
       </label>
+      <div id="fdnRoomSettings" class="row" hidden></div>
       <div class="ctl"><label for="reverbMix">リバーブリターン <output id="reverbVal">25%</output></label>
         <input type="range" id="reverbMix" min="0" max="100" value="25"></div>
     </div>

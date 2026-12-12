@@ -763,9 +763,23 @@ function usesMasterBus(project, routing){
 function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = false, renderPlugins = null, hooks = {}){
   const masking = routing === 'masking';
   const instrumentPlayers = new Map();
-  for (const [track, patch] of project.instrumentPatches ?? []) {
-    if (project.tracks.includes(track)) instrumentPlayers.set(track, patch.createPlayer(c));
+  const activePatches = new Map();
+  let routeAudio = project;
+  function syncInstrumentPlayers(){
+    for (const [track, patch] of activePatches){
+      if (project.tracks.includes(track) && routeAudio.instrumentPatches?.get(track) === patch) continue;
+      instrumentPlayers.get(track)?.dispose?.();
+      instrumentPlayers.delete(track);
+      activePatches.delete(track);
+    }
+    for (const [track, patch] of routeAudio.instrumentPatches ?? []){
+      if (project.tracks.includes(track) && !instrumentPlayers.has(track)){
+        activePatches.set(track, patch);
+        instrumentPlayers.set(track, patch.createPlayer(c, reportRouteEffectError));
+      }
+    }
   }
+  syncInstrumentPlayers();
   function getPlugin(id){
     return renderPlugins ? renderPlugins.definitions.get(id) : activePlugin(project, hooks.getPluginDefinitions?.(), id);
   }
@@ -839,15 +853,19 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     ? createRouteEffectNode(c, project.fdnReverb, reportRouteEffectError)
     : c.createConvolver();
   var reverbPreset;
+  var loadedImpulse;
+  var loadedFdn = project.fdnReverb;
   var verbWet = c.createGain();
   verb.connect(verbWet);
   verbWet.connect(mix);
+  const verbInput = withMeters ? c.createGain() : verb;
+  if (withMeters) verbInput.connect(verb);
 
   var inputs = new Map();
   var channels = new Map();
   var folderBuses = new Map();
   var folderRouting = routing === 'mix' || routing === 'stem' || masking;
-  var outputDestinations = masking ? { dry: mix } : { dry: mix, reverbSend: verb, delaySend: delayInput };
+  var outputDestinations = masking ? { dry: mix } : { dry: mix, reverbSend: verbInput, delaySend: delayInput };
   var duckSources = new Set();
   var spectrum = withMeters ? c.createAnalyser() : null;
   var spectrumSource = null;
@@ -932,7 +950,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
 
   function triggerDuck(track, time){
     var control = channels.get(track).duck;
-    var settings = track.sidechain;
+    var settings = routeAudio.routeSidechains?.get(track) ?? track.sidechain;
     var pulse = c.createConstantSource();
     pulse.offset.setValueAtTime(0, time);
     pulse.offset.linearRampToValueAtTime(1, time + DUCK_ATTACK);
@@ -977,7 +995,8 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var eqInput = c.createGain();
     var equalized = c.createGain();
     var pluginOutput = c.createGain();
-    const effectNodes = (project.trackEffects?.get(track) ?? []).map(effect =>
+    const routeEffects = routeAudio.trackEffects?.get(track);
+    const effectNodes = (routeEffects ?? []).map(effect =>
       createRouteEffectNode(c, effect, reportRouteEffectError));
     let trackOutput = pluginOutput;
     for (const effect of effectNodes) {
@@ -989,14 +1008,14 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var duck = duckControl(dynamics);
     if (!folderRouting) duck.gain.connect(mix);
     var output = duck.gain;
+    let effectOutput = quality.input;
     if (track.type === 'drum'){
       // パートごとのミックスを維持したまま、ドラム全体を操作する。
       var drumBus = trackInput(track, quality.input);
-      trackOutput.connect(drumBus.gain);
+      effectOutput = drumBus.gain;
       inputs.set(track, drumBus);
-    } else {
-      trackOutput.connect(quality.input);
     }
+    trackOutput.connect(effectOutput);
     var sends = {};
     SEND_KEYS.forEach(function(key){
       var send = sends[key] = c.createGain();
@@ -1030,7 +1049,8 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     });
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
                           output: output, duck: duck, quality: quality, dynamics: dynamics,
-                          sends: sends, destinations: {}, midi: midi, bands: [], filters: [], pluginOutput, pluginNodes: [], effectNodes });
+                          sends: sends, destinations: {}, midi: midi, bands: [], filters: [], pluginOutput, pluginNodes: [],
+                          effectNodes, effectOutput, routeEffects });
     applyTrackFx(track);
   }
 
@@ -1199,11 +1219,22 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
 
   function applyFx(){
     if (masking) return;
-    if (!project.fdnReverb && reverbPreset !== project.reverbPreset){
-      reverbPreset = project.reverbPreset;
-      verb.buffer = project.reverbImpulse ?? impulseResponse(c, reverbPreset);
+    const fdn = routeAudio.fdnReverb;
+    if (withMeters && fdn !== loadedFdn){
+      verbInput.disconnect(verb);
+      verb.disconnect();
+      verb = fdn ? createRouteEffectNode(c, fdn, reportRouteEffectError) : c.createConvolver();
+      verbInput.connect(verb);
+      verb.connect(verbWet);
+      reverbPreset = undefined;
+      loadedFdn = fdn;
     }
-    verbWet.gain.value = project.reverbEnabled ? project.reverbMix * 0.9 : 0;
+    if (!fdn && (reverbPreset !== project.reverbPreset || loadedImpulse !== routeAudio.reverbImpulse)){
+      reverbPreset = project.reverbPreset;
+      loadedImpulse = routeAudio.reverbImpulse;
+      verb.buffer = loadedImpulse ?? impulseResponse(c, reverbPreset);
+    }
+    verbWet.gain.value = (routeAudio.reverbEnabled ?? project.reverbEnabled) ? project.reverbMix * 0.9 : 0;
     var legacy = project.delayDivision === 'legacy';
     delayInput.gain.value = project.delayEnabled ? 1 : 0;
     delayWet.gain.value = project.delayEnabled && !legacy ? project.delayMix : 0;
@@ -1253,6 +1284,30 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   syncTracks();
   applyFx();
   return { inputs: inputs, hooks, getPlugin, onPluginError, instrumentPlayers, syncTracks: syncTracks, syncFolderMix: syncFolderMix, applyFx: applyFx,
+           routeSidechain(track){ return routeAudio.routeSidechains?.get(track) ?? track.sidechain; },
+           releaseInstrumentDestination(destination){
+             for (const player of instrumentPlayers.values()) player.disposeDestination?.(destination);
+           },
+           setRouteAudio(prepared){
+             routeAudio = prepared;
+             syncInstrumentPlayers();
+             for (const [track, channel] of channels){
+               if (!channel.pluginOutput) continue;
+               const effects = routeAudio.trackEffects?.get(track);
+               if (JSON.stringify(channel.routeEffects) === JSON.stringify(effects)) continue;
+               channel.pluginOutput.disconnect();
+               channel.effectNodes.forEach(node => node.disconnect());
+               channel.effectNodes = (effects ?? []).map(effect => createRouteEffectNode(c, effect, reportRouteEffectError));
+               let endpoint = channel.pluginOutput;
+               for (const effect of channel.effectNodes){
+                 endpoint.connect(effect);
+                 endpoint = effect;
+               }
+               endpoint.connect(channel.effectOutput);
+               channel.routeEffects = effects;
+             }
+             applyFx();
+           },
            setInsertErrorHandler(handler){ onInsertError = handler; },
            enableTrackInserts(){
              insertsReady = true;
@@ -1524,7 +1579,7 @@ function audibleTracks(project){
 function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick, endTick, pass = 0){
   var hits = new Map();
   targets.forEach(function(target){
-    var settings = target.sidechain;
+    var settings = g.routeSidechain(target);
     if (!settings?.enabled || !settings.depth) return;
     var trigger = project.tracks[settings.trigger];
     if (!sources.has(trigger) || trackFolder(trigger, project)?.vol === 0 || (trigger.frozen && tick >= trigger.frozen.stepCount * TICKS_PER_STEP)) return;

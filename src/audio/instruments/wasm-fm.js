@@ -61,9 +61,9 @@ export function createWasmFmPatch(module, params) {
           return;
         }
         if (!destinations.has(destination)) {
-          destinations.set(destination, connect(destination, controls, { live: true }, onError));
+          destinations.set(destination, { node: connect(destination, controls, { live: true }, onError), controls });
         }
-        const { port } = destinations.get(destination);
+        const { port } = destinations.get(destination).node;
         const voiceId = gate === null ? nextVoiceId++ : null;
         port.postMessage({ type: 'noteOn', voiceId, startFrame: start, gateFrames: gate,
           attack: note.attack, release, increment: note.increment, level: note.level });
@@ -81,6 +81,24 @@ export function createWasmFmPatch(module, params) {
           connect(destination, controls, { notes }, notify);
         }
       };
+      else {
+        schedule.disposeDestination = destination => {
+          const entry = destinations.get(destination);
+          if (!entry) return;
+          const { node, controls } = entry;
+          if (controls && !controls.disposed) {
+            const detune = node.parameters.get('detune');
+            controls.pitch.disconnect(detune);
+            controls.mod.disconnect(detune);
+          }
+          node.port.postMessage({ type: 'dispose' });
+          node.disconnect();
+          destinations.delete(destination);
+        };
+        schedule.dispose = () => {
+          for (const destination of destinations.keys()) schedule.disposeDestination(destination);
+        };
+      }
       return schedule;
     },
   };

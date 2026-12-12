@@ -101,6 +101,104 @@ test('browser imports, stores in history and exports an IR v2 arrangement throug
   assert.deepEqual(errors, []);
 });
 
+test('browser Route A controls affect live keys, WAV export and project history', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No headless Chromium/Chrome binary available in this environment');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await browser.close();
+    server.close();
+  });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function(node, ...args) {
+      if (this.context instanceof AudioContext && node === this.context.destination && !window.museLiveEnergy) {
+        const meter = this.context.createAnalyser();
+        connect.call(this, meter);
+        const data = new Float32Array(meter.fftSize);
+        window.museLiveEnergy = () => {
+          meter.getFloatTimeDomainData(data);
+          return Math.sqrt(data.reduce((total, sample) => total + sample * sample, 0) / data.length);
+        };
+      }
+      return connect.call(this, node, ...args);
+    };
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+  const doc = createEmptyProjectV2({ title: 'Route A controls' });
+  // A valid IR v2 aux bus can be present before its first insert is selected.
+  doc.buses = [{ id: 'reverb', kind: 'aux', name: 'Space', pan: 0, gainDb: -9, mute: true }];
+  doc.tracks = [{
+    id: 'lead', name: 'Lead', kind: 'instrument', instrument: { patchId: 'basic-sine' },
+    channel: { gainDb: -5, pan: 0, mute: false, solo: false },
+    clips: [{ id: 'clip', startTick: 0, durationTicks: 3840,
+      notes: [{ id: 'note', tick: 0, duration: 1920, pitch: 60, velocity: 110 }] }],
+  }];
+  await page.setInputFiles('#projectFile', { name: 'lead.muse.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(validateProjectV2(doc))) });
+  await page.waitForFunction(() => document.querySelector('#projectFileStatus').textContent.includes('インポートしました'));
+  const lead = page.locator('[data-track-type="synth"]');
+  await lead.getByLabel('楽器プリセット').selectOption('sfz-grand-piano');
+  await lead.locator('.pianorow .key').filter({ hasText: /^C4$/ }).click();
+  await page.waitForFunction(() => window.museLiveEnergy?.() > 0.002);
+  await lead.getByLabel('楽器プリセット').selectOption('wasm-fm-keys');
+  await lead.locator('.fm-parameters [name=ratio]').fill('3.5');
+  await lead.locator('.fm-parameters [name=ratio]').press('Tab');
+
+  const measure = () => page.evaluate(async () => {
+    const { renderProjectBuffer, measureObjectiveAudioMetrics } = window.__MUSE_DAW__;
+    const buffer = await renderProjectBuffer();
+    return { frames: buffer.length,
+      ...measureObjectiveAudioMetrics([buffer.getChannelData(0), buffer.getChannelData(1)], buffer.sampleRate) };
+  });
+  const dry = await measure();
+  await lead.locator('.track-inserts > summary').click();
+  const vca = lead.locator('[data-route-effect="vca-compressor"]');
+  await vca.getByRole('checkbox').check();
+  await vca.locator('[name=thresholdDb]').fill('-50');
+  await vca.locator('[name=thresholdDb]').press('Tab');
+  await vca.locator('[name=ratio]').fill('12');
+  await vca.locator('[name=ratio]').press('Tab');
+  await lead.locator('[name=reverbSend]').fill('60');
+  await page.locator('#reverbPreset').selectOption('fdn-room');
+  assert.deepEqual(errors, []);
+  await page.locator('#fdnRoomSettings [name=decaySec]').fill('3.5');
+  await page.locator('#fdnRoomSettings [name=decaySec]').press('Tab');
+  await page.locator('#reverbEnabled').check();
+  const wet = await measure();
+  assert.ok(Number.isFinite(dry.integratedLufs) && Number.isFinite(wet.integratedLufs));
+  assert.ok(Math.abs(dry.integratedLufs - wet.integratedLufs) > 1, JSON.stringify({ dry, wet }));
+  assert.ok(wet.frames > dry.frames);
+
+  await page.click('#btnUndo');
+  assert.equal(await page.locator('#reverbEnabled').isChecked(), false);
+  await page.click('#btnRedo');
+  assert.equal(await page.locator('#reverbEnabled').isChecked(), true);
+  const [jsonDownload] = await Promise.all([page.waitForEvent('download'), page.click('#btnProjectExportV2')]);
+  const saved = validateProjectV2(JSON.parse(await fs.readFile(await jsonDownload.path(), 'utf8')));
+  assert.equal(saved.tracks[0].instrument.patchId, 'wasm-fm-keys');
+  assert.equal(saved.tracks[0].instrument.params.ratio, 3.5);
+  assert.equal(saved.tracks[0].channel.inserts.find(effect => effect.type === 'vca-compressor').params.ratio, 12);
+  assert.equal(saved.buses.find(bus => bus.id === 'reverb').name, 'Space');
+  assert.equal(saved.buses.find(bus => bus.kind === 'aux').inserts[0].params.decaySec, 3.5);
+
+  await page.click('#btnExport');
+  const download = page.waitForEvent('download', { timeout: 30000 });
+  await page.click('#btnConfirmAudioExport');
+  await page.waitForFunction(() => !document.getElementById('btnConfirmAudioExport').disabled);
+  if (await page.locator('#audioExportDialog').evaluate(dialog => dialog.open)) {
+    await page.click('#btnConfirmAudioExport');
+  }
+  const wav = await fs.readFile(await (await download).path());
+  assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+  assert.ok(wav.subarray(44).some(value => value !== 0));
+  assert.deepEqual(errors, []);
+});
+
 test('live WASM FM releases held notes and plays scheduled notes after silence', async t => {
   const browser = await launchBrowser();
   if (!browser) return t.skip('No headless Chromium/Chrome binary available in this environment');

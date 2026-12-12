@@ -1,12 +1,10 @@
-import { DEFAULT_STEPS, DRUM_PITCH, TICKS_PER_STEP } from '../core/constants.js';
+import { DEFAULT_STEPS, TICKS_PER_STEP } from '../core/constants.js';
 import { isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
-import { findRouteAPatch } from '../core/patch-catalog.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
 import { secondsBetweenTicks } from '../core/timeline.js';
 import { buildMixAnalysisReport } from './analysis/report.js';
 import { createMaskingAnalysis } from './analysis/masking.js';
-import { prepareTrackEffects } from './dsp/route-effects.js';
-import { prepareRouteAPatches, prepareRouteAReverb } from './instruments/route-a-patches.js';
+import { prepareProjectRouteAudio } from './route-project.js';
 import {
   audibleTracks, encodeWav, MAX_SAMPLE_BYTES, prepareProjectAudio, renderWav,
   restoreProjectMix, restoreProjectTracks, stemTracks, wavDuration, wavSampleRate,
@@ -60,28 +58,7 @@ async function renderRange({ project, startBar = 1, endBar, includeStems, includ
   };
   if (isProjectV2(project)) {
     const sampleRate = wavSampleRate(audioProject);
-    const [instrumentPatches, reverb] = await Promise.all([
-      prepareRouteAPatches(project, audioProject.tracks, sampleRate),
-      prepareRouteAReverb(project, sampleRate),
-    ]);
-    const trackEffects = prepareTrackEffects(project, audioProject.tracks);
-    for (const [index, track] of project.tracks.entries()) {
-      const sidechain = track.channel.sidechain;
-      if (!sidechain) continue;
-      const triggerIndex = project.tracks.findIndex(item => item.id === sidechain.sourceTrackId);
-      if (triggerIndex < 0 || triggerIndex === index) continue;
-      const sourceTrack = project.tracks[triggerIndex];
-      if (sourceTrack.kind !== 'instrument') continue;
-      const triggerPatch = findRouteAPatch(sourceTrack.instrument.patchId);
-      audioProject.tracks[index].sidechain = {
-        enabled: sidechain.enabled ?? false,
-        trigger: triggerIndex,
-        depth: Math.round(sidechain.depthPct ?? 0),
-        release: Math.round(sidechain.releaseMs ?? 100),
-        triggerPitch: triggerPatch?.kind === 'drum' ? DRUM_PITCH.kick : null,
-      };
-    }
-    Object.assign(audioProject, { instrumentPatches, trackEffects }, reverb);
+    Object.assign(audioProject, await prepareProjectRouteAudio(project, audioProject.tracks, sampleRate));
   }
   await prepareProjectAudio(audioProject);
   const firstStep = (startBar - 1) * DEFAULT_STEPS;

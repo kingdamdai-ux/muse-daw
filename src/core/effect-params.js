@@ -33,6 +33,11 @@ export function isTrackEffect(type) {
   return type !== FDN_ROOM && Object.hasOwn(effects, type);
 }
 
+export function effectParameterRanges(type) {
+  return Object.entries(effects[type] ?? {}).map(([name, [initial, min, max]]) =>
+    ({ name, initial, min, max }));
+}
+
 export function normalizeEffectParams(type, params = {}, path = type) {
   const controls = effects[type];
   for (const name of Object.keys(params)) {

@@ -11,8 +11,16 @@ export function prepareTrackEffects(project, tracks) {
   return effects;
 }
 
+const loaded = new WeakMap();
 export function loadRouteEffects(context) {
-  return context.audioWorklet.addModule(new URL('./route-effects.worklet.js', import.meta.url));
+  if (!loaded.has(context)) {
+    loaded.set(context, context.audioWorklet.addModule(new URL('./route-effects.worklet.js', import.meta.url))
+      .catch(error => {
+        loaded.delete(context);
+        throw error;
+      }));
+  }
+  return loaded.get(context);
 }
 
 export function createRouteEffectNode(context, effect, onError) {
