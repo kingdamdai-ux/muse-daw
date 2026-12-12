@@ -17,7 +17,6 @@ function hasAutomation(lanes) {
 function checkMix({ buses, master }, { channel, outputBusId, automation }) {
   requireSupport(!buses?.length && !channel.sends?.length && (outputBusId ?? 'master') === 'master',
     'direct output to master without sends or buses');
-  requireSupport(!channel.mute && channel.pan === 0, 'an unmuted, centered track');
   requireSupport(!hasAutomation(automation) && !hasAutomation(master.automation), 'no automation');
   requireSupport(!channel.eq?.enabled && !channel.sidechain?.enabled &&
     !channel.inserts?.some(insert => insert.enabled), 'no track DSP');
@@ -50,6 +49,28 @@ function noteEvents(clips, totalTicks) {
   return events.sort((a, b) => a.frame - b.frame || Number(a.type === 'on') - Number(b.type === 'on'));
 }
 
+// Route A solos affect the mix only. A muted solo still engages solo mode.
+export function selectClapTracks(tracks) {
+  const solo = tracks.some(track => track.channel.solo);
+  return tracks.map(({ channel }) => ({
+    inMix: !channel.mute && (!solo || channel.solo),
+    inStems: !channel.mute,
+  }));
+}
+
+function prepareTrack(project, track, totalTicks, inMix) {
+  const { patchId, params, assetId, articulation } = track.instrument;
+  requireSupport(patchId === referencePatch && assetId === undefined && articulation === undefined &&
+    Object.entries(params ?? {}).every(([name, value]) =>
+      (name === 'waveform' && value === 'sine') || (name === 'octave' && value === 0)),
+    'basic-sine with default settings');
+  checkMix(project, track);
+  return {
+    trackGainDb: track.channel.gainDb, pan: track.channel.pan, inMix,
+    events: noteEvents(track.clips, totalTicks),
+  };
+}
+
 export function prepareClapRender({ project, format, startBar = 1, endBar, stems = false }) {
   const { transport, tracks, master } = validateProjectV2(project);
   const { initialBpm, initialTimeSignature, totalBars, swing, tempoMap, timeSignatures } = transport;
@@ -59,18 +80,16 @@ export function prepareClapRender({ project, format, startBar = 1, endBar, stems
     !timeSignatures?.some(change => change.numerator !== 4 || change.denominator !== 4), '1–8 bars of 4/4');
   requireSupport(initialBpm === bpm && !swing && !tempoMap?.some(change => change.bpm !== bpm),
     'fixed 120 BPM without swing');
-  requireSupport(tracks.length === 1 && tracks[0].kind === 'instrument', 'one instrument track');
-  const [track] = tracks;
-  const { patchId, params, assetId, articulation } = track.instrument;
-  requireSupport(patchId === referencePatch && assetId === undefined && articulation === undefined &&
-    Object.entries(params ?? {}).every(([name, value]) =>
-      (name === 'waveform' && value === 'sine') || (name === 'octave' && value === 0)),
-    'basic-sine with default settings');
-  checkMix(project, track);
+  requireSupport(tracks.length >= 1 && tracks.length <= 8 && tracks.every(t => t.kind === 'instrument'),
+    '1–8 instrument tracks');
+  requireSupport(new Set(tracks.map(t => t.id)).size === tracks.length, 'unique track IDs');
   const totalTicks = totalBars * 4 * V2_PPQN;
-  return {
-    version: 1, sampleRate, blockSize: 512, frames: totalTicks * framesPerTick,
-    trackGainDb: track.channel.gainDb, masterGainDb: master.gainDb,
-    events: noteEvents(track.clips, totalTicks),
-  };
+  const selection = selectClapTracks(tracks);
+  const channels = tracks.map((track, i) => prepareTrack(project, track, totalTicks, selection[i].inMix));
+  const common = { sampleRate, blockSize: 512, frames: totalTicks * framesPerTick, masterGainDb: master.gainDb };
+  const [first] = channels;
+  if (channels.length === 1 && first.inMix && first.pan === 0) {
+    return { version: 1, ...common, trackGainDb: first.trackGainDb, events: first.events };
+  }
+  return { version: 2, ...common, tracks: channels };
 }
