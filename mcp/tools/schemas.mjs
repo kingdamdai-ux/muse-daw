@@ -112,8 +112,14 @@ export const clapToolSchemas = toolSchemas.map(tool => {
     case 'catalog_search_sounds':
       return { ...tool, description: 'Search the CLAP reference catalog (basic-sine only).' };
     case 'audio_analyze_mix':
+      return {
+        ...tool,
+        description: 'Measure the CLAP master WAV over inclusive bars (default: full song). Requires the same project as CLAP WAV export. No stems or masking.',
+        inputSchema: object({ ...range, includeStems: { ...boolean, const: false },
+          includeMasking: { ...boolean, const: false } }),
+      };
     case 'audio_ab_compare':
-      return { ...tool, description: 'Unavailable with CLAP. Start the web backend for mix analysis.' };
+      return { ...tool, description: 'Compare CLAP master measurements over the same bars. Both projects must support CLAP WAV export. Returns current minus snapshot.' };
     case 'audio_export':
       return {
         ...tool,

@@ -32,9 +32,9 @@ Codex CLI では `codex mcp add muse-daw -- node /path/to/muse-daw/mcp/server.mj
 - `audio_analyze_mix` は LUFS、True Peak、7 帯域 RMS などを返します。測定できない値は JSON の `null` です。`audio_ab_compare` の差分は現在値からスナップショット値を引いた値です。
 - `audio_export` の `outputPath` には保存先の絶対パスを指定します。WAV／FLAC／MP3 で `stems: true` を指定すると ZIP、`format: "midi"` では標準 MIDI ファイルを書き出します。
 
-### Windows x64 で CLAP 書き出しを試す
+### Windows x64 で CLAP 書き出しと音響解析を試す
 
-[ビルドと音源登録の手順](tools/native/README.md)に従い、MCP サーバーの環境変数に `MUSE_AUDIO_BACKEND=clap` を指定します。試験音源 `basic-sine` の1トラックを 48 kHz・24-bit WAV に書き出せます。ブラウザの再生は引き続き Route A です。解析や複数トラックの書き出しには、環境変数を外すか `web` に設定してサーバーを再起動してください。
+[ビルドと音源登録の手順](tools/native/README.md)に従い、MCP サーバーの環境変数に `MUSE_AUDIO_BACKEND=clap` を指定します。試験音源 `basic-sine` の1トラックを 48 kHz・24-bit WAV に書き出せます。`audio_analyze_mix` でその出音を小節単位で測り、`audio_ab_compare` でスナップショットからの変化を比較できます。ブラウザの再生は引き続き Route A です。複数トラックやステム、マスキング解析には、環境変数を外すか `web` に設定してサーバーを再起動してください。
 
 ### ブラウザでMCPの編集を試聴
 

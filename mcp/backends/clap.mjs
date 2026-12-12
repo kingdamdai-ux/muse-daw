@@ -5,6 +5,7 @@ import { open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AudioBackendAdapter, PatchResolver } from './backend-interface.mjs';
+import { analyzeClapRender } from './clap-analysis.mjs';
 import { prepareClapRender, referencePatch } from './clap-render.mjs';
 
 const hostPath = fileURLToPath(new URL('../../tools/native/build/Release/muse-clap-host.exe', import.meta.url));
@@ -111,8 +112,11 @@ export class ClapBackend extends AudioBackendAdapter {
     this.#timeoutMs = timeoutMs;
   }
 
-  async analyzeMix() {
-    throw new Error('CLAP mix analysis is not supported');
+  async analyzeMix(options) {
+    if (options.includeStems || options.includeMasking) {
+      throw new Error('CLAP analysis does not support stems or masking');
+    }
+    return this.#runExclusive(() => analyzeClapRender(options, request => this.#render(request)));
   }
 
   async renderExport(options) {
