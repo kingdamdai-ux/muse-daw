@@ -1,0 +1,128 @@
+import { DEFAULT_STEPS, MAX_STEPS } from '../core/constants.js';
+import { findLegacyAuxBus, migrateV1ToV2 } from '../core/migrate-v1.js';
+import { validateProjectV2 } from '../core/schema-v2.js';
+import { isTrackEffect } from '../core/effect-params.js';
+
+export function keepBrowserRouteSettings(legacy, source) {
+  if (legacy.stepCount > MAX_STEPS) {
+    throw new RangeError('ブラウザで開けるプロジェクトは' + MAX_STEPS / DEFAULT_STEPS + '小節までです。');
+  }
+  legacy.routeProject = { source };
+  legacy.routeReverb = findLegacyAuxBus(source, 'reverb');
+  for (const [index, track] of source.tracks.entries()) {
+    Object.assign(legacy.tracks[index], {
+      routeId: track.id,
+      routeKind: track.kind,
+      routeRole: track.role,
+      routePatch: track.instrument,
+      routeEffects: (track.channel.inserts ?? []).filter(insert => isTrackEffect(insert.type)),
+    });
+  }
+  return legacy;
+}
+
+// Keep the IR properties that have no browser editor, using the browser's normalized
+// view at import as the baseline for recognizing later edits.
+function changed(original, baseline, current) {
+  const result = { ...original };
+  for (const key of new Set([...Object.keys(baseline), ...Object.keys(current)])) {
+    if (same(baseline[key], current[key])) continue;
+    if (current[key] === undefined) delete result[key];
+    else result[key] = current[key];
+  }
+  return result;
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+export function projectV2Projection(snapshot) {
+  const ids = new Set(snapshot.tracks.map(track => track.routeId).filter(Boolean));
+  const tracks = snapshot.tracks.map((track, index) => {
+    let id = track.routeId;
+    if (!id) {
+      id = 'track-' + (index + 1);
+      while (ids.has(id)) id += '-new';
+      ids.add(id);
+    }
+    return { ...track, id };
+  });
+  return migrateV1ToV2({ ...snapshot, tracks });
+}
+
+export function exportBrowserProjectV2(snapshot, title) {
+  const current = projectV2Projection(snapshot);
+  const { source, baseline } = snapshot.routeProject ?? {};
+  const original = source ?? current;
+  const doc = {
+    ...original,
+    transport: baseline ? changed(original.transport, baseline.transport, current.transport) : current.transport,
+    harmony: baseline ? changed(original.harmony, baseline.harmony, current.harmony) : current.harmony,
+    master: baseline ? changed(original.master, baseline.master, current.master) : current.master,
+    sections: same(baseline?.sections, current.sections) ? original.sections : current.sections,
+    meta: source ? { ...source.meta } : { ...current.meta, title },
+    tracks: [],
+  };
+  if (!same(baseline?.meta.mixTarget, current.meta.mixTarget) && current.meta.mixTarget) {
+    doc.meta.mixTarget = { ...doc.meta.mixTarget, ...current.meta.mixTarget };
+  }
+  const assets = { ...source?.assets };
+  const busIds = new Map();
+  const reverb = snapshot.routeReverb;
+  const sourceDelay = source && findLegacyAuxBus(source, 'delay');
+  const groups = (source?.buses ?? []).filter(bus => bus.kind === 'group');
+  doc.buses = current.buses.map(bus => {
+    const previous = baseline?.buses.find(item => item.id === bus.id);
+    const existing = bus.id === 'reverb' ? reverb : bus.id === 'delay' ? sourceDelay
+      : groups[Number(bus.id.slice(6)) - 1];
+    if (!existing) return source && previous && same(previous, bus) ? null : bus;
+    busIds.set(bus.id, existing.id);
+    // Route A insert settings are part of the bus retained by the browser.
+    if (bus.id === 'reverb' || bus.id === 'delay') {
+      const result = { ...existing };
+      if (!previous || !same(previous.gainDb, bus.gainDb)) result.gainDb = bus.gainDb;
+      return result;
+    }
+    if (previous) return { ...changed(existing, previous, bus), id: existing.id };
+    return bus;
+  }).filter(Boolean);
+  for (const bus of source?.buses ?? []) {
+    if (bus.kind !== 'group' && !doc.buses.some(item => item.id === bus.id)) doc.buses.push(bus);
+  }
+  const originalTracks = new Map((source?.tracks ?? []).map(track => [track.id, track]));
+  const baselineTracks = new Map((baseline?.tracks ?? []).map(track => [track.id, track]));
+  const currentIds = new Set(current.tracks.map(track => track.id));
+  doc.tracks = current.tracks.map((track, index) => {
+    const settings = snapshot.tracks[index];
+    const before = baselineTracks.get(track.id);
+    const from = originalTracks.get(track.id);
+    const result = from && before ? changed(from, before, track) : { ...track };
+    result.channel = from && before ? changed(from.channel, before.channel, track.channel) : { ...track.channel };
+    if (settings.routeRole !== undefined) result.role = settings.routeRole;
+    if (settings.routeKind !== undefined) result.kind = settings.routeKind;
+    const originalClips = from && before && same(before.clips, track.clips);
+    if (!originalClips) {
+      for (const clip of track.clips) {
+        if (clip.audioAssetId) assets[clip.audioAssetId] = current.assets[clip.audioAssetId];
+      }
+    }
+    if (settings.routePatch && (result.kind !== 'audio' || originalClips)) result.instrument = settings.routePatch;
+    if (settings.routeEffects !== undefined && (!from || !same(settings.routeEffects, (from.channel.inserts ?? []).filter(insert => isTrackEffect(insert.type))))) {
+      const legacy = (result.channel.inserts ?? []).filter(insert => !isTrackEffect(insert.type));
+      const inserts = [...legacy, ...settings.routeEffects];
+      if (inserts.length || result.channel.inserts) result.channel.inserts = inserts;
+    }
+    if (!from || !before || !same(before.channel.sends, track.channel.sends)) {
+      result.channel.sends = track.channel.sends.map(send => ({ ...send, busId: busIds.get(send.busId) ?? send.busId }));
+    }
+    if (!from || !before || before.outputBusId !== track.outputBusId) {
+      if (track.outputBusId) result.outputBusId = busIds.get(track.outputBusId) ?? track.outputBusId;
+    }
+    if (result.channel.sidechain?.sourceTrackId && !currentIds.has(result.channel.sidechain.sourceTrackId)) {
+      delete result.channel.sidechain;
+    }
+    return result;
+  });
+  if (Object.keys(assets).length || original.assets) doc.assets = assets;
+  if (doc.buses.length === 0 && !original.buses) delete doc.buses;
+  if (doc.sections === undefined) delete doc.sections;
+  return validateProjectV2(doc);
+}

@@ -1,9 +1,13 @@
 import { encodeFlac, encodeMp3 } from './audio/export-codecs.js';
 import { finishZip, zipEntry } from './audio/stem-zip.js';
+import { toLegacyProject } from './audio/project-render.js';
+import { isProjectV2 } from './core/migrate-v1.js';
+import { validateProjectV2 } from './core/schema-v2.js';
+import { exportBrowserProjectV2, keepBrowserRouteSettings, projectV2Projection } from './ui/project-v2.js';
 // muse-daw browser application entry (ES Module)
 import {
   DEFAULT_VELOCITY, MAX_VELOCITY, DEFAULT_DRUM_CHANCE, MAX_HAT_HITS, DEFAULT_STEPS,
-  LEGACY_MAX_STEPS, MAX_STEPS, TICKS_PER_STEP, TICKS_PER_BEAT, BEATS_PER_BAR, TICKS_PER_BAR,
+  LEGACY_MAX_STEPS, LEGACY_V1_MAX_STEPS, MAX_STEPS, TICKS_PER_STEP, TICKS_PER_BEAT, BEATS_PER_BAR, TICKS_PER_BAR,
   MAX_SCENES, MAX_SCENE_NAME, MAX_TICKS, GRID_SNAP_OPTIONS, inRange, DRUMS, NOTE_NAMES, SCALES,
   PROGRESSIONS, CHORD_TYPES, ACCOMPANIMENT_STYLES, DEFAULT_HARMONY, BASE_MIDI, BASS_BASE_MIDI,
   ROWS, midiName, isBlack, TRACK_NAMES, MAX_TRACKS, MAX_TRACK_FOLDERS, MAX_TRACK_NAME, EQ_TYPES,
@@ -940,7 +944,7 @@ function addTranscribedNotes(notes, name){
   track.noteLengths = {};
   var lastTick = 0;
   notes.forEach(function(note){
-    if (note.end > timeline[MAX_TICKS]) throw new Error('検出したノートが256ステップを超えます。音声を短くしてください。');
+    if (note.end > timeline[MAX_TICKS]) throw new Error('検出したノートが' + MAX_STEPS + 'ステップを超えます。音声を短くしてください。');
     var tick = Math.min(MAX_TICKS - 1, nearestTick(note.start));
     var end = Math.max(tick + 1, nearestTick(note.end));
     var key = note.midi + ':' + tick;
@@ -6556,6 +6560,8 @@ function projectSnapshot(project = state, clone = structuredClone){
   var recordingTrack = project === state ? project.tracks.indexOf(audioRecordingTarget) : project.audioRecordingTrack ?? -1;
   return {
     stepCount: project.stepCount,
+    ...(project.routeProject && { routeProject: clone(project.routeProject) }),
+    ...(project.routeReverb && { routeReverb: clone(project.routeReverb) }),
     ...(project.audioRecording && { audioRecording: { ...project.audioRecording } }),
     ...(recordingTrack >= 0 && { audioRecordingTrack: recordingTrack }),
     ticksPerStep: TICKS_PER_STEP,
@@ -6605,6 +6611,9 @@ function projectSnapshot(project = state, clone = structuredClone){
                    quality: { ...track.quality }, eq: clone(track.eq), inserts: clone(track.inserts), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    trackCompressor: { ...track.trackCompressor }, vol: track.vol, pan: track.pan,
                    automation: clone(track.automation) };
+      for (const key of ['routeId', 'routeKind', 'routeRole', 'routePatch', 'routeEffects']){
+        if (track[key] !== undefined) data[key] = clone(track[key]);
+      }
       if (track.folderId !== undefined) data.folderId = track.folderId;
       if (track.pluginEffects?.length) data.pluginEffects = track.pluginEffects.slice();
       if (track.pluginInstrument) data.pluginInstrument = track.pluginInstrument;
@@ -6739,8 +6748,19 @@ function applyProject(p, definitions = loadedPlugins){
   state.wavFormat = p.wavFormat ?? 'legacy';
   state.metronome = Object.assign({}, DEFAULT_METRONOME, p.metronome);
   Object.assign(state, restoreProjectMix(p));
+  state.routeProject = p.routeProject && structuredClone(p.routeProject);
+  state.routeReverb = p.routeReverb && structuredClone(p.routeReverb);
   state.folders = (p.folders ?? []).map(folder => ({ ...folder }));
   state.tracks = restoreProjectTracks(p, state.stepCount);
+  for (const [index, track] of state.tracks.entries()){
+    for (const key of ['routeId', 'routeKind', 'routeRole', 'routePatch', 'routeEffects']){
+      const value = p.tracks?.[index]?.[key];
+      if (value !== undefined) track[key] = structuredClone(value);
+    }
+  }
+  if (state.routeProject && !state.routeProject.baseline){
+    state.routeProject.baseline = projectV2Projection(projectSnapshot());
+  }
   setShortcutTrack(null);
   $('tracks').replaceChildren();
   $('repeatTrack').value = 'all';
@@ -7936,7 +7956,7 @@ function validNoteLengths(track){
   if (lengths === undefined) return true;
   if (!Array.isArray(track.notes) || !lengths || typeof lengths !== 'object' || Array.isArray(lengths)) return false;
   var keys = new Set(track.notes);
-  return Object.entries(lengths).every(([key, length]) => keys.has(key) && inRange(length, 0.025, MAX_TICKS));
+  return Object.entries(lengths).every(([key, length]) => keys.has(key) && inRange(length, 0.0125, MAX_TICKS));
 }
 
 function validateMasterMix(project){
@@ -8034,8 +8054,12 @@ function parseProject(json){
 }
 
 function validateProject(project){
-  if (!project || !Number.isInteger(project.bpm) || !inRange(project.bpm, 4, 1000)){
+  if (!project || !inRange(project.bpm, 4, 1000) || (!project.routeProject && !Number.isInteger(project.bpm))){
     throw new Error('テンポの設定が不正です。');
+  }
+  if (project.routeProject){
+    validateProjectV2(project.routeProject.source);
+    if (project.routeProject.baseline) validateProjectV2(project.routeProject.baseline);
   }
   if (project.aiComposition !== undefined && !validAiComposition(project.aiComposition)){
     throw new Error('AI作曲アシスタントのデータが不正です。');
@@ -8217,6 +8241,7 @@ function validateDrumParts(parts, storedPositions, tickFormat, allowLegacyDrumLe
   DRUMS.forEach(function(drum){
     var track = parts.find(function(track){ return track && track.id === drum.id; });
     if (!validMixer(track) || !Array.isArray(track.steps) || (track.steps.length !== storedPositions &&
+          !(tickFormat && track.steps.length === LEGACY_V1_MAX_STEPS * TICKS_PER_STEP) &&
           !(allowLegacyDrumLength && track.steps.length === LEGACY_MAX_STEPS * TICKS_PER_STEP)) ||
         !track.steps.every(function(step){ return typeof step === 'boolean'; }) ||
         (track.fractionalHits !== undefined && (!tickFormat || !Array.isArray(track.fractionalHits) ||
@@ -8308,15 +8333,37 @@ function validatePitchedTrack(track, type, storedPositions, tickFormat){
 }
 function exportProject(){
   finishTakeRecording();
-  var json = JSON.stringify(serializeProject(), null, 2);
-  var url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  downloadProjectJson(serializeProject(), '.json');
+  $('projectFileStatus').textContent = 'JSONをエクスポートしました。';
+}
+
+function exportProjectV2(){
+  finishTakeRecording();
+  try {
+    const doc = exportBrowserProjectV2(serializeProject(), $('projectName').value.trim());
+    downloadProjectJson(doc, '.muse.json');
+    $('projectFileStatus').textContent = 'IR v2をエクスポートしました。';
+  } catch (error){
+    $('projectFileStatus').textContent = 'IR v2のエクスポートに失敗しました。' + error.message;
+  }
+}
+
+function downloadProjectJson(project, extension){
+  var url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }));
   var link = document.createElement('a');
   var name = ($('projectName').value.trim() || 'muse-daw-project').replace(/[\\/:*?"<>|]/g, '_');
   link.href = url;
-  link.download = name + '.json';
+  link.download = name + extension;
   document.body.appendChild(link); link.click(); link.remove();
   setTimeout(function(){ URL.revokeObjectURL(url); }, 5000);
-  $('projectFileStatus').textContent = 'JSONをエクスポートしました。';
+}
+
+async function prepareImportedProject(raw){
+  const project = isProjectV2(raw)
+    ? keepBrowserRouteSettings(await toLegacyProject(raw), raw)
+    : validateProject(raw);
+  await prepareProjectAudio(project);
+  return project;
 }
 
 async function importProject(file){
@@ -8326,9 +8373,7 @@ async function importProject(file){
   button.disabled = true;
   status.textContent = 'JSONを読み込んでいます…';
   try {
-    var json = await file.text();
-    var project = parseProject(json);
-    await prepareProjectAudio(project);
+    var project = await prepareImportedProject(JSON.parse(await file.text()));
   } catch (err){
     var detail = err instanceof SyntaxError ? 'JSONの構文が不正です。' : err.message;
     status.textContent = 'インポートに失敗しました。' + detail;
@@ -13762,6 +13807,7 @@ function bind(){
     refreshLoopControls();
   });
   $('btnProjectExport').onclick = exportProject;
+  $('btnProjectExportV2').onclick = exportProjectV2;
   $('btnProjectImport').onclick = function(){ $('projectFile').click(); };
   $('projectFile').onchange = function(){
     var file = this.files[0];

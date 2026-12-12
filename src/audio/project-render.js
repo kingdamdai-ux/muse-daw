@@ -12,7 +12,7 @@ import {
   restoreProjectMix, restoreProjectTracks, stemTracks, wavDuration, wavSampleRate,
 } from './render-engine.js';
 
-async function toLegacyProject(project){
+export async function toLegacyProject(project){
   if (!isProjectV2(project)) return project;
   validateProjectV2(project);
   const externalAudio = new Map();

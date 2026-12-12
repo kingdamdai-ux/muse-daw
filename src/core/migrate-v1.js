@@ -1,5 +1,5 @@
 import {
-  CHORD_TYPES, DEFAULT_STEPS, DEFAULT_VELOCITY, DRUM_PITCH, INSTRUMENT_CONTROLS, INSTRUMENT_DEFAULTS, INSTRUMENT_PRESETS, MAX_STEPS, MAX_TRACK_FOLDERS,
+  CHORD_TYPES, DEFAULT_STEPS, DEFAULT_VELOCITY, DRUM_PITCH, INSTRUMENT_CONTROLS, INSTRUMENT_DEFAULTS, INSTRUMENT_PRESETS, LEGACY_V1_MAX_STEPS, MAX_TRACK_FOLDERS,
   QUALITY_DEFAULTS, TICKS_PER_BAR, TICKS_PER_STEP, TRACK_NAMES, UNISON_DEFAULTS,
   WIND_CONTROLS, WIND_DEFAULTS, WIND_PRESETS, emptyDrums, normalizeEq,
 } from './constants.js';
@@ -349,7 +349,8 @@ function fromNotes(clips, lastTick){
 
 function legacyDrums(notes, steps){
   return emptyDrums().map(part => {
-    if (steps > MAX_STEPS) part.steps = new Array(steps * TICKS_PER_STEP).fill(false);
+    const ticks = Math.max(steps, LEGACY_V1_MAX_STEPS) * TICKS_PER_STEP;
+    if (part.steps.length !== ticks) part.steps = new Array(ticks).fill(false);
     for (const note of notes){
       if (note.pitch !== DRUM_PITCH[part.id]) continue;
       if (Number.isInteger(note.tick)) part.steps[note.tick] = true;
@@ -448,7 +449,7 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   return {
     ...result, ...legacyInstrument(track.instrument, type), notes: Object.keys(events),
     velocities: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, note.velocity])),
-    noteLengths: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, clamp(note.duration, 0.025, steps * TICKS_PER_STEP)])),
+    noteLengths: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, Math.min(note.duration, steps * TICKS_PER_STEP)])),
     midiAutomation: fromControllers(track.clips, lastTick),
   };
 }
@@ -531,7 +532,7 @@ export function migrateV2ToV1(doc, v1Extras = null, options = {}){
   const extras = v1Extras?.baseline ? v1Extras : savedExtras.get(doc);
   const clampToLegacyMaxSteps = v1Extras?.clampToLegacyMaxSteps ?? options.clampToLegacyMaxSteps ?? true;
   const fullSteps = doc.transport.totalBars * DEFAULT_STEPS;
-  const steps = clampToLegacyMaxSteps ? Math.min(fullSteps, MAX_STEPS) : fullSteps;
+  const steps = clampToLegacyMaxSteps ? Math.min(fullSteps, LEGACY_V1_MAX_STEPS) : fullSteps;
   const resolveAudioAsset = v1Extras?.resolveAudioAsset ?? options.resolveAudioAsset;
   if (!extras) return decode(doc, steps, resolveAudioAsset);
   const original = structuredClone(extras.original);
