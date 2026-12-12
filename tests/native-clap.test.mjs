@@ -51,7 +51,7 @@ async function fixture(t) {
 
 const sample = (pcm, frame) => pcm.readIntLE(frame * 6, 3);
 
-async function startReferenceSession(t) {
+async function startNativeClient(t) {
   const { dir, plugin, request: { outputPath }, saveMap } = await fixture(t);
   const { call, request, send } = startClient(t, {
     MUSE_AUDIO_BACKEND: 'clap', LOCALAPPDATA: dir, TEMP: dir, TMP: dir,
@@ -60,6 +60,11 @@ async function startReferenceSession(t) {
     protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'native-test', version: '1' },
   });
   send({ method: 'notifications/initialized' });
+  return { call, request, dir, plugin, saveMap, outputPath };
+}
+
+async function startReferenceSession(t) {
+  const { call, request, dir, plugin, saveMap, outputPath } = await startNativeClient(t);
   const { tools } = await request('tools/list');
   const exporter = tools.find(tool => tool.name === 'audio_export');
   assert.deepEqual(exporter.inputSchema.properties.format.enum, ['wav24_48k', 'midi']);
@@ -156,6 +161,78 @@ test('MCP measures CLAP edits, recovers from host failure and restores identical
   assert.deepEqual(await call('audio_analyze_mix', {}), original);
   assert.equal(await exportHash(), originalHash);
   assert.deepEqual(await readdir(dir), files);
+});
+
+test('M5D: MCP edits and restores an eight-bar CLAP ensemble with matching stems', { timeout: 90000 }, async t => {
+  const { call, dir, outputPath, plugin, saveMap } = await startNativeClient(t);
+  await call('project_manage', { action: 'create', title: 'Four voices' });
+  await call('arrangement_set_structure', { totalBars: 8, initialBpm: 120 });
+  await call('master_set_chain', { gainDb: -6 });
+  const parts = [
+    ['Bass', 'bass', 0, [36]],
+    ['Chords', 'harmony_keys', -0.35, [48, 52, 55]],
+    ['Melody', 'lead', 0.25, [72]],
+    ['Harmony', 'harmony', 0.55, [64]],
+  ];
+  const ids = [];
+  for (const [name, role, pan, pitches] of parts) {
+    const { trackId } = await call('track_configure', {
+      action: 'add', name, role, kind: 'instrument', instrument: { patchId: 'basic-sine' },
+    });
+    ids.push(trackId);
+    await call('mixer_set_channel', { trackId, gainDb: -8, pan });
+    const notes = [0, 5, 7, 0, 0, 5, 7, 0].flatMap((transpose, bar) =>
+      pitches.map(pitch => ({ tick: bar * 3840, pitch: pitch + transpose, duration: 3360, velocity: 100 })));
+    await call('clip_write', { trackId, startBar: 1, endBar: 8, notes });
+  }
+  const analyze = (range = {}) => call('audio_analyze_mix', { ...range, includeStems: true });
+  const zipPath = join(dir, 'parts.zip');
+  const exportMix = () => call('audio_export', { outputPath, format });
+  const exportParts = () => call('audio_export', { outputPath: zipPath, format, stems: true });
+  const before = await analyze();
+  assert.deepEqual(before.range, { startBar: 1, endBar: 8, sampleRate: 48000, durationSec: 16 });
+  assert.deepEqual(before.stems.map(s => s.trackId), ids);
+  assert.deepEqual(before.stems.map(s => s.role), parts.map(p => p[1]));
+  assert.ok(before.stems.every(s => Number.isFinite(s.integratedLufs)));
+  const { snapshotId } = await call('project_manage', { action: 'snapshot' });
+  assert.equal((await exportMix()).bytes, 4608044);
+  const original = digest(await readFile(outputPath));
+  await call('mixer_set_channel', { trackId: ids[2], gainDb: -14, pan: -0.25 });
+  const edited = await analyze();
+  const comparison = await call('audio_ab_compare', { baselineSnapshotId: snapshotId });
+  assert.deepEqual(comparison.baseline.master, before.master);
+  assert.deepEqual(comparison.current.master, edited.master);
+  assert.ok(comparison.delta.rmsDbfs < 0);
+  assert.ok(Math.abs(edited.stems[2].integratedLufs - before.stems[2].integratedLufs + 6) < 0.05);
+  for (const i of [0, 1, 3]) assert.deepEqual(edited.stems[i], before.stems[i]);
+
+  await call('mixer_set_channel', { trackId: ids[0], solo: true });
+  await call('mixer_set_channel', { trackId: ids[3], mute: true });
+  const solo = await analyze({ startBar: 3, endBar: 3 });
+  assert.deepEqual(solo.stems.map(s => s.trackId), ids.slice(0, 3));
+  assert.ok(Math.abs(solo.master.integratedLufs - solo.stems[0].integratedLufs + 6) < 0.05);
+  const exported = await exportParts();
+  assert.deepEqual(exported.stems.map(s => s.trackId), ids.slice(0, 3));
+  const zip = await readFile(zipPath);
+  const files = readStemArchive(zip);
+  assert.deepEqual([...files.keys()], ['1_Bass.wav', '2_Chords.wav', '3_Melody.wav']);
+  for (const wav of files.values()) assert.equal(wav.length, 4608044);
+  const melody = files.get('3_Melody.wav');
+  assert.ok(melody.readIntLE(44, 3) > melody.readIntLE(47, 3));
+  await exportMix();
+  assert.notEqual(digest(await readFile(outputPath)), original);
+  await call('project_manage', { action: 'restore', snapshotId });
+  await exportMix();
+  assert.equal(digest(await readFile(outputPath)), original);
+  assert.deepEqual(await analyze(), before);
+
+  await saveMap({ ...plugin, pluginId: 'org.muse-daw.test.missing' });
+  await assert.rejects(exportParts(), /CLAP host failed/);
+  assert.equal(digest(await readFile(zipPath)), digest(zip));
+  await saveMap(plugin);
+  assert.deepEqual((await exportParts()).stems.map(s => s.trackId), ids);
+  assert.equal(readStemArchive(await readFile(zipPath)).size, 4);
+  assert.ok(!(await readdir(dir)).some(name => name.startsWith('muse-clap-') || name.endsWith('.tmp')));
 });
 
 test('native CLAP renders sample-accurate deterministic 440 Hz stereo PCM', async t => {
