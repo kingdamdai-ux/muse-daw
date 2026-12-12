@@ -12,7 +12,7 @@ import { analyzeClapRender } from '../mcp/backends/clap-analysis.mjs';
 import { SessionStore } from '../mcp/session-store.mjs';
 import { createToolHandler } from '../mcp/tools/index.mjs';
 import { clapToolSchemas } from '../mcp/tools/schemas.mjs';
-import { prepareClapRender } from '../mcp/backends/clap-render.mjs';
+import { prepareClapRender, selectClapTracks } from '../mcp/backends/clap-render.mjs';
 
 const mockHost = fileURLToPath(new URL('./fixtures/mock-clap-host.mjs', import.meta.url));
 const sha256 = data => createHash('sha256').update(data).digest('hex');
@@ -82,9 +82,10 @@ test('CLAP only accepts the supported full-song render subset', () => {
     [p => p.transport.initialTimeSignature = [3, 4], /4\/4/],
     [p => p.transport.swing = 0.1, /swing/],
     [p => p.transport.tempoMap.push({ tick: 500, bpm: 110, curve: 'step' }), /120 BPM/],
-    [p => p.tracks.push(track), /one instrument/],
+    [p => p.tracks.push(track), /unique track IDs/],
+    [p => p.tracks = [], /instrument tracks/],
     [p => p.master.maximizer = { enabled: true }, /master DSP/],
-    [(_, t) => t.channel.pan = 0.3, /centered/],
+    [(_, t) => t.channel.pan = 1.1, /range/],
     [(_, t) => t.channel.sends.push({ busId: 'aux', gainDb: 0 }), /sends/],
     [(_, t) => t.channel.eq.enabled = true, /track DSP/],
     [(_, t) => t.automation = { pan: { points: [{ tick: 1, value: 0.1 }] } }, /automation/],
@@ -98,6 +99,34 @@ test('CLAP only accepts the supported full-song render subset', () => {
     change(copy, copy.tracks[0]);
     assert.throws(() => prepareClapRender({ project: copy, format }), message);
   }
+});
+
+test('CLAP v2 isolates eight event lists and separates solo from stem selection', async t => {
+  const { backend, request } = await fixture(t);
+  const { tracks } = request.project;
+  assert.equal(prepareClapRender(request).version, 1);
+  for (let i = 1; i < 8; i++) tracks.push({ ...structuredClone(tracks[0]), id: 'track-' + i });
+  Object.assign(tracks[0].channel, { solo: true, pan: -1 });
+  Object.assign(tracks[1].channel, { mute: true, solo: true });
+  const original = structuredClone(request);
+  const plan = prepareClapRender(request);
+  assert.equal(plan.version, 2);
+  assert.equal(plan.tracks.length, 8);
+  assert.ok(plan.tracks.every(t => t.events[0].noteId === 0 && t.events[0].frame === 2525));
+  assert.deepEqual(plan.tracks.map(t => t.inMix), [true, false, false, false, false, false, false, false]);
+  assert.deepEqual(selectClapTracks(tracks).map(t => t.inStems), [true, false, true, true, true, true, true, true]);
+  const adapter = backend();
+  await adapter.renderExport(request);
+  const wav = await readFile(request.outputPath);
+  assert.equal(wav.readIntLE(44 + 2525 * 6, 3), Math.round(2097152 * Math.SQRT2));
+  assert.equal(wav.readIntLE(47 + 2525 * 6, 3), 0);
+  assert.deepEqual(request, original);
+  tracks[0].channel.mute = true;
+  assert.ok(selectClapTracks(tracks).every(t => !t.inMix));
+  tracks[1].instrument.patchId = 'unsupported';
+  assert.throws(() => prepareClapRender(request), /basic-sine/);
+  tracks.push({ ...tracks[0], id: 'ninth' });
+  assert.throws(() => prepareClapRender(request), /instrument tracks/);
 });
 
 test('CLAP catalog stays public and verifies the configured file on each resolution', async t => {
