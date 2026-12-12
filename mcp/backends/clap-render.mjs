@@ -74,7 +74,7 @@ function prepareTrack(project, track, totalTicks, inMix) {
 export function prepareClapRender({ project, format, startBar = 1, endBar, stems = false }) {
   const { transport, tracks, master } = validateProjectV2(project);
   const { initialBpm, initialTimeSignature, totalBars, swing, tempoMap, timeSignatures } = transport;
-  requireSupport(format === 'wav24_48k' && !stems, 'wav24_48k without stems');
+  requireSupport(format === 'wav24_48k', 'wav24_48k');
   requireSupport(startBar === 1 && (endBar === undefined || endBar === totalBars), 'the full song');
   requireSupport(totalBars <= 8 && initialTimeSignature.join('/') === '4/4' &&
     !timeSignatures?.some(change => change.numerator !== 4 || change.denominator !== 4), '1–8 bars of 4/4');
@@ -88,7 +88,7 @@ export function prepareClapRender({ project, format, startBar = 1, endBar, stems
   const channels = tracks.map((track, i) => prepareTrack(project, track, totalTicks, selection[i].inMix));
   const common = { sampleRate, blockSize: 512, frames: totalTicks * framesPerTick, masterGainDb: master.gainDb };
   const [first] = channels;
-  if (channels.length === 1 && first.inMix && first.pan === 0) {
+  if (!stems && channels.length === 1 && first.inMix && first.pan === 0) {
     return { version: 1, ...common, trackGainDb: first.trackGainDb, events: first.events };
   }
   return { version: 2, ...common, tracks: channels };

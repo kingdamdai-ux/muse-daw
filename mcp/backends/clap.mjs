@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AudioBackendAdapter, PatchResolver } from './backend-interface.mjs';
 import { analyzeClapRender } from './clap-analysis.mjs';
-import { prepareClapRender, referencePatch } from './clap-render.mjs';
+import { prepareClapRender, referencePatch, selectClapTracks } from './clap-render.mjs';
+import { finishZip, zipEntry } from '../../src/audio/stem-zip.js';
 
 const hostPath = fileURLToPath(new URL('../../tools/native/build/Release/muse-clap-host.exe', import.meta.url));
 
@@ -98,6 +100,22 @@ async function verifyWav(path, { frames, sampleRate }) {
   }
 }
 
+async function writeStemZip(path, stems) {
+  const files = [], directory = [];
+  let offset = 0;
+  for (const [index, stem] of stems.entries()) {
+    const name = stem.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
+    const wav = new Blob([await readFile(stem.path)]);
+    const entry = await zipEntry(`${index + 1}_${name}.wav`, wav, offset);
+    files.push(entry.file);
+    directory.push(entry.directory);
+    offset += entry.file.size;
+  }
+  const zip = finishZip(files, directory, offset);
+  await writeFile(path, zip.stream(), { flag: 'wx' });
+  return zip.size;
+}
+
 export class ClapBackend extends AudioBackendAdapter {
   #command;
   #timeoutMs;
@@ -139,20 +157,51 @@ export class ClapBackend extends AudioBackendAdapter {
     const plan = prepareClapRender(options);
     const plugin = await this.patchResolver.resolve(project.tracks[0].instrument);
     await this.patchResolver.checkOutputPath(outputPath, plugin.path, this.#command[0]);
-    if (this.#disposed) throw new Error('CLAP backend disposed');
     const temporaryPath = resolve(outputPath) + '.' + randomUUID() + '.tmp';
     try {
-      const result = await this.#runHost({ ...plan, plugin, outputPath: temporaryPath });
-      if (result?.version !== plan.version || result.pluginId !== plugin.pluginId || result.frames !== plan.frames) {
-        throw new Error('Unexpected CLAP host response');
+      let metadata;
+      if (options.stems) {
+        const dir = await mkdtemp(join(tmpdir(), 'muse-clap-'));
+        try {
+          const { stems } = await this.#renderFiles(project, plan, plugin, join(dir, 'master.wav'), dir);
+          const bytes = await writeStemZip(temporaryPath, stems);
+          metadata = { bytes, stems: stems.map(({ trackId, name }) => ({ trackId, name })) };
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      } else {
+        const { bytes } = await this.#renderFiles(project, plan, plugin, temporaryPath);
+        metadata = { bytes };
       }
-      const bytes = await verifyWav(temporaryPath, plan);
       if (this.#disposed) throw new Error('CLAP backend disposed');
       await rename(temporaryPath, outputPath);
-      return { outputPath, format, bytes, sampleRate: plan.sampleRate };
+      return { outputPath, format, sampleRate: plan.sampleRate, ...metadata };
     } finally {
       await rm(temporaryPath, { force: true });
     }
+  }
+
+  async #renderFiles(project, plan, plugin, outputPath, stemDir) {
+    const stems = [];
+    if (stemDir) {
+      const selection = selectClapTracks(project.tracks);
+      for (const [index, track] of project.tracks.entries()) {
+        if (!selection[index].inStems) continue;
+        // Only numbered paths in the private directory are passed to the host.
+        const path = join(stemDir, `track-${index}.wav`);
+        plan.tracks[index].stemPath = path;
+        stems.push({ trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
+      }
+      if (!stems.length) throw new Error('No unmuted tracks for CLAP stems');
+    }
+    if (this.#disposed) throw new Error('CLAP backend disposed');
+    const result = await this.#runHost({ ...plan, plugin, outputPath });
+    if (result?.version !== plan.version || result.pluginId !== plugin.pluginId || result.frames !== plan.frames) {
+      throw new Error('Unexpected CLAP host response');
+    }
+    const bytes = await verifyWav(outputPath, plan);
+    for (const stem of stems) await verifyWav(stem.path, plan);
+    return { bytes, sampleRate: plan.sampleRate, stems };
   }
 
   // One UTF-8 JSON request on stdin: render plan + plugin + temporary outputPath.

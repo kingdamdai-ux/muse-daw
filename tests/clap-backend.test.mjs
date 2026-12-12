@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
+import { readStemArchive } from './stem-archive.mjs';
 import { ClapBackend } from '../mcp/backends/clap.mjs';
 import { analyzeClapRender } from '../mcp/backends/clap-analysis.mjs';
 import { SessionStore } from '../mcp/session-store.mjs';
@@ -72,7 +73,7 @@ test('CLAP only accepts the supported full-song render subset', () => {
   project.buses = [];
   assert.equal(prepareClapRender({ project, format }).frames, 768000);
   for (const [options, message] of [
-    [{ stems: true }, /stems/], [{ format: 'wav16' }, /wav24/],
+    [{ format: 'wav16' }, /wav24/],
     [{ startBar: 2 }, /full song/], [{ endBar: 7 }, /full song/],
   ]) assert.throws(() => prepareClapRender({ project, format, ...options }), message);
 
@@ -264,6 +265,40 @@ test('CLAP MCP tools compare the common range and leave the editing session inta
   await assert.rejects(call('audio_analyze_mix', { includeMasking: true }), /includeMasking/);
   await assert.rejects(call('audio_analyze_mix', { includeStems: true }), /includeStems/);
   assert.deepEqual(store.session.getProject(), edited);
+});
+
+test('CLAP stem ZIP keeps unmuted tracks in order, even with solo and duplicate names', async t => {
+  const { backend, request, dir, plugin } = await fixture(t);
+  const { tracks, master } = request.project;
+  const [lead] = tracks;
+  lead.name = '伴奏/音:*?';
+  tracks.push({ ...structuredClone(lead), id: 'muted' }, { ...structuredClone(lead), id: 'other' });
+  tracks[1].channel.mute = true;
+  lead.channel.solo = true;
+  Object.assign(tracks[2].channel, { gainDb: -6, pan: 1 });
+  master.gainDb = -12;
+  const outputPath = join(dir, 'stems.zip');
+  const options = { ...request, outputPath, stems: true };
+  const adapter = backend();
+  const result = await adapter.renderExport(options);
+  const zip = await readFile(outputPath);
+  assert.equal(zip.length, result.bytes);
+  assert.deepEqual(result.stems, [{ trackId: 'lead', name: lead.name }, { trackId: 'other', name: lead.name }]);
+  const entries = readStemArchive(zip);
+  assert.deepEqual([...entries.keys()], ['1_伴奏_音___.wav', '2_伴奏_音___.wav']);
+  const [a, b] = entries.values();
+  assert.equal(a.length, 576044);
+  assert.equal(b.length, a.length);
+  const offset = 44 + 6 * 2525;
+  assert.equal(a.readIntLE(offset, 3), 2097152);
+  assert.equal(b.readIntLE(offset, 3), 0);
+  assert.equal(b.readIntLE(offset + 3, 3), Math.round(2097152 * Math.SQRT2 * 10 ** (-6 / 20)));
+  await assert.rejects(adapter.renderExport({ ...options, outputPath: plugin.path }), /CLAP input/);
+  await assert.rejects(backend('bad-stem').renderExport(options), /host WAV/);
+  for (const track of tracks) track.channel.mute = true;
+  await assert.rejects(adapter.renderExport(options), /No unmuted/);
+  assert.equal(sha256(await readFile(outputPath)), sha256(zip));
+  assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
 });
 
 test('CLAP WAV export cannot replace its own inputs', async t => {
