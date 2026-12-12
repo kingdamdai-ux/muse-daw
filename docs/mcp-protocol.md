@@ -49,6 +49,8 @@
 
 `bus_configure` で `kind: "aux"` を選び、`inserts` に `{ "id": "room", "type": "reverb", "enabled": true, "preset": "fdn-room" }` を設定すると、共有リバーブにFDNを使用します。調整値は `decaySec`（0.2〜8 秒、既定1.6）、`dampingHz`（1000〜12000 Hz、既定6000）、`preDelayMs`（0〜120 ms、既定20）です。既存のトラックセンドで残響を加え、バスの `gainDb` と `mute` で戻りを調整します。
 
+`type: "dynamic-eq"` は1バンドの動的ピーキングカットです。調整値は `frequencyHz`（20〜18000 Hz、既定250）、`q`（0.2〜12、既定1.4）、`thresholdDb`（−60〜0 dBFS、既定−24）、`maxCutDb`（0〜18 dB、既定6）、`attackMs`（0.1〜100 ms、既定10）、`releaseMs`（10〜1000 ms、既定120）です。
+
 ### 2.5 レンダリング・客観音響解析（Render & Objective Ear）
 
 | ツール名 | 主な引数 | 戻り値・役割 |

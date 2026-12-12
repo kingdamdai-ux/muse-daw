@@ -3,6 +3,7 @@ import test from 'node:test';
 import { amplitudeDb, compressorGainDb, createCompressor } from '../src/audio/dsp/dynamics.js';
 import { createTransientShaper } from '../src/audio/dsp/transient-shaper.js';
 import { createFdnRoom, fdnTailSeconds } from '../src/audio/dsp/fdn-room.js';
+import { createDynamicEq } from '../src/audio/dsp/dynamic-eq.js';
 import { ProjectSession } from '../src/core/commands.js';
 import { normalizeEffectParams } from '../src/core/effect-params.js';
 
@@ -107,4 +108,25 @@ test('FDN impulse has the configured predelay, a stereo tail and stable decay', 
   assert.ok(energyAfter(long[0], 2) < 1e-4);
   assert.ok(energyAfter(long[0], 0) < 10);
   assert.ok(fdnTailSeconds({ decaySec: 2.4, preDelayMs: 30 }) > 3.6);
+});
+
+test('dynamic EQ respects threshold and cut limit while preserving an off-band tone', () => {
+  const sampleRate = 48000;
+  const frames = sampleRate;
+  const output = new Float32Array(frames);
+  const sine = (frequency, frame) => Math.sin(2 * Math.PI * frequency * frame / sampleRate);
+  const params = normalizeEffectParams('dynamic-eq', { frequencyHz: 1000, q: 4, thresholdDb: -30 });
+  const weak = Float32Array.from(output, (_, frame) => 0.002 * sine(1000, frame));
+  createDynamicEq(sampleRate, params)([weak], [output]);
+  assert.deepEqual(output, weak);
+
+  const signal = Float32Array.from(output, (_, frame) => 0.25 * sine(1000, frame) + 0.125 * sine(5000, frame));
+  createDynamicEq(sampleRate, params)([signal], [output]);
+  function amplitudeAt(frequency) {
+    let sum = 0;
+    for (let frame = frames / 2; frame < frames; frame++) sum += output[frame] * sine(frequency, frame);
+    return 4 * sum / frames;
+  }
+  assert.ok(Math.abs(amplitudeDb(amplitudeAt(1000) / 0.25) + 6) < 0.15);
+  assert.ok(Math.abs(amplitudeDb(amplitudeAt(5000) / 0.125)) < 0.15);
 });

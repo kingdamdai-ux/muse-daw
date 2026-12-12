@@ -14,6 +14,14 @@ const effects = {
     attackDb: [0, -12, 12],
     sustainDb: [0, -12, 12],
   },
+  'dynamic-eq': {
+    frequencyHz: [250, 20, 18000],
+    q: [1.4, 0.2, 12],
+    thresholdDb: [-24, -60, 0],
+    maxCutDb: [6, 0, 18],
+    attackMs: [10, 0.1, 100],
+    releaseMs: [120, 10, 1000],
+  },
   [FDN_ROOM]: {
     decaySec: [1.6, 0.2, 8],
     dampingHz: [6000, 1000, 12000],

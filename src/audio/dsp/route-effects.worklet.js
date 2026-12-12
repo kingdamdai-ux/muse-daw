@@ -1,9 +1,11 @@
 import { createCompressor } from './dynamics.js';
 import { createTransientShaper } from './transient-shaper.js';
 import { createFdnRoom } from './fdn-room.js';
+import { createDynamicEq } from './dynamic-eq.js';
 
 const processors = {
   'vca-compressor': createCompressor, 'transient-shaper': createTransientShaper, 'fdn-room': createFdnRoom,
+  'dynamic-eq': createDynamicEq,
 };
 
 class RouteEffectProcessor extends AudioWorkletProcessor {
