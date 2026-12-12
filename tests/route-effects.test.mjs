@@ -47,6 +47,9 @@ test('unity VCA settings preserve samples and drive softens large peaks', () => 
   createCompressor(48000, normalizeEffectParams('vca-compressor', { ratio: 1, driveDb: 6 }))([input], [output]);
   assert.ok(output[4] < input[4]);
   assert.equal(output[0], -output[4]);
+  createCompressor(48000, normalizeEffectParams('vca-compressor', { ratio: 1, driveDb: 12 }))([input], [output]);
+  assert.ok(output[4] > 0.8 && output[4] < 1, `Expected 12 dB drive ceiling near -1 dBFS, got ${output[4]}`);
+  assert.ok(output[3] > input[3], 'Expected 12 dB drive to add body density on mid-level samples');
 });
 
 test('invalid VCA params identify the effect and roll back a whole batch', () => {

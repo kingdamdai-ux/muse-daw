@@ -1,8 +1,10 @@
-import { DEFAULT_STEPS, TICKS_PER_STEP } from '../core/constants.js';
+import { DEFAULT_STEPS, DRUM_PITCH, TICKS_PER_STEP } from '../core/constants.js';
 import { isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
+import { findRouteAPatch } from '../core/patch-catalog.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
 import { secondsBetweenTicks } from '../core/timeline.js';
 import { buildMixAnalysisReport } from './analysis/report.js';
+import { createMaskingAnalysis } from './analysis/masking.js';
 import { prepareTrackEffects } from './dsp/route-effects.js';
 import { prepareRouteAPatches, prepareRouteAReverb } from './instruments/route-a-patches.js';
 import {
@@ -36,7 +38,7 @@ async function toLegacyProject(project){
   });
 }
 
-async function renderRange({ project, startBar = 1, endBar, includeStems, wavFormat, onStem }){
+async function renderRange({ project, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
   const source = await toLegacyProject(project);
   const stepCount = source?.stepCount ?? DEFAULT_STEPS;
   if (!Number.isInteger(stepCount) || stepCount < 1 || !Number.isFinite(source?.bpm) || source.bpm <= 0){
@@ -57,11 +59,28 @@ async function renderRange({ project, startBar = 1, endBar, includeStems, wavFor
     tracks: restoreProjectTracks(source, stepCount),
   };
   if (isProjectV2(project)) {
+    const sampleRate = wavSampleRate(audioProject);
     const [instrumentPatches, reverb] = await Promise.all([
-      prepareRouteAPatches(project, audioProject.tracks),
-      prepareRouteAReverb(project, wavSampleRate(audioProject)),
+      prepareRouteAPatches(project, audioProject.tracks, sampleRate),
+      prepareRouteAReverb(project, sampleRate),
     ]);
     const trackEffects = prepareTrackEffects(project, audioProject.tracks);
+    for (const [index, track] of project.tracks.entries()) {
+      const sidechain = track.channel.sidechain;
+      if (!sidechain) continue;
+      const triggerIndex = project.tracks.findIndex(item => item.id === sidechain.sourceTrackId);
+      if (triggerIndex < 0 || triggerIndex === index) continue;
+      const sourceTrack = project.tracks[triggerIndex];
+      if (sourceTrack.kind !== 'instrument') continue;
+      const triggerPatch = findRouteAPatch(sourceTrack.instrument.patchId);
+      audioProject.tracks[index].sidechain = {
+        enabled: sidechain.enabled ?? false,
+        trigger: triggerIndex,
+        depth: Math.round(sidechain.depthPct ?? 0),
+        release: Math.round(sidechain.releaseMs ?? 100),
+        triggerPitch: triggerPatch?.kind === 'drum' ? DRUM_PITCH.kick : null,
+      };
+    }
     Object.assign(audioProject, { instrumentPatches, trackEffects }, reverb);
   }
   await prepareProjectAudio(audioProject);
@@ -86,7 +105,24 @@ async function renderRange({ project, startBar = 1, endBar, includeStems, wavFor
       });
     }
   }
-  return { buffer, startBar, endBar, arrangementSeconds };
+  let masking;
+  if (includeMasking) {
+    const analysis = createMaskingAnalysis(buffer.sampleRate, arrangementSeconds);
+    const selected = tracks.filter(track => !track.frozen);
+    if (selected.length >= 2) {
+      for (const track of selected) {
+        const index = audioProject.tracks.indexOf(track);
+        const original = project.tracks?.[index];
+        const rendered = await renderWav(audioProject, [track], arrangementSeconds, 'masking', range, tracks);
+        analysis.addStem({
+          trackId: original?.id ?? `track-${index + 1}`, name: track.name,
+          role: original?.role ?? track.type, channels: channels(rendered),
+        });
+      }
+    }
+    masking = analysis.report();
+  }
+  return { buffer, startBar, endBar, arrangementSeconds, masking };
 }
 
 /** Return the master and optional stems as AudioBuffers and WAV Blobs. Bars are one-based and inclusive. */
@@ -105,14 +141,14 @@ function channels(buffer){
 }
 
 /** Render the requested bars and return the M2-2 analysis report. */
-export async function analyzeProject({ project, startBar, endBar, includeStems = true }){
+export async function analyzeProject({ project, startBar, endBar, includeStems = true, includeMasking = false }){
   const stems = [];
   const result = await renderRange({
-    project, startBar, endBar, includeStems,
+    project, startBar, endBar, includeStems, includeMasking,
     wavFormat: 'pcm24',
     onStem({ buffer, ...stem }){ stems.push({ ...stem, channels: channels(buffer) }); },
   });
-  return buildMixAnalysisReport({
+  const report = await buildMixAnalysisReport({
     masterChannels: channels(result.buffer),
     sampleRate: result.buffer.sampleRate,
     startBar: result.startBar,
@@ -120,4 +156,6 @@ export async function analyzeProject({ project, startBar, endBar, includeStems =
     arrangementSeconds: result.arrangementSeconds,
     stems,
   });
+  if (includeMasking) report.masking = result.masking;
+  return report;
 }

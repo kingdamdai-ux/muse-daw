@@ -42,7 +42,7 @@ Enforce one-way dependencies across the 4 layers:
 
 - **Time Resolution (`960 PPQN`)**: `MuseProject IR v2` uses `ppqn: 960` (`V2_PPQN = 960`), which is an exact `80x` integer multiple of legacy V1 (`TICKS_PER_BEAT = 12`). Never introduce rounding errors when converting V1 ticks (`v1Tick * 80`).
 - **No Premature `bindings.native`**: Do NOT add native plugin paths, VST3/CLAP binary chunks, or `bindings.native` fields to `MuseProject IR v2`. Tracks hold engine-agnostic `instrument: { patchId, assetId?, articulation?, params? }`, resolved at render time by each backend's `PatchResolver`.
-- **No Heuristic Frequency Masking Warnings Yet**: In Milestone 2 and Milestone 3, audio analysis (`src/audio/analysis/*` and MCP `audio_analyze_mix`) must ONLY report deterministic, objective metrics (ITU-R BS.1770-4 LUFS, 4x FIR True Peak, Sample Peak, RMS, Crest Factor, DC offset, silence/clipping findings, stereo phase correlation, low-band side energy, and 7-band RMS). Psychoacoustic inter-track masking heuristics are deferred to Phase 4.
+- **Objective Audio Analysis First (Opt-in Masking)**: By default (`includeMasking: false`), `audio_analyze_mix` reports strictly deterministic, objective metrics (ITU-R BS.1770-4 LUFS, 4x FIR True Peak, Sample Peak, RMS, Crest Factor, DC offset, silence/clipping findings, stereo phase correlation, low-band side energy, and 7-band RMS). Time-windowed ERB inter-track masking (`src/audio/analysis/masking.js`) is strictly opt-in (`includeMasking: true`) as diagnostic candidates and must never auto-mutate mix settings.
 - **Small, Focused Changes**: Keep PRs scoped to a single Issue (`M2-1`, `M2-2`, etc.), add unit tests in `tests/*.test.mjs` (`node:test` + `node:assert/strict`), and ensure existing tests stay green.
 
 ---

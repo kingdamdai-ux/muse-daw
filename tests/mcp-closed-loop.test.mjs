@@ -128,6 +128,47 @@ test('M4: MCP VCA survives save/load and affects the master and stem WAV', { tim
   });
 });
 
+test('M4: MCP masking uses dry stems over the requested arrangement', { timeout: 65000 }, async t => {
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create' });
+  const instrument = { patchId: 'wasm-fm-keys', params: { modulationIndex: 0, releaseMs: 15 } };
+  const { trackId: lead } = await call('track_configure', { action: 'add', instrument, name: 'Lead' });
+  const { trackId: harmony } = await call('track_configure', { action: 'add', instrument, name: 'Harmony' });
+  const { trackId: drums } = await call('track_configure', {
+    action: 'add', instrument: { patchId: 'sfz-acoustic-kit' }, name: 'Late kit',
+  });
+  for (const [trackId, tick, duration, pitch] of [[lead, 0, 1440, 69], [harmony, 480, 960, 69], [drums, 2880, 240, 38]]) {
+    await call('clip_write', {
+      trackId, startBar: 1, endBar: 1, notes: [{ tick, duration, pitch, velocity: 100 }],
+    });
+  }
+  const { busId } = await call('bus_configure', { kind: 'aux',
+    inserts: [{ id: 'room', type: 'reverb', enabled: true, preset: 'fdn-room', params: { decaySec: 4 } }] });
+  for (const trackId of [lead, harmony]) {
+    await call('mixer_set_channel', { trackId, sends: [{ busId, gainDb: 0 }] });
+  }
+  let ordinary;
+  try {
+    ordinary = await call('audio_analyze_mix', { includeStems: false });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    t.skip(error.message);
+    return;
+  }
+  assert.equal(ordinary.masking, undefined);
+  const wet = await call('audio_analyze_mix', { includeMasking: true, includeStems: false });
+  assert.deepEqual(wet.stems, []);
+  assert.equal(Object.keys(wet.master.bandRmsDbfs).length, 7);
+  assert.ok(wet.masking.findings.some(item => item.lowHz <= 440 && item.highHz > 440 &&
+    item.tracks.some(track => track.trackId === lead) && item.tracks.some(track => track.trackId === harmony)));
+  assert.ok(wet.masking.findings.every(item => item.endSec <= 0.9 &&
+    item.tracks.every(track => track.trackId !== drums)));
+  await call('bus_configure', { busId, mute: true });
+  const dry = await call('audio_analyze_mix', { includeMasking: true, includeStems: false });
+  assert.ok(wet.range.durationSec > dry.range.durationSec);
+  assert.deepEqual(wet.masking, dry.masking);
+});
+
 function tonePower(wav, frequency, start, count) {
   let real = 0, imaginary = 0;
   for (let frame = 0; frame < count; frame++) {
@@ -258,6 +299,50 @@ test('MCP renders SFZ velocity layers to master and stems', { timeout: 60000 }, 
     const muted = await readFile(mutedPath);
     assert.ok(muted.length < wet.length);
     assert.ok(muted.subarray(44 + 48000 * 2 * 6).every(byte => byte === 0));
+  });
+
+  await t.test('sfz-acoustic-kit kick triggers sidechain ducking on bass while hi-hat does not', async () => {
+    await call('project_manage', { action: 'create' });
+    const { trackId: drumId } = await call('track_configure', {
+      action: 'add', kind: 'instrument', instrument: { patchId: 'sfz-acoustic-kit' },
+    });
+    const { trackId: bassId } = await call('track_configure', {
+      action: 'add', kind: 'instrument', instrument: { patchId: 'synth-bass' },
+    });
+    // Four-on-the-floor kick (36) against sustained bass across bar 1
+    await call('clip_write', {
+      trackId: drumId, startBar: 1, endBar: 1,
+      notes: [1, 2, 3, 4].map(beat => ({ bar: 1, beat, pitch: 36, velocity: 110, durationBeats: 0.25 })),
+    });
+    await call('clip_write', {
+      trackId: bassId, startBar: 1, endBar: 1,
+      notes: [{ bar: 1, beat: 1, pitch: 36, velocity: 100, durationBeats: 4 }],
+    });
+    const withoutDuck = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: true });
+    const bassBefore = withoutDuck.stems.find(s => s.trackId === bassId);
+
+    await call('mixer_set_channel', {
+      trackId: bassId,
+      sidechain: { enabled: true, sourceTrackId: drumId, depthPct: 95, releaseMs: 450 },
+    });
+    const withKickDuck = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: true });
+    const bassAfterKick = withKickDuck.stems.find(s => s.trackId === bassId);
+    assert.ok(
+      bassAfterKick.integratedLufs < bassBefore.integratedLufs - 3.0,
+      `Expected sfz-acoustic-kit kick to duck bass stem LUFS (${bassBefore.integratedLufs} -> ${bassAfterKick.integratedLufs})`
+    );
+
+    // Replace four-on-the-floor kick with hi-hat (42) only: bass stem must NOT be ducked
+    await call('clip_write', {
+      trackId: drumId, startBar: 1, endBar: 1, mode: 'replace_range',
+      notes: [1, 2, 3, 4].map(beat => ({ bar: 1, beat, pitch: 42, velocity: 110, durationBeats: 0.25 })),
+    });
+    const withHatOnly = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: true });
+    const bassAfterHat = withHatOnly.stems.find(s => s.trackId === bassId);
+    assert.ok(
+      Math.abs(bassAfterHat.integratedLufs - bassBefore.integratedLufs) < 0.05,
+      `Expected hi-hat alone NOT to duck bass stem (${bassBefore.integratedLufs} vs ${bassAfterHat.integratedLufs})`
+    );
   });
 });
 

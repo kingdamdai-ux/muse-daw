@@ -146,7 +146,7 @@ export function createSfzPatch(regions) {
       return (destination, midi, time, duration, velocity, controls) => {
         voices = voices.filter(({ voice }) => voice.end > time);
         const attacks = select(midi, velocity, 'attack');
-        const groups = new Set(attacks.map(region => region.group).filter(Boolean));
+        const groups = new Set(attacks.map(region => region.group).filter(group => group !== undefined));
         voices = voices.filter(({ offBy, voice }) => {
           if (!groups.has(offBy) || voice.time >= time) return true;
           voice.choke(time);
@@ -154,7 +154,7 @@ export function createSfzPatch(regions) {
         });
         for (const region of attacks) {
           const voice = playRegion(context, destination, region, midi, time, duration, velocity, controls);
-          if (region.off_by) voices.push({ offBy: region.off_by, voice });
+          if (region.off_by !== undefined) voices.push({ offBy: region.off_by, voice });
         }
         if (attacks.length && duration !== null) {
           for (const region of select(midi, velocity, 'release')) {

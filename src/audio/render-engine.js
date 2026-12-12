@@ -761,6 +761,7 @@ function usesMasterBus(project, routing){
 }
 
 function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = false, renderPlugins = null, hooks = {}){
+  const masking = routing === 'masking';
   const instrumentPlayers = new Map();
   for (const [track, patch] of project.instrumentPatches ?? []) {
     if (project.tracks.includes(track)) instrumentPlayers.set(track, patch.createPlayer(c));
@@ -782,7 +783,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   var mix = c.createGain();
   var masterMeter = null;
   var mixMonitor, referenceMonitor, referenceLevel;
-  var masterQuality = (routing === 'freeze' || routing === 'analysis') ? null : createQualityChain(c);
+  var masterQuality = (routing === 'freeze' || routing === 'analysis' || masking) ? null : createQualityChain(c);
   if (masterQuality) mix.connect(masterQuality.input);
   var masterSource = masterQuality?.output ?? mix;
   if (bypassMaster) masterSource.connect(c.destination);
@@ -834,7 +835,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   damp.connect(delayWet); delayWet.connect(mix);
   delay.connect(legacyDelayWet); legacyDelayWet.connect(mix);
 
-  var verb = project.fdnReverb
+  var verb = project.fdnReverb && !masking
     ? createRouteEffectNode(c, project.fdnReverb, reportRouteEffectError)
     : c.createConvolver();
   var reverbPreset;
@@ -845,8 +846,8 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   var inputs = new Map();
   var channels = new Map();
   var folderBuses = new Map();
-  var folderRouting = routing === 'mix' || routing === 'stem';
-  var outputDestinations = { dry: mix, reverbSend: verb, delaySend: delayInput };
+  var folderRouting = routing === 'mix' || routing === 'stem' || masking;
+  var outputDestinations = masking ? { dry: mix } : { dry: mix, reverbSend: verb, delaySend: delayInput };
   var duckSources = new Set();
   var spectrum = withMeters ? c.createAnalyser() : null;
   var spectrumSource = null;
@@ -908,7 +909,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         channel.destinations[key] = destination;
       }
       route('dry', channel.output);
-      if (channel.sends) SEND_KEYS.forEach(key => route(key, channel.sends[key]));
+      if (!masking && channel.sends) SEND_KEYS.forEach(key => route(key, channel.sends[key]));
     });
     folderBuses.forEach(function(buses, folder){
       if (active.has(folder)) return;
@@ -1197,6 +1198,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   }
 
   function applyFx(){
+    if (masking) return;
     if (!project.fdnReverb && reverbPreset !== project.reverbPreset){
       reverbPreset = project.reverbPreset;
       verb.buffer = project.reverbImpulse ?? impulseResponse(c, reverbPreset);
@@ -1526,36 +1528,56 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
     if (!settings?.enabled || !settings.depth) return;
     var trigger = project.tracks[settings.trigger];
     if (!sources.has(trigger) || trackFolder(trigger, project)?.vol === 0 || (trigger.frozen && tick >= trigger.frozen.stepCount * TICKS_PER_STEP)) return;
-    if (!hits.has(trigger)){
+    var isLegacyTrigger = trigger.type === 'drum' || trigger.type === 'sample';
+    var hitKey = isLegacyTrigger ? trigger : settings.trigger + ':' + (settings.triggerPitch ?? 'any');
+    if (!hits.has(hitKey)){
       var volumePoints = !trigger.frozen && project.automationEnabled && trigger.automation.vol;
       var volume = volumePoints ? automationValue(volumePoints, tick) : trigger.vol;
       if (volume === 0 && (!trigger.frozen || trigger.freezeFader > 0)){
-        hits.set(trigger, []);
+        hits.set(hitKey, []);
         return;
       }
-      var positions = [];
-      var key = trigger.type === 'drum' ? 'kick' : 'sample';
-      if (key === 'kick'){
-        var kick = trigger.parts.find(function(part){ return part.id === 'kick'; });
-        if (partAudible(kick, hasPartSolo(trigger)) && kick.vol > 0){
-          var take = compTakeAt(trigger, tick);
-          var part = take ? clipPattern(trigger, take).parts[DRUMS.findIndex(drum => drum.id === 'kick')] : kick;
-          forEachDrumHitAtTick(part, tick, function(position){
-            if (drumStepTriggers(part, position, trigger.frozen ? 0 : pass)) positions.push(position);
+      if (isLegacyTrigger){
+        var positions = [];
+        var key = trigger.type === 'drum' ? 'kick' : 'sample';
+        if (key === 'kick'){
+          var kick = trigger.parts.find(function(part){ return part.id === 'kick'; });
+          if (partAudible(kick, hasPartSolo(trigger)) && kick.vol > 0){
+            var take = compTakeAt(trigger, tick);
+            var part = take ? clipPattern(trigger, take).parts[DRUMS.findIndex(drum => drum.id === 'kick')] : kick;
+            forEachDrumHitAtTick(part, tick, function(position){
+              if (drumStepTriggers(part, position, trigger.frozen ? 0 : pass)) positions.push(position);
+            });
+          }
+        } else {
+          Object.keys(trigger.hits).forEach(function(hit){
+            var position = Number(hit);
+            if (position >= tick && position < tick + 1) positions.push(position);
           });
         }
+        hits.set(hitKey, positions.map(function(position){
+          var shifted = groovePosition(project, trigger, key, position, firstTick, endTick);
+          return Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, shifted));
+        }));
       } else {
-        Object.keys(trigger.hits).forEach(function(hit){
-          var position = Number(hit);
-          if (position >= tick && position < tick + 1) positions.push(position);
-        });
+        var seen = new Set();
+        var events = [];
+        var pitchedTake = compTakeAt(trigger, tick);
+        var notes = pitchedTake ? clipPattern(trigger, pitchedTake).notes : trigger.notes;
+        forEachNote(trigger, function(midi, position){
+          if (position < tick || position >= tick + 1) return;
+          if (settings.triggerPitch !== null && settings.triggerPitch !== undefined && midi !== settings.triggerPitch) return;
+          if (seen.has(position)) return;
+          seen.add(position);
+          events.push({ midi, position });
+        }, notes);
+        hits.set(hitKey, events.map(function(event){
+          var shifted = groovePosition(project, trigger, event.midi, event.position, firstTick, endTick);
+          return Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, shifted));
+        }));
       }
-      hits.set(trigger, positions.map(function(position){
-        var shifted = groovePosition(project, trigger, key, position, firstTick, endTick);
-        return Math.max(c.currentTime, time + secondsBetweenTicks(project, tick, shifted));
-      }));
     }
-    hits.get(trigger).forEach(function(hitTime){ g.triggerDuck(target, hitTime); });
+    hits.get(hitKey).forEach(function(hitTime){ g.triggerDuck(target, hitTime); });
   });
 }
 
@@ -2677,14 +2699,15 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var settings = project.mastering ?? DEFAULT_MASTERING;
   var useMaximizer = usesMasterBus(project, routing) && settings.maximizer.enabled;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
-  var audioProject = routing === 'stem' || useMaximizer ? {
+  const separateTrack = routing === 'stem' || routing === 'masking';
+  var audioProject = separateTrack || useMaximizer ? {
     ...project,
-    tracks: routing === 'stem' ? tracks : project.tracks,
+    tracks: separateTrack ? tracks : project.tracks,
     ...(useMaximizer && { mastering: structuredClone(settings) }),
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
-  const routeEffectsReady = !!audioProject.fdnReverb ||
+  const routeEffectsReady = (routing !== 'masking' && !!audioProject.fdnReverb) ||
     audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
   if (routeEffectsReady) await loadRouteEffects(off);
   for (const track of audioProject.tracks) {
@@ -2704,7 +2727,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var sliceStarted = performance.now();
   for (var tick = firstTick; tick < end; tick++){
     var time = secondsBetweenTicks(project, firstTick, tick);
-    if (routing === 'mix' || routing === 'stem'){
+    if (routing === 'mix' || separateTrack){
       scheduleDucking(off, g, tick, time, project, tracks, sources, firstTick, end);
     }
     scheduleAutomation(g, tick, time, audioProject);

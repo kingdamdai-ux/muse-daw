@@ -6,6 +6,20 @@ import { createWasmFmPatch } from './wasm-fm.js';
 
 const rootUrl = new URL('../../../', import.meta.url);
 const assetsUrl = new URL('assets/', rootUrl);
+const irCache = new Map();
+const sfzPatchCache = new Map();
+const sfzSampleCache = new Map();
+const wasmModuleCache = new Map();
+
+function cachedPromise(cache, key, load) {
+  if (!cache.has(key)) {
+    cache.set(key, load().catch(error => {
+      cache.delete(key);
+      throw error;
+    }));
+  }
+  return cache.get(key);
+}
 
 function assetUrl(path, base = rootUrl) {
   const url = new URL(path.replaceAll('\\', '/'), base);
@@ -38,10 +52,14 @@ export async function prepareRouteAReverb(project, sampleRate) {
   const name = effect.assetId ?? effect.preset;
   try {
     if (asset?.kind !== 'audio-ir') throw new Error('Missing audio-ir asset');
-    const response = await loadAsset(assetUrl(asset.uri));
-    const context = new OfflineAudioContext(1, 1, sampleRate);
-    const reverbImpulse = await context.decodeAudioData(await response.arrayBuffer());
-    if (reverbImpulse.numberOfChannels > 2) throw new Error('Expected a mono or stereo impulse response');
+    const url = assetUrl(asset.uri);
+    const reverbImpulse = await cachedPromise(irCache, `${sampleRate}:${url.href}`, async () => {
+      const response = await loadAsset(url);
+      const context = new OfflineAudioContext(1, 1, sampleRate);
+      const decoded = await context.decodeAudioData(await response.arrayBuffer());
+      if (decoded.numberOfChannels > 2) throw new Error('Expected a mono or stereo impulse response');
+      return decoded;
+    });
     return { reverbEnabled: true, reverbImpulse };
   } catch (error) {
     throw new Error('Could not load reverb IR "' + name + '": ' + error.message, { cause: error });
@@ -49,28 +67,24 @@ export async function prepareRouteAReverb(project, sampleRate) {
 }
 
 /** Prepare only opt-in patches. Runtime data stays out of the IR and V1 snapshots. */
-export async function prepareRouteAPatches(project, tracks) {
+export async function prepareRouteAPatches(project, tracks, sampleRate = 48000) {
   const prepared = new Map();
-  const patchCache = new Map();
-  const wasmCache = new Map();
-  const sampleCache = new Map();
   let decoder;
   function loadSample(url) {
-    if (!sampleCache.has(url.href)) {
-      sampleCache.set(url.href, (async () => {
-        const response = await loadAsset(url);
-        decoder ??= new OfflineAudioContext(1, 1, 48000);
-        return decoder.decodeAudioData(await response.arrayBuffer());
-      })());
-    }
-    return sampleCache.get(url.href);
+    return cachedPromise(sfzSampleCache, `${sampleRate}:${url.href}`, async () => {
+      const response = await loadAsset(url);
+      decoder ??= new OfflineAudioContext(1, 1, sampleRate);
+      return decoder.decodeAudioData(await response.arrayBuffer());
+    });
   }
-  async function loadSfz(url) {
-    const file = await loadAsset(url);
-    const regions = parseSfz(await file.text());
-    return createSfzPatch(await Promise.all(regions.map(async region => ({
-      ...region, buffer: await loadSample(assetUrl(region.defaultPath + region.sample, url)),
-    }))));
+  function loadSfz(url) {
+    return cachedPromise(sfzPatchCache, `${sampleRate}:${url.href}`, async () => {
+      const file = await loadAsset(url);
+      const regions = parseSfz(await file.text());
+      return createSfzPatch(await Promise.all(regions.map(async region => ({
+        ...region, buffer: await loadSample(assetUrl(region.defaultPath + region.sample, url)),
+      }))));
+    });
   }
   for (const [index, track] of project.tracks.entries()) {
     const { patchId, assetId, params } = track.instrument;
@@ -84,13 +98,11 @@ export async function prepareRouteAPatches(project, tracks) {
       if (asset?.kind !== type) throw new Error('Missing ' + (type === 'sfz' ? 'SFZ' : 'WASM') + ' asset: ' + assetId);
       const url = assetUrl(asset.uri);
       if (type === 'sfz') {
-        if (!patchCache.has(url.href)) patchCache.set(url.href, loadSfz(url));
-        prepared.set(tracks[index], await patchCache.get(url.href));
+        prepared.set(tracks[index], await loadSfz(url));
       } else {
-        if (!wasmCache.has(url.href)) {
-          wasmCache.set(url.href, loadAsset(url).then(file => file.arrayBuffer()).then(bytes => WebAssembly.compile(bytes)));
-        }
-        prepared.set(tracks[index], createWasmFmPatch(await wasmCache.get(url.href), params));
+        const module = await cachedPromise(wasmModuleCache, url.href,
+          () => loadAsset(url).then(file => file.arrayBuffer()).then(bytes => WebAssembly.compile(bytes)));
+        prepared.set(tracks[index], createWasmFmPatch(module, params));
       }
     } catch (error) {
       throw new Error('Could not load patch "' + patchId + '": ' + error.message, { cause: error });

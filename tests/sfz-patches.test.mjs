@@ -73,4 +73,15 @@ test('SFZ players isolate round robin state and schedule release and choke voice
   ]);
   assert.deepEqual(scheduled.slice(0, 3).map(({ stops }) => stops), [[0.505], [0.505], [0.675]]);
   assert.throws(() => parseSfz('<region> sample=x.wav seq_length=2 seq_position=3'), /sequence position/);
+
+  // Group 0 / off_by 0 must also choke active voices (0 is a valid SFZ group integer)
+  scheduled.length = 0;
+  const zeroGroupPatch = createSfzPatch(parseSfz(`
+    <region> key=46 off_by=0 loop_mode=one_shot sample=open0.wav
+    <region> key=42 group=0 loop_mode=one_shot sample=closed0.wav
+  `).map(region => ({ ...region, buffer: { name: region.sample, duration: 2 } })));
+  const playZero = zeroGroupPatch.createPlayer(context);
+  playZero({}, 46, 0, 0.1, 90);
+  playZero({}, 42, 0.25, 0.1, 90);
+  assert.deepEqual(scheduled[0].stops, [0.255]);
 });

@@ -55,7 +55,7 @@
 
 | ツール名 | 主な引数 | 戻り値・役割 |
 |---|---|---|
-| `audio_analyze_mix` | `startBar?`, `endBar?`, `includeStems?: boolean` | オフラインレンダリングを実行し、マスターおよび各ステムの客観音響指標 JSON を返却 |
+| `audio_analyze_mix` | `startBar?`, `endBar?`, `includeStems?: boolean`, `includeMasking?: boolean` | マスターとステムの音響指標を返し、指定時は帯域が重なる区間も報告 |
 | `audio_ab_compare` | `baselineSnapshotId`, `startBar?`, `endBar?` | スナップショット時点の音響計測値と現在値の差分（LUFS変化、帯域別エネルギー差、ダイナミクス変化）を返却 |
 | `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
 | `browser_preview_sync` | `play?: boolean`, `seekBar?: number` | 開いているブラウザ DAW 画面へ編集状態をリアルタイム反映（任意接続時） |
@@ -119,5 +119,8 @@
 }
 ```
 
-### Phase 4 での拡張予定項目（現時点では未実装）
-- **時間窓・ERB/Bark 聴覚モデルに基づくステム間周波数マスキング解析**: 短時間フレーム（50ms hop）ごとの同時発音エネルギーと役割（Kick vs Sub Bass、Lead vs Harmony 等）を考慮した衝突スコア。実録マルチサンプル音源導入後に実曲ベンチマークを用いて閾値を校正します。
+### 周波数マスキング候補（M4）
+
+`includeMasking: true` で `masking: { windowMs: 100, hopMs: 50, findings: [...] }` が応答に加わります。既定値は `false` です。各候補には `tracks`（2トラックのID、名前、役割）、`lowHz`、`highHz`、`startSec`、`endSec`、`score`（0〜1）が含まれます。秒数は要求範囲の開始小節からの経過時間です。
+
+インサート後・共有FX前の発音中のトラックを比較します。各ERB帯域で両トラックが −48 dBFS以上かつ各フレームの最大帯域から20 dB以内にあり、帯域パワーの重複度が0.5以上で3窓続いた区間を候補とします。曲の範囲内でスコアの高い順に最大10件を返します。ミックス設定の判断に使う診断で、EQや音量の変更は手動または別のMCP編集操作で行います。
