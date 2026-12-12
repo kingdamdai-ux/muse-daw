@@ -370,15 +370,15 @@ test('MCP stdio composes, measures, revises, compares and exports an eight-bar m
   await call('arrangement_set_structure', { totalBars: 8, initialBpm: 120, initialKey: { root: 9, scale: 'minor' } });
   const { busId } = await call('bus_configure', { kind: 'group', name: 'Rhythm' });
   const ids = [];
-  for (const { query, kind, name, role, notes } of [
-    { query: 'built-in drum kit', kind: 'drum', name: 'Drums', role: 'rhythm_drums', notes: [36, 38, 36, 38] },
-    { query: 'bass', kind: 'instrument', name: 'Bass', role: 'sub_bass', notes: [33, 33, 36, 31] },
-    { query: 'grand piano', kind: 'instrument', name: 'Piano', role: 'harmony', notes: [57, 60, 64, 69] },
+  for (const { query, patchId, kind, name, role, notes } of [
+    { query: 'built-in drum kit', patchId: 'drum-kit', kind: 'drum', name: 'Drums', role: 'rhythm_drums', notes: [36, 38, 36, 38] },
+    { query: 'bass', patchId: 'synth-bass', kind: 'instrument', name: 'Bass', role: 'sub_bass', notes: [33, 33, 36, 31] },
+    { query: 'grand piano', patchId: 'grand-piano', kind: 'instrument', name: 'Piano', role: 'harmony', notes: [57, 60, 64, 69] },
   ]) {
     const { sounds } = await call('catalog_search_sounds', { query, kind });
-    assert.equal(sounds.length, 1);
+    assert.ok(sounds.some(sound => sound.patchId === patchId));
     const { trackId } = await call('track_configure', {
-      action: 'add', name, kind, role, instrument: { patchId: sounds[0].patchId },
+      action: 'add', name, kind, role, instrument: { patchId },
       ...(name !== 'Piano' && { outputBusId: busId }),
     });
     ids.push(trackId);
@@ -590,4 +590,79 @@ test('M3: MCP saves, restores, analyzes and exports an eight-bar mix with bundle
     offset = data + size;
   }
   assert.equal(zip.readUInt16LE(zip.length - 12), 2);
+});
+
+test('M5A-2: MCP analyzes and exports the five-instrument ensemble as 24-bit WAV and stems', { timeout: 120000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'muse-daw-ensemble-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create', title: 'Multisample ensemble' });
+  await call('arrangement_set_structure', { totalBars: 2, initialBpm: 120 });
+  const { busId } = await call('bus_configure', {
+    kind: 'aux', name: 'Room', gainDb: -10,
+    inserts: [{ id: 'room', type: 'reverb', enabled: true, preset: 'openair-patrington' }],
+  });
+  const part = [
+    ['sfz-acoustic-kit', 'Kit', 'drum', [36, 38, 42, 38], 0.3, 'transient-shaper'],
+    ['sfz-electric-bass', 'Bass', 'instrument', [28, 28, 40, 50], 0.85, 'vca-compressor'],
+    ['sfz-grand-piano', 'Piano', 'instrument', [60, 60], 0.85, 'dynamic-eq'],
+    ['sfz-strings-ensemble', 'Strings', 'instrument', [55], 8],
+    ['wasm-fm-keys', 'FM', 'instrument', [72, 67, 64, 60], 0.75],
+  ];
+  const trackIds = [];
+  for (const [patchId, name, kind, pitches, durationBeats, effect] of part) {
+    const { sounds: [sound] } = await call('catalog_search_sounds', { query: patchId, kind });
+    assert.equal(sound.patchId, patchId);
+    const { trackId } = await call('track_configure', {
+      action: 'add', kind: 'instrument', name, instrument: { patchId },
+    });
+    trackIds.push(trackId);
+    await call('mixer_set_channel', {
+      trackId, gainDb: -9, sends: [{ busId, gainDb: -18 }],
+      ...(effect && { inserts: [{ id: 'insert', enabled: true, type: effect }] }),
+    });
+    await call('clip_write', {
+      trackId, startBar: 1, endBar: 2,
+      notes: pitches.map((pitch, i) => ({
+        bar: 1, beat: i + 1, pitch, durationBeats, velocity: name === 'Piano' ? [48, 110][i] : 90,
+      })),
+    });
+  }
+  let report;
+  try {
+    report = await call('audio_analyze_mix', { includeStems: true });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+  assert.deepEqual(report.stems.map(stem => stem.trackId), trackIds);
+  assert.ok(Number.isFinite(report.master.integratedLufs));
+  assert.ok(report.stems.every(stem => Number.isFinite(stem.integratedLufs)));
+  const outputPath = join(directory, 'master.wav');
+  await call('audio_export', { outputPath, format: 'wav24_48k' });
+  assertWav(await readFile(outputPath), { bits: 24 });
+  const stemPath = join(directory, 'stems.zip');
+  const result = await call('audio_export', { outputPath: stemPath, format: 'wav24_48k', stems: true });
+  assert.deepEqual(result.stems.map(stem => stem.trackId), trackIds);
+  const zip = await readFile(stemPath);
+  let offset = 0;
+  const stems = new Map();
+  for (const [, name] of part) {
+    assert.equal(zip.readUInt32LE(offset), 0x04034b50);
+    const length = zip.readUInt32LE(offset + 18);
+    const start = offset + 30 + zip.readUInt16LE(offset + 26);
+    const wav = zip.subarray(start, start + length);
+    assertWav(wav, { bits: 24 });
+    stems.set(name, wav);
+    offset = start + length;
+  }
+  const window = (name, from, to) => stems.get(name).subarray(44 + 6 * 48000 * from, 44 + 6 * 48000 * to);
+  assert.notDeepEqual(window('Bass', 0.025, 0.12), window('Bass', 0.525, 0.62));
+  assert.notDeepEqual(window('Piano', 0.025, 0.12), window('Piano', 0.525, 0.62));
+  for (const start of [0.25, 1.35, 2.45, 3.55]) {
+    const data = window('Strings', start, start + 0.10);
+    let sum = 0;
+    for (let offset = 0; offset + 6 <= data.length; offset += 6) sum += (data.readIntLE(offset, 3) / 8388608) ** 2;
+    assert.ok(Math.sqrt(sum / (data.length / 6)) > 0.003, 'Strings must sustain at ' + start + ' s');
+  }
 });

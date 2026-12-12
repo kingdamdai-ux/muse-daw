@@ -66,15 +66,36 @@ export async function prepareRouteAReverb(project, sampleRate) {
   }
 }
 
+// decodeAudioData resamples to the decoder's rate. Keep authored frame offsets
+// and loop points on the source grid for the SFZ WAV and FLAC sample formats.
+function sfzSampleRate(bytes) {
+  const header = new DataView(bytes);
+  if (header.byteLength >= 42 && header.getUint32(0) === 0x664c6143) {
+    return header.getUint32(18) >>> 12;
+  }
+  if (header.byteLength >= 12 && header.getUint32(0) === 0x52494646 && header.getUint32(8) === 0x57415645) {
+    for (let pos = 12; pos + 8 <= header.byteLength;) {
+      const size = header.getUint32(pos + 4, true);
+      if (header.getUint32(pos) === 0x666d7420 && size >= 16 && pos + 24 <= header.byteLength) {
+        return header.getUint32(pos + 12, true);
+      }
+      pos += 8 + size + size % 2;
+    }
+  }
+  return 0;
+}
+
 /** Prepare only opt-in patches. Runtime data stays out of the IR and V1 snapshots. */
 export async function prepareRouteAPatches(project, tracks, sampleRate = 48000) {
   const prepared = new Map();
-  let decoder;
-  function loadSample(url) {
-    return cachedPromise(sfzSampleCache, `${sampleRate}:${url.href}`, async () => {
+  const decoders = new Map();
+  function loadSample(url, preserveFrames) {
+    return cachedPromise(sfzSampleCache, `${preserveFrames ? 'source' : sampleRate}:${url.href}`, async () => {
       const response = await loadAsset(url);
-      decoder ??= new OfflineAudioContext(1, 1, sampleRate);
-      return decoder.decodeAudioData(await response.arrayBuffer());
+      const bytes = await response.arrayBuffer();
+      const rate = (preserveFrames && sfzSampleRate(bytes)) || sampleRate;
+      if (!decoders.has(rate)) decoders.set(rate, new OfflineAudioContext(1, 1, rate));
+      return decoders.get(rate).decodeAudioData(bytes);
     });
   }
   function loadSfz(url) {
@@ -82,7 +103,8 @@ export async function prepareRouteAPatches(project, tracks, sampleRate = 48000) 
       const file = await loadAsset(url);
       const regions = parseSfz(await file.text());
       return createSfzPatch(await Promise.all(regions.map(async region => ({
-        ...region, buffer: await loadSample(assetUrl(region.defaultPath + region.sample, url)),
+        ...region, buffer: await loadSample(assetUrl(region.defaultPath + region.sample, url),
+          region.offset !== undefined || region.loop_start !== undefined),
       }))));
     });
   }
