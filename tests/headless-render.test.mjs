@@ -130,6 +130,8 @@ test('browser Route A controls affect live keys, WAV export and project history'
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
   const doc = createEmptyProjectV2({ title: 'Route A controls' });
+  // A valid IR v2 aux bus can be present before its first insert is selected.
+  doc.buses = [{ id: 'reverb', kind: 'aux', name: 'Space', pan: 0, gainDb: -9, mute: true }];
   doc.tracks = [{
     id: 'lead', name: 'Lead', kind: 'instrument', instrument: { patchId: 'basic-sine' },
     channel: { gainDb: -5, pan: 0, mute: false, solo: false },
@@ -163,6 +165,7 @@ test('browser Route A controls affect live keys, WAV export and project history'
   await vca.locator('[name=ratio]').press('Tab');
   await lead.locator('[name=reverbSend]').fill('60');
   await page.locator('#reverbPreset').selectOption('fdn-room');
+  assert.deepEqual(errors, []);
   await page.locator('#fdnRoomSettings [name=decaySec]').fill('3.5');
   await page.locator('#fdnRoomSettings [name=decaySec]').press('Tab');
   await page.locator('#reverbEnabled').check();
@@ -180,6 +183,7 @@ test('browser Route A controls affect live keys, WAV export and project history'
   assert.equal(saved.tracks[0].instrument.patchId, 'wasm-fm-keys');
   assert.equal(saved.tracks[0].instrument.params.ratio, 3.5);
   assert.equal(saved.tracks[0].channel.inserts.find(effect => effect.type === 'vca-compressor').params.ratio, 12);
+  assert.equal(saved.buses.find(bus => bus.id === 'reverb').name, 'Space');
   assert.equal(saved.buses.find(bus => bus.kind === 'aux').inserts[0].params.decaySec, 3.5);
 
   await page.click('#btnExport');

@@ -11071,7 +11071,7 @@ function setBrowserReverbPreset(preset){
   const effect = { id: old?.id ?? 'reverb', type: 'reverb', enabled: state.reverbEnabled,
     ...(route ? { preset } : { params: { reverbPreset: preset } }) };
   if (preset === FDN_ROOM) effect.params = old?.preset === FDN_ROOM ? old.params : normalizeEffectParams(FDN_ROOM);
-  state.routeReverb = { ...bus, mute: false, inserts: [...bus.inserts.filter(insert => insert !== old), effect] };
+  state.routeReverb = { ...bus, mute: false, inserts: [...(bus.inserts ?? []).filter(insert => insert !== old), effect] };
 }
 
 /* ---------- AIミックスアシスタント ---------- */
