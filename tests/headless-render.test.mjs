@@ -89,6 +89,15 @@ test('browser imports, stores in history and exports an IR v2 arrangement throug
   for (const track of project.tracks) track.clips[0].startTick += (128 - 32) * 3840;
   await load();
   await verify();
+  await page.fill('#projectName', 'IndexedDB arrangement');
+  await page.click('#btnSave');
+  const saved = page.locator('#projectList .load-project[data-project-name="IndexedDB arrangement"]');
+  await saved.waitFor();
+  await page.reload();
+  assert.notEqual(await page.locator('#stepCount').inputValue(), '2048');
+  await saved.click();
+  await page.waitForFunction(() => document.getElementById('stepCount').value === '2048');
+  await verify();
   assert.deepEqual(errors, []);
 });
 
