@@ -74,7 +74,8 @@ test('MCP stdio exports a real CLAP WAV and retries a failed host in the same se
     notes: [{ tick: 101, duration: 960, pitch: 69, velocity: 127 }] });
   const args = { outputPath, format };
   const before = await call('project_get_overview', {});
-  await assert.rejects(call('audio_analyze_mix', {}), /not supported/);
+  await assert.rejects(call('audio_analyze_mix', { includeStems: true }), /includeStems/);
+  await assert.rejects(call('audio_analyze_mix', { includeMasking: true }), /includeMasking/);
   await assert.rejects(call('audio_export', { ...args, format: 'mp3' }), /wav24_48k/);
   await assert.rejects(call('audio_export', { ...args, stems: true }), /stems/);
   const result = await call('audio_export', args);

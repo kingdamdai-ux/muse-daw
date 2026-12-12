@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 import { ClapBackend } from '../mcp/backends/clap.mjs';
 import { analyzeClapRender } from '../mcp/backends/clap-analysis.mjs';
+import { SessionStore } from '../mcp/session-store.mjs';
+import { createToolHandler } from '../mcp/tools/index.mjs';
+import { clapToolSchemas } from '../mcp/tools/schemas.mjs';
 import { prepareClapRender } from '../mcp/backends/clap-render.mjs';
 
 const mockHost = fileURLToPath(new URL('./fixtures/mock-clap-host.mjs', import.meta.url));
@@ -109,7 +112,6 @@ test('CLAP catalog stays public and verifies the configured file on each resolut
   assert.ok(!Object.hasOwn(entry, 'path') && !Object.hasOwn(entry, 'pluginId'));
   assert.equal(await resolver.resolve({ patchId: 'basic-square' }), null);
   assert.deepEqual(await resolver.resolve(entry), plugin);
-  await assert.rejects(adapter.analyzeMix({}), /not supported/);
   await writeFile(plugin.path, 'changed');
   await assert.rejects(adapter.renderExport(request), /SHA-256/);
   await saveMap({ ...plugin, path: 'relative.clap' });
@@ -177,6 +179,62 @@ test('CLAP analysis removes private files on invalid PCM, host exit and timeout'
     assert.deepEqual(await readdir(dir), initial);
     assert.equal(await readFile(request.outputPath, 'utf8'), 'previous');
   }
+});
+
+test('CLAP measures inclusive bars after rendering sustained notes from the previous bar', async t => {
+  const { backend, request } = await fixture(t);
+  const { project } = request;
+  project.transport.totalBars = 3;
+  project.tracks[0].clips = [{ id: 'a', startTick: 0, durationTicks: 7680,
+    notes: [{ tick: 2880, duration: 1920, pitch: 69, velocity: 127 }] }];
+  const adapter = backend();
+  const pending = adapter.analyzeMix({ project, startBar: 2, endBar: 2 });
+  await assert.rejects(adapter.renderExport(request), /in progress/);
+  const { range, master, stems, masking } = await pending;
+  assert.deepEqual(range, { startBar: 2, endBar: 2, sampleRate: 48000, durationSec: 2 });
+  assert.deepEqual(stems, []);
+  assert.equal(masking, undefined);
+  assert.equal(Object.keys(master.bandRmsDbfs).length, 7);
+  assert.equal(master.stereo.phaseCorrelation, 1);
+  assert.ok(Math.abs(master.rmsDbfs - 20 * Math.log10(0.25 / Math.sqrt(8))) < 1e-5);
+  const silence = master.findings.find(f => f.kind === 'silence');
+  assert.equal(silence.first, 24000);
+  assert.equal(silence.end, 96000);
+  const last = await adapter.analyzeMix({ project, startBar: 3 });
+  assert.equal(last.master.rmsDbfs, -Infinity);
+  assert.equal(last.master.findings[0].kind, 'silence');
+  assert.equal(last.master.findings[0].first, 0);
+  for (const [startBar, endBar] of [[0, 2], [2, 1], [1, 4], [1.5, 2]]) {
+    await assert.rejects(adapter.analyzeMix({ project, startBar, endBar }), /bar range/);
+  }
+  for (const flag of ['includeMasking', 'includeStems']) {
+    await assert.rejects(adapter.analyzeMix({ project, [flag]: true }), /stems or masking/);
+  }
+});
+
+test('CLAP MCP tools compare the common range and leave the editing session intact', async t => {
+  const { backend, request, dir } = await fixture(t);
+  const path = join(dir, 'project.json');
+  await writeFile(path, JSON.stringify(request.project));
+  const store = new SessionStore();
+  const call = createToolHandler(store, backend(), clapToolSchemas);
+  await call('project_manage', { action: 'load', path });
+  const { snapshotId } = await call('project_manage', { action: 'snapshot' });
+  const before = await call('audio_analyze_mix', { includeStems: false, includeMasking: false });
+  await call('arrangement_set_structure', { totalBars: 2 });
+  await call('master_set_chain', { gainDb: -6 });
+  const edited = store.session.getProject();
+  const { baseline, current, delta } = await call('audio_ab_compare', { baselineSnapshotId: snapshotId });
+  assert.deepEqual(baseline, before);
+  assert.deepEqual(current.range, before.range);
+  for (const key of ['integratedLufs', 'truePeakDbtp', 'samplePeakDbfs', 'rmsDbfs']) {
+    assert.ok(Math.abs(delta[key] + 6) < 0.05, key);
+  }
+  assert.ok(Math.abs(delta.bandRmsDbfs.mid_400_2k + 6) < 0.05);
+  await assert.rejects(call('audio_ab_compare', { baselineSnapshotId: snapshotId, endBar: 2 }), /bar range/);
+  await assert.rejects(call('audio_analyze_mix', { includeMasking: true }), /includeMasking/);
+  await assert.rejects(call('audio_analyze_mix', { includeStems: true }), /includeStems/);
+  assert.deepEqual(store.session.getProject(), edited);
 });
 
 test('CLAP WAV export cannot replace its own inputs', async t => {
