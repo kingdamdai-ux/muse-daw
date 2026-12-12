@@ -32,6 +32,12 @@ Codex CLI では `codex mcp add muse-daw -- node /path/to/muse-daw/mcp/server.mj
 - `audio_analyze_mix` は LUFS、True Peak、7 帯域 RMS などを返します。測定できない値は JSON の `null` です。`audio_ab_compare` の差分は現在値からスナップショット値を引いた値です。
 - `audio_export` の `outputPath` には保存先の絶対パスを指定します。WAV／FLAC／MP3 で `stems: true` を指定すると ZIP、`format: "midi"` では標準 MIDI ファイルを書き出します。
 
+### ブラウザでMCPの編集を試聴
+
+`npm run dev` で起動したDAWをブラウザで開き、MCPで編集した後に `browser_preview_sync` を呼ぶと、開いているタブに現在の曲が反映されます。たとえば `{ "seekBar": 2, "play": true }` で第2小節から再生します。ブラウザが自動再生を保留した場合は、画面の「▶ 再生」を押してください。
+
+既定の接続先は `http://127.0.0.1:3000` です。開発サーバーのポートを変更した場合は、MCPサーバーの環境変数 `MUSE_DEV_SERVER_URL` に対応するループバックURLを設定します。接続できるタブがない場合は `{ "connected": false, "clientCount": 0 }` が返ります。
+
 ### SFZ音源
 
 `catalog_search_sounds` で `sfz-demo` を検索し、`track_configure` の `instrument.patchId` に指定します。同じ音程でもベロシティ1〜63と64〜127で別の音が鳴ります。デモは合成したC4のWAVを使い、MIDIノート48〜84をカバーします。

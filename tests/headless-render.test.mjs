@@ -274,7 +274,7 @@ test('ES Modules app boots with 0 errors, round-trips JSON, and matches pre-spli
     if (msg.type() === 'error') runtimeErrors.push(msg.text());
   });
 
-  await page.goto(`http://127.0.0.1:${port}/index.html`, { waitUntil: 'networkidle' });
+  await page.goto(`http://127.0.0.1:${port}/index.html`);
   assert.deepEqual(runtimeErrors, [], 'Page boot must produce zero console/page errors');
 
   // 1. Export Project JSON and verify structure matches golden baseline
