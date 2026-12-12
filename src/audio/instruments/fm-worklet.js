@@ -16,7 +16,12 @@ class MuseFmProcessor extends AudioWorkletProcessor {
     if (live) {
       const held = new Map();
       this.port.onmessage = ({ data }) => {
-        if (data.type === 'noteOn') {
+        if (data.type === 'dispose') {
+          this.notes.length = 0;
+          this.active.length = 0;
+          held.clear();
+          this.live = false;
+        } else if (data.type === 'noteOn') {
           const { voiceId, startFrame, gateFrames, attack, release, increment, level } = data;
           const start = Math.max(startFrame, currentFrame);
           const note = {

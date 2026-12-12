@@ -1,0 +1,47 @@
+import { DRUM_PITCH } from '../core/constants.js';
+import { findRouteAPatch } from '../core/patch-catalog.js';
+import { prepareTrackEffects } from './dsp/route-effects.js';
+import { prepareRouteAPatches, prepareRouteAReverb } from './instruments/route-a-patches.js';
+
+export async function prepareProjectRouteAudio(project, tracks, sampleRate) {
+  const [instrumentPatches, reverb] = await Promise.all([
+    prepareRouteAPatches(project, tracks, sampleRate),
+    prepareRouteAReverb(project, sampleRate),
+  ]);
+  const trackEffects = prepareTrackEffects(project, tracks);
+  const routeSidechains = new Map();
+  for (const [index, track] of project.tracks.entries()) {
+    const sidechain = track.channel.sidechain;
+    if (!sidechain) continue;
+    const triggerIndex = project.tracks.findIndex(item => item.id === sidechain.sourceTrackId);
+    if (triggerIndex < 0 || triggerIndex === index) continue;
+    const source = project.tracks[triggerIndex];
+    if (source.kind !== 'instrument') continue;
+    routeSidechains.set(tracks[index], {
+      enabled: sidechain.enabled ?? false,
+      trigger: triggerIndex,
+      depth: Math.round(sidechain.depthPct ?? 0),
+      release: Math.round(sidechain.releaseMs ?? 100),
+      triggerPitch: findRouteAPatch(source.instrument.patchId)?.kind === 'drum' ? DRUM_PITCH.kick : null,
+    });
+  }
+  return { instrumentPatches, trackEffects, routeSidechains, ...reverb };
+}
+
+export function browserRouteProject(project) {
+  const source = project.routeProject?.source;
+  const original = new Map((source?.tracks ?? []).map(track => [track.id, track]));
+  const tracks = project.tracks.map((track, index) => ({
+    id: track.routeId ?? 'browser-track:' + index,
+    kind: track.routeKind ?? ({ drum: 'drum', sample: 'audio' }[track.type] ?? 'instrument'),
+    instrument: track.routePatch ?? { patchId: '' },
+    channel: { inserts: track.routeEffects, sidechain: original.get(track.routeId)?.channel.sidechain },
+  }));
+  return { tracks, assets: source?.assets, buses: project.routeReverb ? [project.routeReverb] : [] };
+}
+
+export function hasRouteAudio(project) {
+  return project.buses.length > 0 || project.tracks.some(track =>
+    track.instrument.assetId !== undefined || findRouteAPatch(track.instrument.patchId)?.asset ||
+    track.channel.inserts?.length || track.channel.sidechain);
+}

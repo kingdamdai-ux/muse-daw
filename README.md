@@ -46,6 +46,10 @@ IR v2の `assets` に `kind: "sfz"` の素材を置き、トラックの `instru
 - `sfz-electric-bass` は Squier Jazz Bass のクリーンDI録音です。強さ2段階で、それぞれ2テイクを交互に鳴らします。[Karoryfer Samples の出典](assets/instruments/sfz-electric-bass/SOURCES.md)
 - `sfz-strings-ensemble` はチェロ、ヴィオラ、バイオリンのセクション録音を音域ごとに割り当て、長い音符をループで保持します。[VSCO 2 CE の出典](assets/instruments/sfz-strings-ensemble/SOURCES.md)
 
+ブラウザではシンセ／ベーストラックの「楽器プリセット」からSFZやWASM FMを選び、ピアノロールの鍵盤、Web MIDI、または再生ボタンで試聴できます。WASM FMを選ぶと、比率、変調量、アタック、リリースの入力欄が表示されます。「トラックインサート」ではVCAコンプレッサー、トランジェントシェイパー、ダイナミックEQを設定できます。
+
+「リバーブのプリセット」でPatrington教会の実測IRまたはFDNルームを選択し、「センドリバーブ」をオンにします。トラックのリバーブセンドとマスターのリバーブリターンで残響の量を調整できます。これらの設定は試聴、音声書き出し、ブラウザ保存とIR v2エクスポートに反映されます。
+
 ### 実測リバーブ
 
 `catalog_search_sounds` の `kind: "ir"` で `openair-patrington` を検索できます。`bus_configure` で `kind: "aux"` のバスを作成し、`inserts` に `{ "id": "room", "type": "reverb", "enabled": true, "preset": "openair-patrington" }` を指定します。返されたバスIDへ `mixer_set_channel` の `sends` から送ると、WAVに教会の残響が入ります。[実測IRの出典](assets/ir/openair-patrington/SOURCES.md)

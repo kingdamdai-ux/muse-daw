@@ -2,8 +2,12 @@ import { encodeFlac, encodeMp3 } from './audio/export-codecs.js';
 import { finishZip, zipEntry } from './audio/stem-zip.js';
 import { toLegacyProject } from './audio/project-render.js';
 import { isProjectV2 } from './core/migrate-v1.js';
-import { validateProjectV2 } from './core/schema-v2.js';
+import { linearToDb, validateProjectV2 } from './core/schema-v2.js';
 import { exportBrowserProjectV2, keepBrowserRouteSettings, projectV2Projection } from './ui/project-v2.js';
+import { browserRouteProject, hasRouteAudio, prepareProjectRouteAudio } from './audio/route-project.js';
+import { loadRouteEffects } from './audio/dsp/route-effects.js';
+import { FDN_ROOM, effectParameterRanges, normalizeEffectParams } from './core/effect-params.js';
+import { findRouteAPatch, routeAPatches } from './core/patch-catalog.js';
 // muse-daw browser application entry (ES Module)
 import {
   DEFAULT_VELOCITY, MAX_VELOCITY, DEFAULT_DRUM_CHANCE, MAX_HAT_HITS, DEFAULT_STEPS,
@@ -56,8 +60,25 @@ import {
 function trackFolder(track, project = state){ return findTrackFolder(track, project); }
 function trackAudible(track, soloActive, project = state){ return isTrackAudible(track, soloActive, project); }
 function anySolo(project = state){ return projectHasSolo(project); }
-function renderWav(project, tracks, totalSec, routing, loop, triggers, plugins = snapshotRenderPlugins(project), yieldDuringScheduling){
-  return renderOfflineWav(project, tracks, totalSec, routing, loop, triggers, plugins, yieldDuringScheduling);
+const browserRenders = new WeakMap();
+async function prepareBrowserRender(project, routing = 'mix'){
+  const sampleRate = routing !== 'freeze' && routing !== 'analysis' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
+  const cached = browserRenders.get(project);
+  if (cached?.tracks === project.tracks && cached.sampleRate === sampleRate) return cached.ready;
+  const ir = browserRouteProject(project);
+  if (!hasRouteAudio(ir)) return project;
+  const ready = prepareProjectRouteAudio(ir, project.tracks, sampleRate).then(route => {
+    const prepared = { ...project, ...route };
+    browserRenders.set(prepared, { tracks: project.tracks, sampleRate, ready });
+    return prepared;
+  });
+  browserRenders.set(project, { tracks: project.tracks, sampleRate, ready });
+  return ready;
+}
+
+async function renderWav(project, tracks, totalSec, routing, loop, triggers, plugins = snapshotRenderPlugins(project), yieldDuringScheduling){
+  const prepared = await prepareBrowserRender(project, routing);
+  return renderOfflineWav(prepared, tracks, totalSec, routing, loop, triggers, plugins, yieldDuringScheduling);
 }
 
 function stepDur(project = state){ return stepDuration(project); }
@@ -440,6 +461,42 @@ function syncTrackInput(source){
 
 var liveTrackInserts;
 var transportStartRequest = 0;
+let liveRoute, liveRoutePending;
+
+function refreshLiveRoute(){
+  const ir = browserRouteProject(state);
+  if (!hasRouteAudio(ir)){
+    if (liveRoute) {
+      liveRoute = liveRoutePending = null;
+      graph.setRouteAudio({});
+    }
+    return;
+  }
+  const settings = JSON.stringify([ir.tracks, ir.buses]);
+  if (liveRoute?.tracks === state.tracks && liveRoute.assets === ir.assets && liveRoute.settings === settings) {
+    return liveRoutePending;
+  }
+  const request = liveRoute = { tracks: state.tracks, assets: ir.assets, settings };
+  const context = ctx;
+  liveRoutePending = (async () => {
+    const prepared = await prepareProjectRouteAudio(ir, request.tracks, context.sampleRate);
+    await Promise.all([
+      ...Array.from(prepared.instrumentPatches.values(), patch => patch.prepareContext?.(context)),
+      prepared.fdnReverb || prepared.trackEffects.size ? loadRouteEffects(context) : undefined,
+    ]);
+    if (liveRoute !== request) return false;
+    graph.setRouteAudio(prepared);
+    liveRoutePending = null;
+    return true;
+  })().catch(error => {
+    if (liveRoute === request){
+      liveRoute = liveRoutePending = null;
+      setStatus(error.message);
+    }
+    return false;
+  });
+  return liveRoutePending;
+}
 
 function ensureCtx(){
   if (!ctx){
@@ -475,6 +532,7 @@ function ensureCtx(){
   }
   wakeMixerMeters();
   if (ctx.state === 'suspended') ctx.resume();
+  refreshLiveRoute();
   return ctx;
 }
 
@@ -1972,6 +2030,21 @@ function finishTakeRecording(){
 var liveArpeggiators = new WeakMap();
 
 function playMidiEffectInput(track, midi, time, duration, velocity){
+  if (liveRoutePending){
+    let release, ended = false;
+    const playWhenReady = async () => {
+      while (liveRoutePending){
+        const pending = liveRoutePending;
+        if (!await pending && (!liveRoutePending || liveRoutePending === pending)) return;
+      }
+      if (!ended && state.tracks.includes(track) && graph.inputs.has(track)){
+        release = playMidiEffectInput(track, midi, Math.max(time, ctx.currentTime + 0.02), duration, velocity);
+      }
+    };
+    void playWhenReady().catch(error => setStatus(error.message));
+    if (duration === null) return () => { ended = true; release?.(); };
+    return;
+  }
   var effects = activeMidiEffects(track);
   if (!effects) return playPitchedNote(ctx, graph, track, midi, time, duration, velocity);
 
@@ -1979,7 +2052,7 @@ function playMidiEffectInput(track, midi, time, duration, velocity){
   var chord = memorizedPitches(effects, midi);
   if (!arp.enabled && !repeat.enabled){
     var releases = chord.map(pitch => playPitchedNote(ctx, graph, track, pitch, time, duration, velocity));
-    if (duration === null) return () => releases.forEach(release => release());
+    if (duration === null) return () => releases.forEach(release => release?.());
     return;
   }
   function strikes(notes, step, start, length, tickSeconds, dest){
@@ -3064,7 +3137,7 @@ function sequenceDestination(c, dest){
 }
 
 function disconnectSequenceBuses(){
-  sequenceBuses.forEach(function(bus){ bus.disconnect(); });
+  sequenceBuses.forEach(function(bus){ graph?.releaseInstrumentDestination(bus); bus.disconnect(); });
   sequenceBuses.clear();
 }
 
@@ -3228,10 +3301,16 @@ async function startPlay(recording = null){
   stopTakePreview();
   ensureCtx();
   if (playing || (sampleCapture?.range && sampleCapture !== recording)) return;
-  if (state.tracks.some(usesTrackInserts)){
+  if (liveRoutePending || state.tracks.some(usesTrackInserts)){
     var request = ++transportStartRequest;
-    var ready = await liveTrackInserts;
+    const routeReady = liveRoutePending;
+    const [ready, routeLoaded] = await Promise.all([
+      state.tracks.some(usesTrackInserts) ? liveTrackInserts : true,
+      routeReady ?? true,
+    ]);
     if (request !== transportStartRequest || playing) return;
+    if (liveRoutePending && liveRoutePending !== routeReady) return startPlay(recording);
+    if (!routeLoaded) return;
     if (!ready){
       finishTakeRecording();
       setStatus('トラックエフェクトを初期化できませんでした。');
@@ -6775,6 +6854,7 @@ function applyProject(p, definitions = loadedPlugins){
   refreshSequence();
   renderLyrics();
   syncVideo(true);
+  if (ctx) refreshLiveRoute();
 }
 /* ---------- ジャンル別プリセット ---------- */
 var GENRE_TRACK_TYPES = ['drum', 'synth', 'bass', 'sample'];
@@ -7335,6 +7415,7 @@ function editProject(edit, includeProjectDetails = false){
     if (before.comparison || aiComparison) syncAiComparison();
     recordEdit(before);
     syncHistoryControls();
+    if (ctx) refreshLiveRoute();
   }
 }
 
@@ -10004,7 +10085,7 @@ async function toggleTrackFreeze(track){
   setStatus('「' + track.name + '」をレンダリングしています…');
   try {
     var renderedTrack = copyRenderTrack(track);
-    var project = Object.assign({}, state, { tracks: [renderedTrack] });
+    var project = await prepareBrowserRender({ ...state, tracks: [renderedTrack] }, 'freeze');
     var signature = JSON.stringify({ ...track, sample: undefined, keymap: undefined, drumKit: undefined, folderId: undefined });
     var settings = freezeSettings(project, renderedTrack);
     var renderPlugins = snapshotRenderPlugins(project);
@@ -10182,6 +10263,7 @@ function openAudioExport(stems, section = null){
       var project = { ...snapshotRenderProject(), ...captureGenreMaster(),
         quality: { ...state.quality }, chorus: { ...state.chorus } };
       if (format !== 'wav') project.wavFormat = 'legacy';
+      project = await prepareBrowserRender(project);
       var range = section ? sectionRange(section, project.stepCount) : null;
       var mixTracks = audibleTracks(project);
       var tracks = stems ? stemTracks(project) : mixTracks;
@@ -10264,6 +10346,7 @@ async function exportMaster(section = null, format = state.audioFormat){
   try {
     var project = snapshotRenderProject();
     project.wavFormat = 'legacy';
+    project = await prepareBrowserRender(project);
     var renderPlugins = snapshotRenderPlugins(project);
     var tracks = audibleTracks(project);
     var range = section ? sectionRange(section, project.stepCount) : null;
@@ -10449,7 +10532,7 @@ function bindVideoExport(){
       progress.removeAttribute('value');
       status.textContent = '動画の書き出しを準備しています…';
       finishTakeRecording();
-      var project = { ...snapshotRenderProject(), wavFormat: 'pcm24' };
+      var project = await prepareBrowserRender({ ...snapshotRenderProject(), wavFormat: 'pcm24' });
       var plugins = snapshotRenderPlugins(project);
       var tracks = audibleTracks(project);
       var offset = custom ? secondsBetweenTicks(project, 0, (firstStep - 1) * TICKS_PER_STEP) : 0;
@@ -10957,11 +11040,38 @@ function syncSpatialFxControls(){
   $('delayFbVal').textContent = $('delayFb').value + '%';
   $('delayCutoff').value = state.delayCutoff;
   $('delayCutoffVal').textContent = state.delayCutoff + ' Hz';
-  $('reverbEnabled').checked = state.reverbEnabled;
-  $('reverbPreset').value = state.reverbPreset;
+  const effect = browserReverbEffect();
+  const custom = effect?.assetId !== undefined;
+  $('reverbPreset').querySelector('[value="custom-ir"]').hidden = !custom;
+  $('reverbEnabled').checked = state.reverbEnabled && !state.routeReverb?.mute;
+  $('reverbPreset').value = custom ? 'custom-ir' : effect?.preset ?? state.reverbPreset;
+  const fdn = $('fdnRoomSettings');
+  fdn.hidden = effect?.preset !== FDN_ROOM;
+  if (fdn.hidden) fdn.replaceChildren();
+  else bindRouteParameters(fdn, effectParameterRanges(FDN_ROOM), effect.params, (name, value) => {
+    effect.params = { ...effect.params, [name]: value };
+  });
   $('reverbMix').value = Math.round(state.reverbMix * 100);
   $('reverbVal').textContent = $('reverbMix').value + '%';
   if (graph) graph.applyFx();
+}
+
+function browserReverbEffect(){
+  return state.routeReverb?.inserts?.find(insert => insert.type === 'reverb');
+}
+
+function setBrowserReverbPreset(preset){
+  if (preset === 'custom-ir') return;
+  const route = preset === FDN_ROOM || preset === 'openair-patrington';
+  if (!route) state.reverbPreset = preset;
+  if (!route && !state.routeReverb) return;
+  const old = browserReverbEffect();
+  const bus = state.routeReverb ?? { id: 'reverb', kind: 'aux', name: 'Reverb', pan: 0,
+    gainDb: linearToDb(state.reverbMix), inserts: [] };
+  const effect = { id: old?.id ?? 'reverb', type: 'reverb', enabled: state.reverbEnabled,
+    ...(route ? { preset } : { params: { reverbPreset: preset } }) };
+  if (preset === FDN_ROOM) effect.params = old?.preset === FDN_ROOM ? old.params : normalizeEffectParams(FDN_ROOM);
+  state.routeReverb = { ...bus, mute: false, inserts: [...bus.inserts.filter(insert => insert !== old), effect] };
 }
 
 /* ---------- AIミックスアシスタント ---------- */
@@ -11213,7 +11323,8 @@ async function applyAutoGain(){
       if (track.frozen && !track.freezeFader) continue;
       track.vol = 1;
       project.tracks = [track];
-      var audio = await renderWav(project, [track], wavDuration(project, [track]), 'analysis', null, [track], renderPlugins);
+      const prepared = await prepareBrowserRender(project, 'analysis');
+      var audio = await renderWav(prepared, [track], wavDuration(prepared, [track]), 'analysis', null, [track], renderPlugins);
       var level = measureTrack(audio);
       if (level.peak < 0.0001 || !level.rms) continue;
       var reference = track.frozen ? track.freezeFader : 1;
@@ -11355,7 +11466,10 @@ function bindPitchedControls(track, controls){
 
   if (type === 'synth'){
     controls.waveform.value = track.waveform;
-    controls.waveform.onchange = trackEdit(function(){ track.waveform = this.value; });
+    controls.waveform.onchange = trackEdit(function(){
+      track.waveform = this.value;
+      if (track.routePatch) track.routePatch = null;
+    });
     controls.octave.value = track.octave;
     controls.octave.onchange = trackEdit(function(){
       var next = Number(this.value), delta = next - track.octave;
@@ -11651,8 +11765,71 @@ function mountToneSettings(title, specs, getTone){
  * @param {Record<string, any>} controls
  * @param {() => void} syncExpression
  */
+function routeInstrumentOptions(select, track){
+  const group = document.createElement('optgroup');
+  group.label = 'SFZ / WASM FM';
+  for (const patch of routeAPatches.filter(patch => ['sfz', 'wasm-module'].includes(patch.asset?.kind))){
+    group.append(new Option(patch.name, patch.patchId));
+  }
+  if (track.routePatch?.assetId !== undefined && !Array.from(group.children).some(option => option.value === track.routePatch.patchId)){
+    group.append(new Option(track.routePatch.patchId, track.routePatch.patchId));
+  }
+  select.append(group);
+}
+
+function bindRouteParameters(group, parameters, values = {}, change){
+  const current = { ...values };
+  group.replaceChildren();
+  for (const { name, initial, min, max } of parameters){
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.step = 'any';
+    input.min = min;
+    input.max = max;
+    input.value = current[name] ?? initial;
+    input.name = name;
+    input.onchange = () => {
+      if (!input.validity.valid || input.value === ''){
+        input.value = current[name] ?? initial;
+        return;
+      }
+      current[name] = input.valueAsNumber;
+      editProject(() => change(name, input.valueAsNumber));
+    };
+    label.append(name + ' ', input);
+    group.append(label);
+  }
+}
+
+function syncFmControls(track, group){
+  const patch = findRouteAPatch(track.routePatch?.patchId);
+  if (patch?.asset?.kind !== 'wasm-module'){
+    group.hidden = true;
+    group.replaceChildren();
+    return;
+  }
+  group.hidden = false;
+  bindRouteParameters(group, Object.entries(patch.parameters).map(([name, range]) =>
+    ({ name, initial: patch.defaults[name], ...range })), { ...track.routePatch.params }, (name, value) => {
+    track.routePatch = { ...track.routePatch, params: { ...track.routePatch.params, [name]: value } };
+  });
+}
+
+function selectRouteInstrument(track, id){
+  const patch = findRouteAPatch(id);
+  if (patch?.asset || track.routePatch?.assetId !== undefined && track.routePatch.patchId === id){
+    if (track.routePatch?.patchId !== id) track.routePatch = { patchId: id };
+    return true;
+  }
+  track.routePatch = null;
+  return false;
+}
+
 function mountInstrumentPresets(track, controls, syncExpression){
   var row = document.createElement('div');
+  const fm = document.createElement('div');
+  fm.className = 'row fm-parameters';
   row.className = 'row';
   var label = document.createElement('label');
   label.append('楽器プリセット ');
@@ -11666,6 +11843,7 @@ function mountInstrumentPresets(track, controls, syncExpression){
   });
   select.append(windGroup);
   addInstrumentPresetOptions(select);
+  routeInstrumentOptions(select, track);
   label.append(select);
   row.append(label);
 
@@ -11680,14 +11858,22 @@ function mountInstrumentPresets(track, controls, syncExpression){
   wind.settings.prepend(waveLabel);
 
   function sync(){
-    select.value = track.windTone?.preset ?? track.instrumentTone?.preset ?? '';
-    controls.waveform.parentElement.hidden = !!track.instrumentTone;
+    const routeId = track.routePatch?.patchId;
+    const route = findRouteAPatch(routeId)?.asset || track.routePatch?.assetId !== undefined;
+    select.value = route ? routeId : track.windTone?.preset ?? track.instrumentTone?.preset ?? '';
+    controls.waveform.parentElement.hidden = route || !!track.instrumentTone;
     if (track.windTone) layerWave.value = track.windTone.layerWaveform;
     wind.sync();
     instrument.sync();
+    if (route) wind.details.hidden = instrument.details.hidden = true;
+    syncFmControls(track, fm);
   }
   select.onchange = trackEdit(function(){
     var id = select.value;
+    if (selectRouteInstrument(track, id)){
+      sync();
+      return;
+    }
     applySynthPreset(track, id);
     if (id){
       enablePresetReverb(state);
@@ -11700,8 +11886,60 @@ function mountInstrumentPresets(track, controls, syncExpression){
     refreshAutomationParam(track, 'reverbSend');
     sync();
   });
-  controls.synthVelocity.before(row, wind.details, instrument.details);
+  controls.synthVelocity.before(row, fm, wind.details, instrument.details);
   sync();
+}
+
+function mountBassRoutePresets(track, controls){
+  const label = document.createElement('label');
+  const select = document.createElement('select');
+  const fm = document.createElement('div');
+  fm.className = 'row fm-parameters';
+  select.add(new Option('標準ベース', ''));
+  routeInstrumentOptions(select, track);
+  label.append('楽器プリセット ', select);
+  controls.bassVelocity.before(label, fm);
+  select.value = findRouteAPatch(track.routePatch?.patchId)?.asset || track.routePatch?.assetId !== undefined
+    ? track.routePatch.patchId : '';
+  select.onchange = trackEdit(() => {
+    selectRouteInstrument(track, select.value);
+    syncFmControls(track, fm);
+  });
+  syncFmControls(track, fm);
+}
+
+function mountRouteTrackEffects(track, editor){
+  for (const [type, label] of [
+    ['vca-compressor', 'VCA コンプレッサー'],
+    ['transient-shaper', 'トランジェントシェイパー'],
+    ['dynamic-eq', 'ダイナミックEQ'],
+  ]){
+    const group = document.createElement('fieldset');
+    group.className = 'track-insert-settings row';
+    group.dataset.routeEffect = type;
+    const legend = document.createElement('legend');
+    legend.textContent = label;
+    const active = document.createElement('label');
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    active.append(toggle, ' ' + label + 'を有効にする');
+    const parameters = document.createElement('div');
+    parameters.className = 'row';
+    const existing = () => track.routeEffects?.find(insert => insert.type === type);
+    function update(change){
+      const previous = existing();
+      const effect = { id: previous?.id ?? type, type, enabled: toggle.checked, params: {}, ...previous, ...change };
+      track.routeEffects = previous ? track.routeEffects.map(insert => insert === previous ? effect : insert)
+        : [...(track.routeEffects ?? []), effect];
+    }
+    toggle.checked = existing()?.enabled ?? false;
+    toggle.onchange = trackEdit(() => update({ enabled: toggle.checked }));
+    bindRouteParameters(parameters, effectParameterRanges(type), { ...existing()?.params }, (name, value) => {
+      update({ params: { ...existing()?.params, [name]: value } });
+    });
+    group.append(legend, active, parameters);
+    editor.append(group);
+  }
 }
 
 function mountTrackInserts(track, editor){
@@ -11988,6 +12226,7 @@ function mountTrackPlugins(track, editor){
 function mountTrackEffects(track, section){
   var effects = $('trackEffects').content.firstElementChild.cloneNode(true);
   mountTrackInserts(track, effects.querySelector('.track-inserts'));
+  mountRouteTrackEffects(track, effects.querySelector('.track-inserts'));
   mountTrackPlugins(track, effects.querySelector('.track-plugins'));
   mountTrackEq(track, effects);
   var compressor = effects.querySelector('[name=trackCompressor]');
@@ -12664,7 +12903,10 @@ function mountTrack(track){
     mountDrumGenerator(track, section.querySelector('.drum-generator'));
   } else {
     bindPitchedControls(track, controls);
-    if (track.type === 'bass') mountBassGenerator(track, section.querySelector('.bass-generator'));
+    if (track.type === 'bass'){
+      mountBassRoutePresets(track, controls);
+      mountBassGenerator(track, section.querySelector('.bass-generator'));
+    }
     var chordControls = $('chordControls').content.firstElementChild.cloneNode(true);
     var place = chordControls.querySelector('button');
     controls.harmonyStatus = chordControls.querySelector('[role=status]');
@@ -13861,7 +14103,13 @@ function bind(){
   });
   ['reverbEnabled', 'delayEnabled', 'reverbPreset', 'delayDivision'].forEach(function(key){
     $(key).onchange = trackEdit(function(){
-      state[key] = this.type === 'checkbox' ? this.checked : this.value;
+      if (key === 'reverbPreset') setBrowserReverbPreset(this.value);
+      else state[key] = this.type === 'checkbox' ? this.checked : this.value;
+      if (key === 'reverbEnabled' && state.routeReverb){
+        state.routeReverb.mute = false;
+        const effect = browserReverbEffect();
+        if (effect) effect.enabled = this.checked;
+      }
       syncSpatialFxControls();
     });
   });
@@ -13963,6 +14211,7 @@ if (typeof window !== 'undefined') {
     serializeProject: () => serializeProject(),
     measureObjectiveAudioMetrics,
     renderProjectBuffer: async (project = snapshotRenderProject()) => {
+      project = await prepareBrowserRender(project);
       const renderPlugins = snapshotRenderPlugins(project);
       const tracks = audibleTracks(project);
       const totalSec = wavDuration(project, tracks, null);

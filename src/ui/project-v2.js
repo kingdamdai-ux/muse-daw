@@ -104,7 +104,8 @@ export function exportBrowserProjectV2(snapshot, title) {
         if (clip.audioAssetId) assets[clip.audioAssetId] = current.assets[clip.audioAssetId];
       }
     }
-    if (settings.routePatch && (result.kind !== 'audio' || originalClips)) result.instrument = settings.routePatch;
+    if (settings.routePatch === null) result.instrument = track.instrument;
+    else if (settings.routePatch && (result.kind !== 'audio' || originalClips)) result.instrument = settings.routePatch;
     if (settings.routeEffects !== undefined && (!from || !same(settings.routeEffects, (from.channel.inserts ?? []).filter(insert => isTrackEffect(insert.type))))) {
       const legacy = (result.channel.inserts ?? []).filter(insert => !isTrackEffect(insert.type));
       const inserts = [...legacy, ...settings.routeEffects];
