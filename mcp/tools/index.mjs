@@ -55,7 +55,7 @@ async function syncBrowserPreview(project, { play, seekBar }) {
   return { connected: false, clientCount: 0 };
 }
 
-export function createToolHandler(store, backend) {
+export function createToolHandler(store, backend, tools = toolSchemas) {
   const handlers = {
     project_manage: args => store.manage(args),
     project_get_overview: args => store.session.getOverview(args),
@@ -87,7 +87,7 @@ export function createToolHandler(store, backend) {
       return { ok: true };
     };
   }
-  const schemas = new Map(toolSchemas.map(({ name, inputSchema }) => [name, inputSchema]));
+  const schemas = new Map(tools.map(({ name, inputSchema }) => [name, inputSchema]));
   return async (name, args = {}) => {
     if (!schemas.has(name)) throw new Error('Unknown tool: ' + name);
     validateSchema(args, schemas.get(name), 'arguments');

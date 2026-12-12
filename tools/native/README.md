@@ -1,4 +1,4 @@
-# Windows x64 での CLAP レンダリング試験（M5B-2）
+# Windows x64 での CLAP レンダリング試験
 
 [ClapBackend](../../mcp/backends/clap.mjs) から C++ ホストを1回起動し、自作の正弦波音源を読み込んでステレオ WAV を作る。ブラウザと MCP サーバーの既定のレンダラーは引き続き Route A を使う。通常の `npm test` にはネイティブビルドを要求しない。
 
@@ -33,6 +33,63 @@ npm run test:native
 - `build/Release/muse-clap-host.exe` と `build/Release/reference-sine.clap` が生成される。音源 ID は `org.muse-daw.test.sine`。ビルド成果物とローカルの設定ファイルはコミットしない。
 - ホストはユーザーと同じ権限で音源を実行する。試験ではこのビルドで生成した音源を使う。ハッシュ照合はファイルの一致を確認するもので、任意のプラグインを隔離する機能はない。
 
+## MCP サーバーから使う
+
+### 1. 試験音源を登録する
+
+リポジトリ直下で次の PowerShell を実行する。初回登録用なので、既存の設定ファイルがあれば上書きせずに停止する。ビルドし直した場合は音源ファイルを確認し、既存の `basic-sine` のパスと SHA-256 を更新する。
+
+```powershell
+$plugin = (Resolve-Path -LiteralPath './tools/native/build/Release/reference-sine.clap' -ErrorAction Stop).Path
+$directory = Join-Path $env:LOCALAPPDATA 'muse-daw'
+$map = Join-Path $directory 'native-patch-map.json'
+$json = @{
+  'basic-sine' = @{
+    path = $plugin
+    pluginId = 'org.muse-daw.test.sine'
+    sha256 = (Get-FileHash -LiteralPath $plugin -Algorithm SHA256 -ErrorAction Stop).Hash
+  }
+} | ConvertTo-Json -Depth 3
+New-Item -ItemType Directory -Path $directory -Force | Out-Null
+New-Item -ItemType File -Path $map -Value $json -ErrorAction Stop | Out-Null
+```
+
+### 2. CLAP 専用の MCP サーバーを起動する
+
+x64 版 Node.js 20 以上を使う。MCP クライアントのサーバー設定例を示す。手元のチェックアウトに合わせて `args` を変更し、クライアントを再起動する。
+
+```json
+{
+  "mcpServers": {
+    "muse-daw-clap": {
+      "command": "node",
+      "args": ["C:/path/to/muse-daw/mcp/server.mjs"],
+      "env": { "MUSE_AUDIO_BACKEND": "clap" }
+    }
+  }
+}
+```
+
+環境変数が未指定または `web` の場合は Route A を使う。CLAP の音色は `basic-sine` のみで、音響解析、ステム、部分書き出し、DSP には対応しない。起動後に音源登録を修正した場合は、そのまま `audio_export` を再試行できる。
+
+### 3. 1小節の音声を書き出す
+
+次の順でツールを呼ぶ。`$trackId` は `track_configure` の戻り値にある `trackId` に、出力先は書き込み可能なフォルダ内の新しい絶対パスに置き換える。
+
+```json
+[
+  ["project_manage", {"action":"create","title":"CLAP check"}],
+  ["arrangement_set_structure", {"totalBars":1,"initialBpm":120}],
+  ["track_configure", {"action":"add","name":"Reference","kind":"instrument","instrument":{"patchId":"basic-sine"}}],
+  ["mixer_set_channel", {"trackId":"$trackId","gainDb":0,"pan":0}],
+  ["master_set_chain", {"gainDb":0}],
+  ["clip_write", {"trackId":"$trackId","startBar":1,"endBar":1,"notes":[{"tick":101,"duration":960,"pitch":69,"velocity":127}]}],
+  ["audio_export", {"outputPath":"C:/MuseTest/reference.wav","format":"wav24_48k"}]
+]
+```
+
+成功時は `sampleRate: 48000`、`bytes: 576044` が返る。設定エラーなら `%LOCALAPPDATA%\muse-daw\native-patch-map.json` とハッシュを、`CLAP host failed` なら Release ビルドと音源 ID を確認する。失敗した書き出しで既存の WAV は置き換わらない。
+
 ## 検証範囲
 
 [実機テスト](../../tests/native-clap.test.mjs) は一時フォルダに専用の音源対応表と出力先を作る。ユーザーの設定は変更しない。ホストまたは音源が見つからない場合は失敗する。
@@ -40,6 +97,7 @@ npm run test:native
 - 4/4、120 BPM、1小節の A4 を tick 101 から960 tick 発音する。48 kHz・24-bit PCM、全96,000フレームのうち、発音区間は `[2525, 26525)`。両チャンネルの全サンプルを比較し、RMS と2回の PCM ハッシュを検証する。
 - 512フレームのブロック境界での再発音、同じ高さの重複音、曲末のノートオフ、ゲインと24-bitの上下限を検証する。
 - 不正なイベント、ハッシュ、音源 ID、出力先の衝突で失敗し、既存ファイルが維持されることを確認する。
+- MCP の標準入出力経由で上記の曲を書き出す。音源 ID の不一致でホストが終了した後、同じセッションで登録を直し、最初の WAV と一致することを確認する。
 
 ## ホストの通信仕様
 

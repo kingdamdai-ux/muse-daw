@@ -105,3 +105,23 @@ export const toolSchemas = [
     object({ play: boolean, seekBar: bar })],
   ...Object.entries(editingTools).map(([name, [, description, schema]]) => [name, description, schema]),
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
+
+// Keep tool names stable while advertising the limits of the offline reference host.
+export const clapToolSchemas = toolSchemas.map(tool => {
+  switch (tool.name) {
+    case 'catalog_search_sounds':
+      return { ...tool, description: 'Search the CLAP reference catalog (basic-sine only).' };
+    case 'audio_analyze_mix':
+    case 'audio_ab_compare':
+      return { ...tool, description: 'Unavailable with CLAP. Start the web backend for mix analysis.' };
+    case 'audio_export':
+      return {
+        ...tool,
+        description: 'Export Standard MIDI or a full 48 kHz 24-bit CLAP WAV. WAV requires one basic-sine instrument, 1–8 bars of 4/4 at 120 BPM, notes and static gain only.',
+        inputSchema: object({ outputPath: string, format: choice('wav24_48k', 'midi'),
+          stems: { type: 'boolean', const: false }, ...range }, ['outputPath', 'format']),
+      };
+    default:
+      return tool;
+  }
+});
