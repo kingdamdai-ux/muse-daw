@@ -73,7 +73,8 @@ test('M5A-5: MCP sends preview edits and transport changes to local browser tabs
     return t.skip(error.message);
   }
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
@@ -116,6 +117,18 @@ test('M5A-5: MCP sends preview edits and transport changes to local browser tabs
   await page.waitForFunction(() => document.querySelector('#btnPlay').textContent.trim() === '▶ 再生' &&
     document.querySelector('#stepDots').children[16].classList.contains('on'));
 
+  const second = await context.newPage();
+  second.on('pageerror', error => errors.push(error.message));
+  await Promise.all([
+    second.waitForResponse(base + '/__muse_sync/events'),
+    second.goto(base + '/index.html'),
+  ]);
+  assert.deepEqual(await call('browser_preview_sync', { seekBar: 3 }), { connected: true, clientCount: 2 });
+  await Promise.all([page, second].map(tab => tab.waitForFunction(() =>
+    window.__MUSE_DAW__.getState().bpm === 137 &&
+    document.querySelector('#stepDots').children[32]?.classList.contains('on'))));
+  await second.close();
+
   const staticPage = await browser.newPage();
   const staticRequests = [];
   staticPage.on('request', request => { if (request.url().includes('/__muse_sync/')) staticRequests.push(request.url()); });
@@ -129,6 +142,8 @@ test('M5A-5: MCP sends preview edits and transport changes to local browser tabs
   });
   await staticPage.goto(base + '/index.html', { waitUntil: 'networkidle' });
   assert.deepEqual(staticRequests, []);
+  assert.deepEqual(await call('browser_preview_sync', { seekBar: 2 }), { connected: true, clientCount: 1 });
+  await page.waitForFunction(() => document.querySelector('#stepDots').children[16].classList.contains('on'));
   assert.deepEqual(errors, []);
   const blocked = await fetch(base + '/__muse_sync/push', { method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: 'https://example.test' }, body: '{}' });
