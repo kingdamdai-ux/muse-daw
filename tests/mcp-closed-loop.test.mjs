@@ -101,6 +101,13 @@ test('M4: MCP VCA survives save/load and affects the master and stem WAV', { tim
   assert.equal(zip.readUInt32LE(0), 0x04034b50);
   const offset = 30 + zip.readUInt16LE(26);
   assertWav(zip.subarray(offset, offset + zip.readUInt32LE(18)), { bits: 24 });
+  await t.test('MCP shapes transients on the same track insert path', async () => {
+    const shaper = { id: 'shape', type: 'transient-shaper', enabled: true, params: { attackDb: 10 } };
+    await call('mixer_set_channel', { trackId, inserts: [shaper] });
+    const shaped = await call('audio_analyze_mix', { includeStems: true });
+    assert.ok(shaped.master.samplePeakDbfs > dry.master.samplePeakDbfs + 0.5);
+    assert.ok(shaped.stems[0].truePeakDbtp > dry.stems[0].truePeakDbtp + 0.5);
+  });
 });
 
 function tonePower(wav, frequency, start, count) {

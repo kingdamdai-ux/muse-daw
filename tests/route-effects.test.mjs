@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { amplitudeDb, compressorGainDb, createCompressor } from '../src/audio/dsp/dynamics.js';
+import { createTransientShaper } from '../src/audio/dsp/transient-shaper.js';
 import { ProjectSession } from '../src/core/commands.js';
 import { normalizeEffectParams } from '../src/core/effect-params.js';
 
@@ -58,4 +59,25 @@ test('invalid VCA params identify the effect and roll back a whole batch', () =>
   ]), /track .* insert comp\.params\.ratio/);
   assert.deepEqual(session.getProject(), before);
   assert.throws(() => normalizeEffectParams('vca-compressor', { attack: 20 }), /unknown parameter/);
+});
+
+test('transient shaper adjusts the onset and decay independently with linked stereo gain', () => {
+  const sampleRate = 48000;
+  const signal = new Float32Array(sampleRate).fill(0.25);
+  signal.fill(0.025, sampleRate / 2);
+  const right = signal.map(sample => -sample / 2);
+  const output = [new Float32Array(signal.length), new Float32Array(signal.length)];
+  const render = params => createTransientShaper(sampleRate,
+    normalizeEffectParams('transient-shaper', params))([signal, right], output);
+  const onset = 96;
+  const tail = sampleRate / 2 + 2400;
+  render();
+  assert.deepEqual(output, [signal, right]);
+  render({ attackDb: 6 });
+  assert.ok(output[0][onset] > signal[onset] * 1.8);
+  assert.equal(output[0][tail], signal[tail]);
+  assert.equal(output[1][onset] * -2, output[0][onset]);
+  render({ sustainDb: -6 });
+  assert.equal(output[0][onset], signal[onset]);
+  assert.ok(output[0][tail] < signal[tail] * 0.85);
 });
