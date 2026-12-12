@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 import { ClapBackend } from '../mcp/backends/clap.mjs';
+import { analyzeClapRender } from '../mcp/backends/clap-analysis.mjs';
 import { prepareClapRender } from '../mcp/backends/clap-render.mjs';
 
 const mockHost = fileURLToPath(new URL('./fixtures/mock-clap-host.mjs', import.meta.url));
@@ -148,6 +149,34 @@ test('mock CLAP host renders deterministic stereo PCM at the specified frames an
   request.project.tracks[0].channel.gainDb = -6;
   await adapter.renderExport(request);
   assert.equal((await readFile(outputPath)).readIntLE(44 + 6 * 2525, 3), Math.round(2097152 * 10 ** -0.5));
+});
+
+test('CLAP analysis decodes signed stereo PCM and cleans up its private WAV', async t => {
+  const { backend, request, dir } = await fixture(t);
+  const initial = await readdir(dir);
+  const adapter = backend('opposite');
+  const original = structuredClone(request.project);
+  const report = await analyzeClapRender({ project: request.project }, options => adapter.renderExport(options), dir);
+  assert.deepEqual(report.range, { startBar: 1, endBar: 1, sampleRate: 48000, durationSec: 2 });
+  assert.ok(Math.abs(report.master.stereo.phaseCorrelation + 1) < 1e-6);
+  assert.ok(Math.abs(report.master.samplePeakDbfs - 20 * Math.log10(0.25)) < 1e-5);
+  assert.ok(Math.abs(report.master.rmsDbfs - 20 * Math.log10(0.25 / Math.sqrt(8))) < 1e-5);
+  assert.deepEqual(report.stems, []);
+  assert.deepEqual(request.project, original);
+  assert.deepEqual(await readdir(dir), initial);
+});
+
+test('CLAP analysis removes private files on invalid PCM, host exit and timeout', async t => {
+  const { backend, request, dir } = await fixture(t);
+  const initial = await readdir(dir);
+  for (const [mode, reason] of [
+    ['bad-header', /host WAV/], ['truncated', /host WAV/], ['crash', /host failed/], ['hang', /timed out/],
+  ]) {
+    const adapter = backend(mode, mode === 'hang' ? { timeoutMs: 300 } : {});
+    await assert.rejects(analyzeClapRender({ project: request.project }, options => adapter.renderExport(options), dir), reason);
+    assert.deepEqual(await readdir(dir), initial);
+    assert.equal(await readFile(request.outputPath, 'utf8'), 'previous');
+  }
 });
 
 test('CLAP WAV export cannot replace its own inputs', async t => {

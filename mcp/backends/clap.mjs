@@ -116,9 +116,13 @@ export class ClapBackend extends AudioBackendAdapter {
   }
 
   async renderExport(options) {
+    return this.#runExclusive(() => this.#render(options));
+  }
+
+  async #runExclusive(operation) {
     if (this.#disposed) throw new Error('CLAP backend disposed');
     if (this.#pending) throw new Error('CLAP render already in progress');
-    this.#pending = this.#render(options);
+    this.#pending = operation();
     try {
       return await this.#pending;
     } finally {
