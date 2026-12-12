@@ -60,6 +60,10 @@
 | `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
 | `browser_preview_sync` | `play?: boolean`, `seekBar?: number` | 開いているブラウザ DAW 画面へ編集状態をリアルタイム反映（任意接続時） |
 
+`npm run dev` でローカルのDAWを開いている間、`browser_preview_sync` は現在のIR v2を接続中の全タブに反映します。反映前のプロジェクトはUndoで復元できます。`seekBar` は1始まりで、`play: true` は再生、`play: false` は停止です。自動再生が保留された場合はブラウザ上の再生ボタンから続けられます。
+
+戻り値は `{ connected, clientCount }` です。`MUSE_DEV_SERVER_URL` でMCP側のループバック接続先を指定でき、既定は `http://127.0.0.1:3000` です。開発サーバーや接続中のタブがない場合は `{ connected: false, clientCount: 0 }` を返します。
+
 ---
 
 ## 3. `audio_analyze_mix` 客観音響解析レポート仕様

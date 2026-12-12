@@ -35,6 +35,26 @@ async function compareMix(backend, baselineProject, currentProject, range) {
   };
 }
 
+async function syncBrowserPreview(project, { play, seekBar }) {
+  try {
+    const url = new URL('/__muse_sync/push', process.env.MUSE_DEV_SERVER_URL ?? 'http://127.0.0.1:3000');
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project, play, seekBar }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    });
+    if (response.ok) {
+      const { clientCount } = await response.json();
+      if (Number.isSafeInteger(clientCount) && clientCount >= 0) return { connected: clientCount > 0, clientCount };
+    }
+  } catch {
+    // Browser preview is optional. The editing session continues when it is unavailable.
+  }
+  return { connected: false, clientCount: 0 };
+}
+
 export function createToolHandler(store, backend) {
   const handlers = {
     project_manage: args => store.manage(args),
@@ -57,7 +77,7 @@ export function createToolHandler(store, backend) {
       await writeFile(args.outputPath, data);
       return { outputPath: args.outputPath, format: args.format, bytes: data.length };
     },
-    browser_preview_sync: () => ({ connected: false }),
+    browser_preview_sync: args => syncBrowserPreview(store.session.getProject(), args),
   };
   for (const [name, [command]] of Object.entries(editingTools)) {
     handlers[name] = args => {

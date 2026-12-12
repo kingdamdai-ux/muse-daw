@@ -101,7 +101,7 @@ export const toolSchemas = [
   ['audio_export', 'Write audio, a stem ZIP, or Standard MIDI to a local output path.',
     object({ outputPath: string, format: choice('wav16', 'wav24_48k', 'wav32f', 'mp3', 'flac24', 'midi'),
       stems: boolean, ...range }, ['outputPath', 'format'])],
-  ['browser_preview_sync', 'Check whether a browser preview is connected.',
+  ['browser_preview_sync', 'Send the current project and optional transport changes to local browser previews.',
     object({ play: boolean, seekBar: bar })],
   ...Object.entries(editingTools).map(([name, [, description, schema]]) => [name, description, schema]),
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));

@@ -4,6 +4,7 @@ import { toLegacyProject } from './audio/project-render.js';
 import { isProjectV2 } from './core/migrate-v1.js';
 import { linearToDb, validateProjectV2 } from './core/schema-v2.js';
 import { exportBrowserProjectV2, keepBrowserRouteSettings, projectV2Projection } from './ui/project-v2.js';
+import { connectBrowserPreview } from './ui/live-sync.js';
 import { browserRouteProject, hasRouteAudio, prepareProjectRouteAudio } from './audio/route-project.js';
 import { loadRouteEffects } from './audio/dsp/route-effects.js';
 import { FDN_ROOM, effectParameterRanges, normalizeEffectParams } from './core/effect-params.js';
@@ -498,7 +499,7 @@ function refreshLiveRoute(){
   return liveRoutePending;
 }
 
-function ensureCtx(){
+function ensureCtx(resume = true){
   if (!ctx){
     var AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC({ sampleRate: RENDER_SAMPLE_RATE });
@@ -531,7 +532,7 @@ function ensureCtx(){
     });
   }
   wakeMixerMeters();
-  if (ctx.state === 'suspended') ctx.resume();
+  if (resume && ctx.state === 'suspended') void ctx.resume().catch(error => setStatus(error.message));
   refreshLiveRoute();
   return ctx;
 }
@@ -8447,6 +8448,14 @@ async function prepareImportedProject(raw){
   return project;
 }
 
+function applyImportedProject(project){
+  saveAutomaticBackup();
+  editProject(function(){ applyProject(project, new Map()); });
+  resetReferenceForProject();
+  restoreProjectShortcuts(project);
+  saveAutomaticBackup();
+}
+
 async function importProject(file){
   var request = ++projectLoadRequest;
   var status = $('projectFileStatus');
@@ -8466,12 +8475,44 @@ async function importProject(file){
     status.textContent = 'JSONのインポートをキャンセルしました。';
     return;
   }
-  saveAutomaticBackup();
-  editProject(function(){ applyProject(project, new Map()); });
-  resetReferenceForProject();
+  applyImportedProject(project);
   status.textContent = 'JSONをインポートしました。';
-  restoreProjectShortcuts(project);
-  saveAutomaticBackup();
+}
+
+async function syncBrowserPreview({ project, play, seekBar }){
+  const wasPlaying = playing;
+  const previousTick = currentTick;
+  if (project){
+    const request = ++projectLoadRequest;
+    const imported = await prepareImportedProject(project);
+    if (request !== projectLoadRequest) return;
+    if (playing) stopPlay();
+    applyImportedProject(imported);
+  }
+  if (play === false) stopPlay();
+  if (seekBar !== undefined){
+    seekToStep((Math.min(seekBar, barCount(state.stepCount)) - 1) * DEFAULT_STEPS);
+  } else if (project && wasPlaying && play !== false) {
+    seekToTick(Math.min(previousTick, (state.stepCount - 1) * TICKS_PER_STEP));
+  }
+  const message = 'MCPから同期しました';
+  $('projectFileStatus').textContent = message + '。';
+  if (!(play === true || wasPlaying && play !== false) || playing) {
+    setStatus(message + '。');
+    return;
+  }
+  const context = ensureCtx(false);
+  if (context.state !== 'running'){
+    // resume() can remain pending until a user gesture.
+    let timer;
+    await Promise.race([
+      context.resume().catch(() => {}),
+      new Promise(resolve => { timer = setTimeout(resolve, 350); }),
+    ]);
+    clearTimeout(timer);
+  }
+  if (context.state === 'running') await startPlay();
+  else setStatus(message + '（▶ 再生を押すと試聴できます）');
 }
 
 /* ---------- プロジェクト共有・コメント ---------- */
@@ -14204,6 +14245,7 @@ mountMasteringControls();
 loadDemo();
 bindProjectVersions();
 loadSharedProject();
+connectBrowserPreview(syncBrowserPreview, error => setStatus('MCP同期に失敗しました。' + error.message));
 
 if (typeof window !== 'undefined') {
   window.__MUSE_DAW__ = {

@@ -7,10 +7,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { BrowserUnavailableError, launchChromium } from '../tools/chromium.mjs';
+import { createDevServer } from '../tools/dev-server.mjs';
 
-function startClient(t) {
+function startClient(t, env = process.env) {
   const server = fileURLToPath(new URL('../mcp/server.mjs', import.meta.url));
-  const child = spawn(process.execPath, [server], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [server], { stdio: ['pipe', 'pipe', 'pipe'], env });
   const responses = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const closed = once(child, 'close');
   let stderr = '';
@@ -55,6 +57,102 @@ function assertWav(bytes, { rate = 48000, bits, encoding = 1 }) {
   assert.equal(bytes.readUInt32LE(4), bytes.length - 8);
   assert.ok(bytes.subarray(44).some(byte => byte !== 0));
 }
+
+test('M5A-5: MCP sends preview edits and transport changes to local browser tabs', { timeout: 40000 }, async t => {
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => { server.close(); });
+  const { call } = startClient(t, { ...process.env, MUSE_DEV_SERVER_URL: base });
+  assert.deepEqual(await call('browser_preview_sync'), { connected: false, clientCount: 0 });
+  let browser;
+  try {
+    browser = await launchChromium();
+  } catch (error) {
+    if (!(error instanceof BrowserUnavailableError) || process.env.CI_REQUIRE_BROWSER === '1') throw error;
+    return t.skip(error.message);
+  }
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    const StandardEventSource = EventSource;
+    window.EventSource = class extends StandardEventSource {
+      constructor(url) {
+        super(url);
+        this.addEventListener('open', () => { window.previewConnected = true; });
+      }
+    };
+  });
+  await page.goto(base + '/index.html');
+  await page.waitForFunction(() => window.previewConnected === true);
+  await call('project_manage', { action: 'create', title: 'MCP preview' });
+  await call('arrangement_set_structure', { totalBars: 3, initialBpm: 137 });
+  const { trackId } = await call('track_configure', {
+    action: 'add', name: 'MCP lead', instrument: { patchId: 'wasm-fm-keys', params: { ratio: 3 } },
+  });
+  await call('clip_write', { trackId, startBar: 2, endBar: 2, notes: [
+    { tick: 3941, duration: 700, pitch: 62, velocity: 101 },
+  ] });
+  assert.deepEqual(await call('browser_preview_sync', { seekBar: 2 }), { connected: true, clientCount: 1 });
+  await page.waitForFunction(() => {
+    const state = window.__MUSE_DAW__.getState();
+    return state.bpm === 137 && state.tracks.length === 1 && state.tracks[0].notes['62:' + 3941 / 80] === 101 &&
+      state.tracks[0].routePatch.patchId === 'wasm-fm-keys' &&
+      document.querySelector('#stepDots').children[16].classList.contains('on');
+  });
+  await page.click('#btnUndo');
+  assert.notEqual(await page.evaluate(() => window.__MUSE_DAW__.getState().bpm), 137);
+  await page.click('#btnRedo');
+
+  // A gesture starts the real playback context before the remote start request.
+  await page.click('#btnPlay');
+  await page.waitForFunction(() => document.querySelector('#btnPlay').textContent.includes('再生中'));
+  await page.click('#btnPlay');
+  await call('browser_preview_sync', { play: true, seekBar: 2 });
+  await page.waitForFunction(() => document.querySelector('#btnPlay').textContent.includes('再生中'));
+  await call('browser_preview_sync', { play: false, seekBar: 2 });
+  await page.waitForFunction(() => document.querySelector('#btnPlay').textContent.trim() === '▶ 再生' &&
+    document.querySelector('#stepDots').children[16].classList.contains('on'));
+
+  const second = await context.newPage();
+  second.on('pageerror', error => errors.push(error.message));
+  await Promise.all([
+    second.waitForResponse(base + '/__muse_sync/events'),
+    second.goto(base + '/index.html'),
+  ]);
+  assert.deepEqual(await call('browser_preview_sync', { seekBar: 3 }), { connected: true, clientCount: 2 });
+  await Promise.all([page, second].map(tab => tab.waitForFunction(() =>
+    window.__MUSE_DAW__.getState().bpm === 137 &&
+    document.querySelector('#stepDots').children[32]?.classList.contains('on'))));
+  await second.close();
+
+  const staticPage = await browser.newPage();
+  const staticRequests = [];
+  staticPage.on('request', request => { if (request.url().includes('/__muse_sync/')) staticRequests.push(request.url()); });
+  staticPage.on('pageerror', error => errors.push(error.message));
+  staticPage.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  await staticPage.route('**/index.html', async route => {
+    const response = await route.fetch();
+    const headers = response.headers();
+    delete headers['server-timing'];
+    await route.fulfill({ response, headers });
+  });
+  await staticPage.goto(base + '/index.html', { waitUntil: 'networkidle' });
+  assert.deepEqual(staticRequests, []);
+  assert.deepEqual(await call('browser_preview_sync', { seekBar: 2 }), { connected: true, clientCount: 1 });
+  await page.waitForFunction(() => document.querySelector('#stepDots').children[16].classList.contains('on'));
+  assert.deepEqual(errors, []);
+  const blocked = await fetch(base + '/__muse_sync/push', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://example.test' }, body: '{}' });
+  assert.equal(blocked.status, 403);
+  await page.close();
+  await staticPage.close();
+  await new Promise(resolve => server.close(resolve));
+  assert.deepEqual(await call('browser_preview_sync'), { connected: false, clientCount: 0 });
+});
 
 test('M4: MCP VCA survives save/load and affects the master and stem WAV', { timeout: 60000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'muse-daw-vca-'));
@@ -416,7 +514,6 @@ test('MCP stdio composes, measures, revises, compares and exports an eight-bar m
   await call('project_manage', { action: 'save', path: projectPath });
   const loaded = await call('project_manage', { action: 'load', path: projectPath });
   assert.equal(loaded.tracks.length, 3);
-  assert.deepEqual(await call('browser_preview_sync'), { connected: false });
 
   const midiPath = join(directory, 'mix.mid');
   await call('audio_export', { outputPath: midiPath, format: 'midi', startBar: 2, endBar: 3 });
