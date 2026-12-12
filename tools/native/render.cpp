@@ -58,9 +58,8 @@ std::vector<uint8_t> wavBuffer(uint32_t frames) {
     return wav;
 }
 
-std::vector<uint8_t> process(Plugin plugin, const RenderPlan &plan) {
-    auto wav = wavBuffer(plan.frames);
-    size_t cursor = 44;
+std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames) {
+    std::vector<float> audio(frames * 2);
     Events events;
     clap_input_events_t input{
         &events,
@@ -86,10 +85,10 @@ std::vector<uint8_t> process(Plugin plugin, const RenderPlan &plan) {
     require(plugin->start_processing(plugin), "Cannot start CLAP processing");
     std::unique_ptr<const clap_plugin_t, decltype(plugin->stop_processing)> stop(plugin, plugin->stop_processing);
     auto next = plan.events.begin();
-    for (uint32_t start = 0; start < plan.frames || next != plan.events.end();) {
+    for (uint32_t start = 0; start < frames || next != plan.events.end();) {
         // A note may end exactly at the song boundary. Process that off in
         // one extra frame without extending the exported PCM.
-        const uint32_t count = std::min(blockSize, plan.frames - start);
+        const uint32_t count = std::min(blockSize, frames - start);
         block.frames_count = count ? count : 1;
         block.steady_time = start;
         events.clear();
@@ -102,29 +101,17 @@ std::vector<uint8_t> process(Plugin plugin, const RenderPlan &plan) {
         bus.constant_mask = 0;
         require(plugin->process(plugin, &block) != CLAP_PROCESS_ERROR, "CLAP processing failed");
         for (uint32_t i = 0; i < count; ++i) {
-            for (const auto *channel : channels) {
-                const double sample = channel[i] * plan.gain;
-                require(std::isfinite(sample), "Non-finite sample");
-                const auto pcm = static_cast<uint32_t>(std::lround(
-                    std::clamp(sample * 8388608.0, -8388608.0, 8388607.0)));
-                for (int shift : {0, 8, 16}) wav[cursor++] = static_cast<uint8_t>(pcm >> shift);
+            for (size_t c = 0; c < 2; ++c) {
+                require(std::isfinite(channels[c][i]), "Non-finite sample");
+                audio[2 * (start + i) + c] = channels[c][i];
             }
         }
         start += count;
     }
-    return wav;
+    return audio;
 }
-} // namespace
-
-std::vector<uint8_t> render(const clap_plugin_entry_t &entry, const std::string &path,
-                            const std::string &pluginId, const RenderPlan &plan) {
-    require(clap_version_is_compatible(entry.clap_version) && entry.init(path.c_str()), "Cannot initialize CLAP");
-    struct EntryGuard {
-        const clap_plugin_entry_t &entry;
-        ~EntryGuard() { entry.deinit(); }
-    } guard{entry};
-    const auto *factory = static_cast<const clap_plugin_factory_t *>(entry.get_factory(CLAP_PLUGIN_FACTORY_ID));
-    require(factory, "Missing CLAP factory");
+std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::string &pluginId,
+                               const TrackPlan &track, uint32_t frames) {
     Host host;
     Plugin p = factory->create_plugin(factory, &host.api, pluginId.c_str());
     require(p, "Unknown CLAP plugin ID");
@@ -139,7 +126,71 @@ std::vector<uint8_t> render(const clap_plugin_entry_t &entry, const std::string 
     std::unique_ptr<const clap_plugin_t, decltype(p->deactivate)> deactivate(p, p->deactivate);
     const auto *latency = static_cast<const clap_plugin_latency_t *>(p->get_extension(p, CLAP_EXT_LATENCY));
     require(!latency || latency->get(p) == 0, "Plugin latency unsupported");
-    auto wav = std::async(std::launch::async, process, p, std::cref(plan)).get();
+    auto audio = std::async(std::launch::async, process, p, std::cref(track), frames).get();
     require(!host.unsupported, "Unsupported CLAP host request");
-    return wav;
+    return audio;
+}
+
+void writeSample(std::vector<uint8_t> &wav, size_t index, double sample) {
+    require(std::isfinite(sample), "Non-finite sample");
+    const auto pcm = static_cast<uint32_t>(std::lround(
+        std::clamp(sample * 8388608.0, -8388608.0, 8388607.0)));
+    for (int byte = 0; byte < 3; ++byte) wav[44 + 3 * index + byte] = static_cast<uint8_t>(pcm >> (8 * byte));
+}
+
+// Unity center for the dual-mono reference instrument. Make hard pans exactly silent.
+std::array<double, 2> panGains(double pan) {
+    if (pan == 0) return {1, 1};
+    const double angle = (pan + 1) * std::acos(-1.0) / 4;
+    return {pan == 1 ? 0 : std::sqrt(2.0) * std::cos(angle),
+            pan == -1 ? 0 : std::sqrt(2.0) * std::sin(angle)};
+}
+} // namespace
+
+RenderedAudio render(const clap_plugin_entry_t &entry, const std::string &path,
+                     const std::string &pluginId, const RenderPlan &plan) {
+    require(clap_version_is_compatible(entry.clap_version) && entry.init(path.c_str()), "Cannot initialize CLAP");
+    struct EntryGuard {
+        const clap_plugin_entry_t &entry;
+        ~EntryGuard() { entry.deinit(); }
+    } guard{entry};
+    const auto *factory = static_cast<const clap_plugin_factory_t *>(entry.get_factory(CLAP_PLUGIN_FACTORY_ID));
+    require(factory, "Missing CLAP factory");
+
+    // A fully muted mix creates no instances. Check the configured ID even then.
+    bool found = false;
+    const auto count = factory->get_plugin_count(factory);
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto *desc = factory->get_plugin_descriptor(factory, i);
+        if (desc && desc->id && pluginId == desc->id && clap_version_is_compatible(desc->clap_version)) {
+            found = true;
+            break;
+        }
+    }
+    require(found, "Unknown CLAP plugin ID");
+
+    RenderedAudio result;
+    result.stems.resize(plan.tracks.size());
+    std::vector<double> mix(plan.frames * 2);
+    // Match the original single-track gain calculation down to the last PCM bit.
+    const bool combined = plan.tracks.size() == 1 && plan.tracks[0].pan == 0;
+    for (size_t index = 0; index < plan.tracks.size(); ++index) {
+        const auto &track = plan.tracks[index];
+        if (!track.inMix && track.stemPath.empty()) continue;
+        const auto audio = renderTrack(factory, pluginId, track, plan.frames);
+        const auto pan = panGains(track.pan);
+        const double gain = std::pow(10.0, track.gainDb / 20);
+        const double mixGain = combined ? std::pow(10.0, (track.gainDb + plan.masterGainDb) / 20) : gain;
+        auto &stem = result.stems[index];
+        if (!track.stemPath.empty()) stem = wavBuffer(plan.frames);
+        for (size_t i = 0; i < audio.size(); ++i) {
+            const double sample = audio[i] * pan[i % 2];
+            if (track.inMix) mix[i] += sample * mixGain;
+            if (!stem.empty()) writeSample(stem, i, sample * gain);
+        }
+    }
+    const double master = combined ? 1 : std::pow(10.0, plan.masterGainDb / 20);
+    result.master = wavBuffer(plan.frames);
+    for (size_t i = 0; i < mix.size(); ++i) writeSample(result.master, i, mix[i] * master);
+    return result;
 }

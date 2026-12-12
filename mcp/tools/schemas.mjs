@@ -123,7 +123,7 @@ export const clapToolSchemas = toolSchemas.map(tool => {
     case 'audio_export':
       return {
         ...tool,
-        description: 'Export Standard MIDI or a full 48 kHz 24-bit CLAP WAV. WAV requires one basic-sine instrument, 1–8 bars of 4/4 at 120 BPM, notes and static gain only.',
+        description: 'Export Standard MIDI or a full 48 kHz 24-bit CLAP WAV. WAV supports 1–8 basic-sine tracks, 1–8 bars of 4/4 at 120 BPM, notes, static gain, pan, mute and solo.',
         inputSchema: object({ outputPath: string, format: choice('wav24_48k', 'midi'),
           stems: { type: 'boolean', const: false }, ...range }, ['outputPath', 'format']),
       };

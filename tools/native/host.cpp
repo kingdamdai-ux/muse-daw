@@ -27,13 +27,18 @@ double number(const Json &value, double low, double high) {
     return value.get<double>();
 }
 
-RenderPlan parsePlan(const Json &j) {
-    require(j.at("version") == 1 && j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
-            "Unsupported CLAP render protocol");
-    const auto frames = integer(j.at("frames"), 8 * 96000);
-    require(frames && frames % 96000 == 0, "Expected 1 to 8 bars");
-    const double db = number(j.at("trackGainDb"), -120, 24) + number(j.at("masterGainDb"), -120, 12);
-    RenderPlan plan{frames, std::pow(10.0, db / 20), {}};
+std::string textField(const Json &value);
+
+TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy) {
+    TrackPlan plan{number(j.at("trackGainDb"), -120, 24), 0, true, {}, {}};
+    if (!legacy) {
+        plan.pan = number(j.at("pan"), -1, 1);
+        plan.inMix = j.at("inMix").get<bool>();
+        if (j.contains("stemPath")) {
+            plan.stemPath = textField(j.at("stemPath"));
+            require(std::filesystem::u8path(plan.stemPath).is_absolute(), "Expected absolute stem path");
+        }
+    }
     require(j.at("events").is_array(), "Expected events array");
     std::unordered_map<int32_t, int16_t> active;
     for (const auto &item : j.at("events")) {
@@ -63,6 +68,23 @@ RenderPlan parsePlan(const Json &j) {
         plan.events.push_back(e);
     }
     require(active.empty(), "Missing note off");
+    return plan;
+}
+
+RenderPlan parsePlan(const Json &j) {
+    const auto &version = j.at("version");
+    require((version == 1 || version == 2) && j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
+            "Unsupported CLAP render protocol");
+    const auto frames = integer(j.at("frames"), 8 * 96000);
+    require(frames && frames % 96000 == 0, "Expected 1 to 8 bars");
+    RenderPlan plan{frames, number(j.at("masterGainDb"), -120, 12), {}};
+    if (version == 1) {
+        plan.tracks.push_back(parseTrack(j, frames, true));
+    } else {
+        const auto &tracks = j.at("tracks");
+        require(tracks.is_array() && !tracks.empty() && tracks.size() <= 8, "Expected 1 to 8 tracks");
+        for (const auto &track : tracks) plan.tracks.push_back(parseTrack(track, frames, false));
+    }
     return plan;
 }
 
@@ -131,8 +153,12 @@ int main() {
         std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> unload(module, FreeLibrary);
         const auto *entry = reinterpret_cast<const clap_plugin_entry_t *>(GetProcAddress(module, "clap_entry"));
         require(entry, "Missing clap_entry");
-        save(output, render(*entry, path, id, plan));
-        std::cout << Json{{"version", 1}, {"pluginId", id}, {"frames", plan.frames}}.dump() << '\n';
+        const auto audio = render(*entry, path, id, plan);
+        for (size_t i = 0; i < plan.tracks.size(); ++i) {
+            if (!audio.stems[i].empty()) save(std::filesystem::u8path(plan.tracks[i].stemPath), audio.stems[i]);
+        }
+        save(output, audio.master);
+        std::cout << Json{{"version", request.at("version")}, {"pluginId", id}, {"frames", plan.frames}}.dump() << '\n';
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
