@@ -2,9 +2,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <future>
+#include <iostream>
 #include <memory>
 
 namespace {
@@ -12,9 +14,8 @@ using Plugin = const clap_plugin_t *;
 using Events = std::vector<clap_event_note_t>;
 
 struct Host {
-    // This offline host always processes every block. It cannot handle restarts
-    // or main-thread callbacks from a plug-in during a render.
     std::atomic<bool> unsupported{false};
+    std::atomic<bool> callback{false};
     static void rejectRequest(const clap_host_t *host) {
         static_cast<Host *>(host->host_data)->unsupported = true;
     }
@@ -22,19 +23,35 @@ struct Host {
         CLAP_VERSION, this, "Muse Offline Host", "muse-daw",
         "https://github.com/kingdamdai-ux/muse-daw", "1.0",
         [](const clap_host_t *, const char *) -> const void * { return nullptr; },
-        rejectRequest, [](const clap_host_t *) {}, rejectRequest
+        rejectRequest, [](const clap_host_t *) {}, [](const clap_host_t *host) {
+            static_cast<Host *>(host->host_data)->callback = true;
+        }
     };
 };
 
-void checkPorts(Plugin p) {
+struct Ports {
+    uint32_t inputs, outputs;
+};
+
+Ports checkPorts(Plugin p, bool surge) {
     const auto *audio = static_cast<const clap_plugin_audio_ports_t *>(p->get_extension(p, CLAP_EXT_AUDIO_PORTS));
     const auto *notes = static_cast<const clap_plugin_note_ports_t *>(p->get_extension(p, CLAP_EXT_NOTE_PORTS));
     clap_audio_port_info_t out{};
     clap_note_port_info_t in{};
-    require(audio && audio->count(p, true) == 0 && audio->count(p, false) == 1 &&
-            audio->get(p, 0, false, &out) && out.channel_count == 2, "Expected one stereo output and no audio inputs");
+    require(audio && notes, "Missing audio or note ports");
+    Ports ports{audio->count(p, true), audio->count(p, false)};
+    if (surge) std::cerr << "inputs=" << ports.inputs << " outputs=" << ports.outputs
+                         << " notes=" << notes->count(p, true) << '\n';
+    require(ports.inputs <= (surge ? 1u : 0u) && ports.outputs >= 1 && ports.outputs <= (surge ? 3u : 1u),
+            "Unsupported audio port count");
+    for (bool input : {true, false}) {
+        for (uint32_t i = 0; i < (input ? ports.inputs : ports.outputs); ++i) {
+            require(audio->get(p, i, input, &out) && out.channel_count == 2, "Expected stereo audio ports");
+        }
+    }
     require(notes && notes->count(p, true) == 1 && notes->get(p, 0, true, &in) &&
             (in.supported_dialects & CLAP_NOTE_DIALECT_CLAP), "Expected one CLAP note input");
+    return ports;
 }
 
 std::vector<uint8_t> wavBuffer(uint32_t frames) {
@@ -58,7 +75,7 @@ std::vector<uint8_t> wavBuffer(uint32_t frames) {
     return wav;
 }
 
-std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames) {
+std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames, Ports ports) {
     std::vector<float> audio(frames * 2);
     Events events;
     clap_input_events_t input{
@@ -73,12 +90,16 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames
     clap_output_events_t output{nullptr, [](const clap_output_events_t *, const clap_event_header_t *) {
         return true; // The offline export consumes only audio.
     }};
-    std::array<float, blockSize> left{}, right{};
-    float *channels[] = {left.data(), right.data()};
-    clap_audio_buffer_t bus{channels, nullptr, 2, 0, 0};
+    std::array<std::array<float, blockSize>, 8> samples{};
+    float *channels[8];
+    for (size_t i = 0; i < samples.size(); ++i) channels[i] = samples[i].data();
+    clap_audio_buffer_t buses[4]{};
+    for (size_t i = 0; i < 4; ++i) buses[i] = {channels + 2 * i, nullptr, 2, 0, 0};
     clap_process_t block{};
-    block.audio_outputs = &bus;
-    block.audio_outputs_count = 1;
+    block.audio_outputs = buses;
+    block.audio_outputs_count = ports.outputs;
+    block.audio_inputs = ports.inputs ? &buses[3] : nullptr;
+    block.audio_inputs_count = ports.inputs;
     block.in_events = &input;
     block.out_events = &output;
 
@@ -96,9 +117,8 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames
             events.push_back(*next++);
             events.back().header.time -= start;
         }
-        left.fill(0);
-        right.fill(0);
-        bus.constant_mask = 0;
+        for (auto &channel : samples) channel.fill(0);
+        for (auto &bus : buses) bus.constant_mask = 0;
         require(plugin->process(plugin, &block) != CLAP_PROCESS_ERROR, "CLAP processing failed");
         for (uint32_t i = 0; i < count; ++i) {
             for (size_t c = 0; c < 2; ++c) {
@@ -118,7 +138,16 @@ std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::
     std::unique_ptr<const clap_plugin_t, decltype(p->destroy)> destroy(p, p->destroy);
     require(p->desc && p->desc->id && pluginId == p->desc->id &&
             clap_version_is_compatible(p->desc->clap_version) && p->init(p), "Invalid CLAP plugin");
-    checkPorts(p);
+    const bool surge = !track.preset.empty();
+    if (surge) {
+        auto *loader = static_cast<const clap_plugin_preset_load_t *>(p->get_extension(p, CLAP_EXT_PRESET_LOAD));
+        if (!loader) loader = static_cast<const clap_plugin_preset_load_t *>(p->get_extension(p, CLAP_EXT_PRESET_LOAD_COMPAT));
+        std::cerr << "preset=" << bool(loader) << " state=" << bool(p->get_extension(p, CLAP_EXT_STATE))
+                  << " render=" << bool(p->get_extension(p, CLAP_EXT_RENDER)) << '\n';
+        require(loader && loader->from_location(p, CLAP_PRESET_DISCOVERY_LOCATION_FILE, track.preset.c_str(), nullptr),
+                "Preset load failed");
+    }
+    const auto ports = checkPorts(p, surge);
     const auto *mode = static_cast<const clap_plugin_render_t *>(p->get_extension(p, CLAP_EXT_RENDER));
     if (mode) require(!mode->has_hard_realtime_requirement(p) && mode->set(p, CLAP_RENDER_OFFLINE),
                       "Offline rendering unsupported");
@@ -126,7 +155,13 @@ std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::
     std::unique_ptr<const clap_plugin_t, decltype(p->deactivate)> deactivate(p, p->deactivate);
     const auto *latency = static_cast<const clap_plugin_latency_t *>(p->get_extension(p, CLAP_EXT_LATENCY));
     require(!latency || latency->get(p) == 0, "Plugin latency unsupported");
-    auto audio = std::async(std::launch::async, process, p, std::cref(track), frames).get();
+    auto worker = std::async(std::launch::async, process, p, std::cref(track), frames, ports);
+    while (worker.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
+        if (host.callback.exchange(false)) p->on_main_thread(p);
+    }
+    auto audio = worker.get();
+    if (host.callback.exchange(false)) p->on_main_thread(p);
+    if (surge) std::cerr << "latency=0 restart=" << host.unsupported << '\n';
     require(!host.unsupported, "Unsupported CLAP host request");
     return audio;
 }

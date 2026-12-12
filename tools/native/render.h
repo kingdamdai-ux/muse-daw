@@ -19,6 +19,7 @@ struct TrackPlan {
     std::string stemPath;
     // header.time is absolute until the event is delivered to process().
     std::vector<clap_event_note_t> events;
+    std::string preset;
 };
 
 struct RenderPlan {
