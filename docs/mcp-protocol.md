@@ -11,7 +11,8 @@
 
 [CLAP の導入手順](../tools/native/README.md)を参照してください。下記のツール一覧は既定の Route A を基準にしています。`clap` の場合は同じツール名を維持し、`tools/list` に次の制限を反映します。
 
-- `catalog_search_sounds` は `basic-sine` のみを公開します。ホストは書き出しごとにローカルの登録内容を確認します。IR v2 やツール引数に音源パスは含めません。
+- `catalog_search_sounds` はローカルに登録された `basic-sine` や [Surge XT の音色](codex/milestone-5e-surge.md)（`synth-bass`、`synth-chords`、`synth-lead`、`synth-pad`）を返します。`track_configure` の `instrument.patchId` で選択します。音源とプリセットはレンダリングごとに照合し、パスやハッシュは IR v2 やツール引数に含めません。
+- 1曲で使える CLAP バイナリは1つです。Surge XT の場合はトラックごとに登録プリセットを選べます。未登録音色、試験音源との混在、追加パラメータはレンダリング時にエラーになります。外部音源では解析と書き出しで発音にばらつきが生じるため、A/B 比較では同じ登録のまま複数回測った変動幅も考慮してください。
 - `audio_export` の音声形式は `wav24_48k` のみです。固定120 BPM、4/4、1〜8小節、1〜8本の楽器トラック、全曲に対応します。標準 MIDI の書き出しも利用できます。DSP、バス、オートメーションは非対応です。
 - `mixer_set_channel` の固定ゲイン、パン（−1〜1）、ミュート、ソロを反映します。ソロ指定が1本でもあれば、マスターに含めるのはミュートされていないソロトラックだけです。該当トラックがなければ無音です。
 - `audio_export` に `stems: true` と `format: "wav24_48k"` を指定すると、マスターを除くステムの ZIP を作り、応答の `stems` に `trackId` と `name` の一覧を返します。全トラックがミュートの場合は ZIP を作らずエラーを返します。

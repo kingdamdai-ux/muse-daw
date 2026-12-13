@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { surgePatches } from '../tools/native/surge.mjs';
+import { createNeonHorizon } from '../tools/native/neon-horizon.mjs';
 import { registerSurge, checkCatalog } from '../tools/native/register-surge.mjs';
 import { startClient } from './mcp-client.mjs';
 import { readStemArchive } from './stem-archive.mjs';
@@ -15,6 +16,14 @@ import { measure7BandRmsDbfs } from '../src/audio/analysis/spectrum.js';
 
 const host = fileURLToPath(new URL('../tools/native/build/Release/muse-clap-host.exe', import.meta.url));
 const rate = 48000;
+
+function decodeWav(wav, seconds) {
+  assert.equal(wav.length, 44 + 6 * seconds * rate);
+  assert.equal(wav.readUInt32LE(24), rate);
+  assert.equal(wav.readUInt16LE(34), 24);
+  return [0, 1].map(c => Float32Array.from({ length: seconds * rate }, (_, i) =>
+    wav.readIntLE(44 + 6 * i + 3 * c, 3) / 8388608));
+}
 
 test('protocol v3 isolates four presets and refuses corrupt files before publishing', async t => {
   const entries = Object.values(await surgePatches());
@@ -50,8 +59,7 @@ test('protocol v3 isolates four presets and refuses corrupt files before publish
   const expected = [-19.99, -20.46, -19.13, -32.17];
   for (const [i, track] of tracks.entries()) {
     const wav = await readFile(track.stemPath);
-    const channels = [0, 1].map(c => Float32Array.from({ length: 96000 }, (_, j) =>
-      wav.readIntLE(44 + 6 * j + 3 * c, 3) / 8388608));
+    const channels = decodeWav(wav, 2);
     const { integratedLufs } = measureObjectiveAudioMetrics(channels, rate);
     assert.ok(Math.abs(integratedLufs - expected[i]) < 0.5, 'unexpected preset level ' + integratedLufs);
   }
@@ -129,6 +137,46 @@ test('MCP renders, compares and restores registered Surge sounds and recovers fr
   assert.equal(readStemArchive(await readFile(outputPath)).size, 4);
 });
 
+test('Neon Horizon: MCP balances four parts and exports eight bars with space for releases', { timeout: 120000 }, async t => {
+  const local = await mkdtemp(join(tmpdir(), 'Muse 曲 '));
+  t.after(() => rm(local, { recursive: true, force: true }));
+  await registerSurge(local);
+  const { call } = startClient(t, { LOCALAPPDATA: local, MUSE_AUDIO_BACKEND: 'clap' });
+  const dir = join(local, 'take');
+  await createNeonHorizon(call, dir);
+  await assert.rejects(createNeonHorizon(call, dir), { code: 'EEXIST' });
+  const read = suffix => readFile(join(dir, 'Neon-Horizon' + suffix));
+  const project = JSON.parse(await read('.muse.json'));
+  const analysis = JSON.parse(await read('-analysis.json'));
+  const comparison = JSON.parse(await read('-comparison.json'));
+  assert.deepEqual(project.tracks.map(t => t.instrument.patchId),
+    ['synth-bass', 'synth-chords', 'synth-lead', 'synth-pad']);
+  assert.deepEqual(project.tracks.map(t => t.channel.pan), [0, -0.3, 0.15, 0.35]);
+  for (const track of project.tracks) {
+    for (const clip of track.clips) {
+      assert.ok(clip.notes.every(n => clip.startTick + n.tick + n.duration <= 8 * 3840 - 960));
+    }
+  }
+  assert.deepEqual(analysis.range, { startBar: 1, endBar: 8, sampleRate: rate, durationSec: 16 });
+  // The last half-second is intentionally reserved for the synth tails.
+  for (const finding of analysis.master.findings) {
+    assert.ok(['quiet', 'silence'].includes(finding.kind) && finding.first >= 15.5 * rate);
+  }
+  assert.ok(comparison.delta.integratedLufs > 0);
+  assert.ok(Math.abs(comparison.current.master.integratedLufs - analysis.master.integratedLufs) < 0.5);
+  const stems = readStemArchive(await read('-stems.zip'));
+  assert.deepEqual([...stems.keys()], ['1_Bass.wav', '2_Chords.wav', '3_Lead.wav', '4_Pad.wav']);
+  assert.deepEqual(analysis.stems.map(s => s.trackId), project.tracks.map(t => t.id));
+  // Each export is a new plugin run. Verify the actual PCM as well as the MCP report.
+  const reports = [analysis.master, ...analysis.stems];
+  for (const [i, wav] of [await read('.wav'), ...stems.values()].entries()) {
+    const { integratedLufs, truePeakDbtp } = measureObjectiveAudioMetrics(decodeWav(wav, 16), rate);
+    assert.ok(Math.abs(integratedLufs - reports[i].integratedLufs) < 0.5);
+    assert.ok(Math.abs(integratedLufs - [-16, -19, -23, -18, -26][i]) < 1);
+    assert.ok(truePeakDbtp <= -1);
+  }
+});
+
 test('Surge XT loads four distinct factory presets with stable loudness', async t => {
   const patches = await surgePatches();
   const dir = await mkdtemp(join(tmpdir(), 'Muse Surge '));
@@ -153,9 +201,7 @@ test('Surge XT loads four distinct factory presets with stable loudness', async 
       assert.match(result.stderr, /preset=1 state=1 render=1/);
       assert.match(result.stderr, /latency=0/);
       const wav = await readFile(outputPath);
-      assert.equal(wav.length, 44 + 6 * request.frames);
-      const channels = [0, 1].map(c => Float32Array.from({ length: request.frames }, (_, i) =>
-        wav.readIntLE(44 + i * 6 + 3 * c, 3) / 8388608));
+      const channels = decodeWav(wav, 2);
       const { integratedLufs } = measureObjectiveAudioMetrics(channels, rate);
       assert.ok(Number.isFinite(integratedLufs) && integratedLufs > -60, id);
       levels.push(integratedLufs);

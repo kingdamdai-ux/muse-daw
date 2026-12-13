@@ -11,6 +11,7 @@
     "test:headless": "node --test tests/headless-render.test.mjs",
     "test:native": "node --test tests/native-clap.test.mjs",
     "test:surge": "node --test tests/surge.test.mjs",
+    "demo:surge": "node tools/native/neon-horizon.mjs",
     "mcp": "node mcp/server.mjs"
   },
   "devDependencies": {
