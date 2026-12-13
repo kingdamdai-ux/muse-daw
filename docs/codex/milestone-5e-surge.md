@@ -12,7 +12,7 @@ $env:MUSE_SURGE_ROOT = Join-Path $env:TEMP 'muse-m5e-134'
 npm run test:surge
 ```
 
-音源の隣に `SurgeXTData` と `SurgeXTUserData` を置く。テストは [固定したハッシュ](../../tools/native/surge.mjs) を検証する。
+音源の隣に `SurgeXTData` と `SurgeXTUserData` を置く。ホストはプリセットの絶対パスを UTF-8 で255バイト以内に制限しているため、展開先は短いパスにする。テストは [固定したハッシュ](../../tools/native/surge.mjs) を検証する。
 音源、プリセット、専用環境のいずれかが欠けた場合は失敗する。通常のテストでは外部音源を使用しない。
 
 ## 実測結果
@@ -37,3 +37,51 @@ v2と同じマスターとトラック構成に、各トラックの `preset`（
 全トラックで同じ Surge XT バイナリを使用する。ホストは読み取り専用でファイルを保持してハッシュと
 FXPヘッダーを検証し、新しいインスタンスごとにプリセットを読み込む。120 BPM、4/4拍子で各ブロックの
 先頭位置を通知する。音声出力は曲尺までで、末尾の余韻は編曲内に収める。従来の試験音源はv1・v2を使用する。
+
+## 専用の音源登録と環境変数
+
+上記の `MUSE_SURGE_ROOT` を設定した PowerShell からリポジトリ直下で実行する。
+
+```powershell
+node tools/native/register-surge.mjs          # 初回のみ。既存ファイルがあれば停止
+node tools/native/register-surge.mjs --check  # 登録内容とファイルのハッシュを照合
+Join-Path $env:MUSE_SURGE_ROOT 'local'        # MCP プロセス用の LOCALAPPDATA
+```
+
+登録先は展開フォルダ内の `local/muse-daw/native-patch-map.json`。形式は `version: 2` と
+`patches` 配列で、各要素に `patchId`、`name`、`category`、`pluginId`、`path`、`sha256`、
+`preset`（`path` と `sha256`）を持つ。登録ファイルはローカルでのみ管理する。
+ハッシュは信頼できる配布元からのファイルを照合するために使う。CLAP はユーザー権限で実行される。
+
+[MCP サーバー設定](../../tools/native/README.md)の `env` を次のように指定する。
+`LOCALAPPDATA` には上記のコマンドで得た絶対パスを使用し、MCP の子プロセスだけに適用する。
+通常のユーザー設定や既存の試験音源の登録は変更しない。
+
+```json
+{
+  "MUSE_AUDIO_BACKEND": "clap",
+  "LOCALAPPDATA": "C:/path/to/muse-m5e-134/local"
+}
+```
+
+`catalog_search_sounds` で音色を検索し、例として
+`track_configure` に `{"action":"add","name":"Bass","instrument":{"patchId":"synth-bass"}}`
+を渡す。1曲に使える音源バイナリは1つで、同じプリセットを複数トラックで使える。
+プロジェクトには音色IDのみ保存される。別の環境で使う場合はその環境でも音源登録を行う。
+
+## 実曲デモ Neon Horizon
+
+```powershell
+npm run demo:surge
+# 別テイクは新しい出力先で作成
+npm run demo:surge -- .tmp/Neon-Horizon-02
+```
+
+デモは専用の登録先を直接指定し、MCP サーバーと同じツール処理を呼ぶ。
+`npm run test:surge` では標準入出力を通して同じデモを実行し、WAV と ZIP 内の全ステムを再計測する。
+
+- 960 PPQN、120 BPM、4/4拍子、8小節（16秒）。Am7、F、C、G を2回繰り返す。最終小節ではパッドを1拍目、リードを2拍目、残りを3拍目までに切る。最後の0.5秒は余韻のため `quiet` と判定されることがある。
+- 各トラックとマスターのゲインを −10 dB にしてスナップショットを保存する。パンはベース、コード、リード、パッドの順に 0、−0.30、+0.15、+0.35。
+- デモ側で `audio_analyze_mix` の測定結果からゲインを決める。各ステムの目標は順に −19、−23、−18、−26 LUFS。調整後に再計測してマスターを −16 LUFS に近づける。どちらも推定 True Peak が −3 dBTP を超えないようにゲインを制限する。通常の解析ツールはプロジェクトを変更しない。
+- 既定の出力先は `.tmp/Neon-Horizon/`。既存フォルダへの出力は停止する。プロジェクト（`.muse.json`）、マスター（`.wav`）、4ステム（`-stems.zip`）、調整後の解析（`-analysis.json`）、調整前後の比較（`-comparison.json`）を生成する。
+- 解析・比較・書き出しはそれぞれ独立した発音になる。実機テストは各 WAV の Integrated LUFS と解析結果との差が 0.5 LU 未満、True Peak が −1 dBTP 以下であることを確認する。
