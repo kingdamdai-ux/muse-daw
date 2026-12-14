@@ -87,6 +87,7 @@ export function measureObjectiveAudioMetrics(channels, sampleRate){
   if (!numChannels || !frames){
     return {
       integratedLufs: -Infinity,
+      lraLu: null,
       shortTermLufs: -Infinity,
       shortTermMaxLufs: -Infinity,
       truePeakDbtp: -Infinity,
@@ -97,7 +98,7 @@ export function measureObjectiveAudioMetrics(channels, sampleRate){
       phaseCorrelation: 1,
     };
   }
-  var meter = new LoudnessMeter(sampleRate, numChannels);
+  var meter = new LoudnessMeter(sampleRate, numChannels, true);
   meter.push(channels, 0, frames, true);
   var loudness = meter.read();
 
@@ -142,6 +143,7 @@ export function measureObjectiveAudioMetrics(channels, sampleRate){
 
   return {
     integratedLufs: loudness.integrated,
+    lraLu: meter.loudnessRange(),
     shortTermLufs: loudness.shortTerm,
     shortTermMaxLufs: meter.shortTermMax,
     truePeakDbtp: loudness.truePeak,

@@ -774,3 +774,30 @@ test('group DSP acts on the sum before the fader and leaves individual stems int
   compare(wet.stems, dry.stems);
   compare(wet.masking, dry.masking);
 });
+
+test('section analysis clips bars at tempo changes and excludes post-roll', async t => {
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create' });
+  await call('arrangement_set_structure', { totalBars: 4, initialBpm: 120,
+    tempoMap: [{ tick: 7680, bpm: 96, curve: 'step' }],
+    sections: [{ id: 'a', name: 'A', startBar: 1, endBar: 2 }, { id: 'b', name: 'B', startBar: 3, endBar: 4 }] });
+  const { trackId } = await call('track_configure', { action: 'add', instrument: { patchId: 'basic-sine' } });
+  await call('clip_write', { trackId, startBar: 1, endBar: 4, notes: [
+    { bar: 2, pitch: 60, velocity: 40, durationBeats: 3 }, { bar: 3, pitch: 69, velocity: 120, durationBeats: 3 },
+  ] });
+  const options = { startBar: 2, endBar: 3, includeStems: false };
+  let report;
+  try {
+    report = await call('audio_analyze_mix', { ...options, includeSections: true });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+  assert.deepEqual(report.sections.map(s => [s.id, s.startBar, s.endBar, s.durationSec]), [['a', 2, 2, 2], ['b', 3, 3, 2.5]]);
+  assert.ok(report.sections[1].integratedLufs > report.sections[0].integratedLufs + 4);
+  assert.ok(report.sections.every(s => Object.keys(s.bandRmsDbfs).length === 7 && s.shortTermMaxLufs === null));
+  assert.ok(Number.isFinite(report.master.lraLu));
+  assert.equal((await call('audio_analyze_mix', options)).sections, undefined);
+  await call('arrangement_set_structure', { sections: [] });
+  assert.deepEqual((await call('audio_analyze_mix', { ...options, includeSections: true })).sections, []);
+});

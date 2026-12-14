@@ -12,6 +12,7 @@
     "test:native": "node --test tests/native-clap.test.mjs",
     "test:surge": "node --test tests/surge.test.mjs",
     "demo:surge": "node tools/native/neon-horizon.mjs",
+    "demo:skyline": "node tools/native/glass-skyline.mjs",
     "demo:hybrid": "node tools/native/midnight-circuit.mjs",
     "test:hybrid": "node --test tests/hybrid.test.mjs",
     "mcp": "node mcp/server.mjs"

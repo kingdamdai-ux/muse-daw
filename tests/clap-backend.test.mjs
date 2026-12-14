@@ -595,3 +595,19 @@ test('LRU eviction leaves acquired files readable and dispose removes the privat
   await assert.rejects(readdir(root), { code: 'ENOENT' });
   assert.deepEqual(await readFile(active), await readFile(request.outputPath));
 });
+
+test('CLAP section analysis reuses a single quantized master and clips to inclusive bars', async t => {
+  const { request: { project }, backend } = await fixture(t);
+  project.transport.totalBars = 3;
+  project.sections = [{ id: 's', name: 'Opening', startBar: 1, endBar: 2 }];
+  const call = backend();
+  t.after(() => call.dispose());
+  const { sections, master } = await call.analyzeMix({ project, includeSections: true, endBar: 1 });
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].durationSec, 2);
+  assert.equal(sections[0].endBar, 1);
+  assert.equal(master.lraLu, null);
+  for (const key of ['integratedLufs', 'rmsDbfs', 'truePeakDbtp', 'bandRmsDbfs']) {
+    assert.deepEqual(sections[0][key], master[key]);
+  }
+});

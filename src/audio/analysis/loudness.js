@@ -15,7 +15,7 @@ export function truePeakPhases(taps){
 }
 
 export class LoudnessMeter {
-  constructor(rate, channels){
+  constructor(rate, channels, collectRange = false){
     var k = Math.tan(Math.PI * 1681.974450955533 / rate);
     var q = 0.7071752369554196;
     var high = 10 ** (3.999843853973347 / 20);
@@ -52,6 +52,8 @@ export class LoudnessMeter {
     this.peak = 0;
     this.windows = [];
     this.shortTermMax = -Infinity;
+    // Only offline meters retain the absolute-gated 3 s windows.
+    this.rangeEnergies = collectRange ? [] : null;
     // 0.01 LU histogram keeps memory bounded across long renders while preserving gating accuracy.
     this.blocks = new Map();
     this.absoluteSum = 0;
@@ -89,7 +91,10 @@ export class LoudnessMeter {
     this.energy = this.frames = 0;
     if (this.windows.length > 30) this.windows.shift();
     if (this.windows.length === 30){
-      this.shortTermMax = Math.max(this.shortTermMax, this.shortTermLufs());
+      const energy = this.windows.reduce((sum, e) => sum + e, 0) / 30;
+      const level = this.lufs(energy);
+      this.shortTermMax = Math.max(this.shortTermMax, level);
+      if (this.rangeEnergies && level >= -70) this.rangeEnergies.push(energy);
     }
     if (this.windows.length < 4) return;
     var block = this.windows.slice(-4).reduce((sum, energy) => sum + energy, 0) / 4;
@@ -112,6 +117,18 @@ export class LoudnessMeter {
     return this.windows.length === 30
       ? this.lufs(this.windows.reduce((total, energy) => total + energy, 0) / 30)
       : -Infinity;
+  }
+
+  // EBU Tech 3342. The relative gate uses the arithmetic mean of energy
+  // above the absolute gate, independently of integrated loudness.
+  loudnessRange(){
+    const energies = this.rangeEnergies;
+    if (!energies || energies.length < 2) return null;
+    const gate = energies.reduce((sum, e) => sum + e, 0) / energies.length * 0.01;
+    const kept = energies.filter(e => e >= gate).sort((a, b) => a - b);
+    if (kept.length < 2) return null;
+    const percentile = p => this.lufs(kept[Math.round(p * (kept.length - 1))]);
+    return percentile(0.95) - percentile(0.10);
   }
 
   read(){

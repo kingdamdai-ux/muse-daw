@@ -16,7 +16,7 @@ const boolean = { type: 'boolean' };
 const position = { bar, beat: { type: 'number', minimum: 1 } };
 const range = { startBar: bar, endBar: bar };
 const clip = { trackId: string, ...range };
-const analysis = { ...range, includeStems: boolean, includeMasking: boolean };
+const analysis = { ...range, includeSections: boolean, includeStems: boolean, includeMasking: boolean };
 const action = choice('create', 'load', 'save', 'snapshot', 'restore');
 const note = object(
   { ...defs.noteEvent.properties, ...position, durationBeats: positive }, ['pitch', 'velocity'],
@@ -94,7 +94,7 @@ export const toolSchemas = [
     object(clip, ['trackId', 'startBar', 'endBar'])],
   ['project_batch_edit', 'Apply operations atomically as one command history entry.',
     object({ operations: batchOperation }, ['operations'])],
-  ['audio_analyze_mix', 'Render and measure loudness, peaks, stereo and seven RMS bands. Optionally report spectral masking candidates.',
+  ['audio_analyze_mix', 'Render and measure loudness, peaks, stereo and seven RMS bands. Optionally report sections and spectral masking candidates.',
     object(analysis)],
   ['audio_ab_compare', 'Measure the same range in a snapshot and the current project; return current minus baseline.',
     object({ baselineSnapshotId: string, ...range }, ['baselineSnapshotId'])],
@@ -115,7 +115,7 @@ export const clapToolSchemas = toolSchemas.map(tool => {
       return {
         ...tool,
         description: 'Measure the CLAP master WAV over inclusive bars (default: full song). Set includeStems=true to measure all unmuted tracks before master gain, regardless of solo. No masking.',
-        inputSchema: object({ ...range, includeStems: boolean,
+        inputSchema: object({ ...range, includeSections: boolean, includeStems: boolean,
           includeMasking: { ...boolean, const: false } }),
       };
     case 'audio_ab_compare':

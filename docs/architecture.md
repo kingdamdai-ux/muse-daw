@@ -99,11 +99,15 @@ muse-daw/
 
 ### Hybrid の音声経路
 
-`MUSE_AUDIO_BACKEND=hybrid` では、[HybridBackend](../mcp/backends/hybrid.mjs) が非ミュートの登録楽器を1回のホスト起動で48 kHzにレンダリングします。ゲイン0 dB、パン中央、マスター加算なしのドライステムだけを使います。該当トラックがなければホストを起動しません。ネイティブ側で音源パスとハッシュを使用するのはホストとの通信時だけです。
+`MUSE_AUDIO_BACKEND=hybrid` では、[HybridBackend](../mcp/backends/hybrid.mjs) が非ミュートの登録楽器を最大32本まで扱い、バイナリごとにキャッシュにないトラックをまとめて48 kHzでレンダリングします。ゲイン0 dB、パン中央、マスター加算なしのドライステムだけを使います。該当トラックがなければホストを起動しません。ネイティブ側で音源パスとハッシュを使用するのはホストとの通信時だけです。
 
-ヘッドレス Chromium は一時WAVをループバック限定のURLから取得し、元のトラック入力に接続します。ノートはサイドチェインのトリガー用に保持します。録音済みのMIDI制御は再適用せず、フェーダー・パン・EQ・インサート・センド等は Route A で処理します。ミックス、個別ステム、マスキング用レンダリングは同一のバッファを使います。処理後は失敗時もURLと一時ファイルを破棄します。
+ヘッドレス Chromium は一時WAVをループバック限定のURLから取得し、元のトラック入力に接続します。ノートはサイドチェインのトリガー用に保持します。録音済みのMIDI制御は再適用せず、フェーダー・パン・EQ・インサート・センド等は Route A で処理します。ミックス、個別ステム、マスキング用レンダリングは同一のバッファを使います。処理後は失敗時もURLと参照用ファイルを破棄します。
 
-[デモと実機テスト](../README.md#hybrid-で実録楽器と-surge-xt-をミックスする) は `npm run demo:hybrid` と `npm run test:hybrid` で実行できます。
+通信v5では初期化直後にマクロのIDを確定し、プリセット読込後にIDで範囲とcookieを再取得します。IR v2には正規化値だけを保持します。セッション内の[ドライステムキャッシュ](../mcp/backends/stem-cache.mjs)は、ホスト、音源とプリセット、時間軸、イベント列からキーを作ります。ミキサー設定は含めません。既定512 MiBのLRUで管理し、終了時に削除します。
+
+グループバスは子チャンネルの合算後、音量・パンの前にインサートを順番に通します。個別ステムとマスキング解析はこの経路を通りません。Web、CLAP、Hybridは共通の解析処理でマスターPCMからLRAと任意のセクション指標を計算します。
+
+[デモと実機テスト](../README.md#hybrid-で実録楽器と-surge-xt-をミックスする) は `npm run demo:hybrid`、`npm run demo:skyline`、`npm run test:hybrid` で実行できます。
 
 ---
 
@@ -115,4 +119,5 @@ muse-daw/
 - **Milestone 4**: AudioWorklet / WASM による商用クラス DSP（アナログモデリング系コンプ、トランジェントシェイパー、FDN アルゴリズムリバーブ、ダイナミック EQ、時間窓ベースの精密マスキング解析）
 - **Milestone 5**: Route B ネイティブレンダリングバックエンド（CLAP / VST3 ホストまたは DAW ブリッジ）の接続
   - [M5B の設計案](codex/milestone-5b-design.md) では、Windows で CLAP 音源1個を使い、IR v2 から 24-bit WAV を書き出す手順と合格条件を定める。
+- **[Milestone 7](codex/milestone-7-commercial.md)** でマクロ、複数CLAP、ステム再利用、グループDSP、10ピースキットとRymer実測IR、セクション解析を「Glass Skyline」に統合。
 - **[Milestone 6](codex/milestone-6-hybrid.md)** で CLAP 通信v4、16音色と代替音源、ハイブリッドミックス、実音プレビュー、実曲デモを追加。

@@ -34,7 +34,7 @@ Codex CLI では `codex mcp add muse-daw -- node /path/to/muse-daw/mcp/server.mj
 
 ### Windows x64 で CLAP 書き出しと音響解析を試す
 
-[ビルドと音源登録の手順](tools/native/README.md)に従い、MCP サーバーの環境変数に `MUSE_AUDIO_BACKEND=clap` を指定します。試験音源 `basic-sine` または [Surge XT 1.3.4 の16音色](docs/codex/milestone-5e-surge.md)を使い、最大8トラック、128小節、余韻を含めて600秒までの曲を 48 kHz・24-bit WAV に書き出せます。旧ホストを使っている場合は再ビルドしてください。
+[ビルドと音源登録の手順](tools/native/README.md)に従い、MCP サーバーの環境変数に `MUSE_AUDIO_BACKEND=clap` を指定します。試験音源 `basic-sine` または [Surge XT 1.3.4 の16音色](docs/codex/milestone-5e-surge.md)を使い、最大32トラック、128小節、余韻を含めて600秒までの曲を 48 kHz・24-bit WAV に書き出せます。旧ホストを使っている場合は再ビルドしてください。
 
 - `mixer_set_channel` で音量・パン・ミュート・ソロを調整し、`audio_ab_compare` でスナップショットからの変化を比較できます。
 - `audio_export` の `stems: true` でステムZIPを書き出し、`audio_analyze_mix` の `includeStems: true` でトラック別に解析できます。どちらもソロに関係なくミュート以外のトラックを対象とし、マスターゲインは適用しません。
@@ -57,9 +57,14 @@ $env:MUSE_SURGE_ROOT = Join-Path $env:TEMP 'muse-m6-134'
 node tools/native/register-surge.mjs --check
 npm run test:hybrid
 npm run demo:hybrid
+npm run demo:skyline
 ```
 
-「Midnight Circuit」は126 BPM、16小節の6トラック曲です。ドラム・ピアノ・弦にベース・プラック・リードを重ね、ステム解析とERBマスキング候補を使ってミックスを調整します。デモは `.tmp/Midnight-Circuit/` にプロジェクト、比較と解析のJSON、マスターWAV、FLAC、ステムZIPを作ります。別テイクには `npm run demo:hybrid -- .tmp/Midnight-Circuit-02` のように新しい出力先を指定してください。実機テストは一時ディレクトリで独立した音源登録を作り、MCPの標準入出力経由で全工程を検証します。
+「Glass Skyline」は124 BPM、32小節、10トラックのデモです。通信v5のマクロでSurge XTを動かし、11音に対応する10ピースの実録キット、ピアノ、ベース、弦、FMを3本のグループバスに分けて処理します。Rymer講堂の実測IRとテンポ同期ディレイを使います。`npm run demo:skyline` は `.tmp/Glass-Skyline/` にIR v2、解析と比較のJSON、24-bit WAVとFLAC、10本のステムZIPを保存します。再実行時は新しい出力先を引数に指定してください。
+
+Hybridは複数のCLAPバイナリを併用でき、ミックス変更時にはドライステムを再利用します。`audio_analyze_mix` はマスターのラウドネスレンジ（`lraLu`）を返します。`includeSections: true` を指定すると、同じ音声からVerseとChorusなどの音圧や帯域を比較できます。
+
+「Midnight Circuit」は126 BPM、16小節の6トラック曲です。ドラム・ピアノ・弦にベース・プラック・リードを重ね、ステム解析とERBマスキング候補を使ってミックスを調整します。デモは `.tmp/Midnight-Circuit/` にプロジェクト、比較と解析のJSON、マスターWAV、FLAC、ステムZIPを作ります。別テイクには `npm run demo:hybrid -- .tmp/Midnight-Circuit-02` のように新しい出力先を指定してください。実機テストでは一時ディレクトリに専用の音源登録を作り、両曲の生成から書き出しまでを検証します。テスト用の「Glass Skyline」を残す場合は `MUSE_SKYLINE_TEST_OUTPUT` に未作成のディレクトリの絶対パスを設定してください。
 
 ### ブラウザでMCPの編集を試聴
 

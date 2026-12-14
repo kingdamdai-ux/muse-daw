@@ -130,3 +130,21 @@ test('Project IR v2 JSON Schema enforces 960 PPQN and engine-agnostic instrument
   assert.equal(midiFreq(69), 440);
   assert.equal(validEq(normalizeEq()), true);
 });
+
+test('LRA uses gated 3 s windows with 100 ms hops and a separate relative threshold', () => {
+  const rate = 8000;
+  function range(seconds, db) {
+    const samples = Float32Array.from({ length: rate * seconds }, (_, i) =>
+      Math.sin(2 * Math.PI * 1000 * i / rate) * 10 ** ((i < rate * seconds / 2 ? -12 : db) / 20));
+    return measureObjectiveAudioMetrics([samples], rate).lraLu;
+  }
+  assert.equal(range(3, -12), null);
+  const steady = range(3.1, -12);
+  assert.ok(Number.isFinite(steady) && steady < 0.01);
+  assert.ok(Math.abs(range(16, -24) - 12) < 0.01);
+  assert.ok(Math.abs(range(16, -30) - 18) < 0.01);
+  assert.equal(measureObjectiveAudioMetrics([new Float32Array(4 * rate)], rate).lraLu, null);
+  // Fewer than 10% of retained windows straddle the level change.
+  const gated = range(70, -55);
+  assert.ok(Number.isFinite(gated) && gated < 0.01);
+});
