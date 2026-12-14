@@ -1,0 +1,75 @@
+import { V1_TO_V2_TICK_SCALE } from '../core/constants.js';
+import { secondsBetweenTicks } from '../core/timeline.js';
+import { cachedDecode } from './decoded-cache.js';
+
+export function hasTimelineAudio(track){
+  return track.kind === 'audio' && track.clips?.some(c => c.audioAssetId && c.notes === undefined);
+}
+
+export async function prepareTimelineAudio(project, tracks, assetBase){
+  const mapped = new Map();
+  const sources = new Map();
+  let decoder;
+  async function load(id){
+    const asset = project.assets?.[id];
+    if (asset?.kind !== 'audio') throw new Error('Missing timeline audio: ' + id);
+    const { uri } = asset;
+    const logical = uri.startsWith('muse-asset://');
+    const url = logical ? assetBase + uri.slice('muse-asset://'.length)
+      : new URL(uri, new URL('../../', import.meta.url)).href;
+    const decode = async () => {
+      const response = await fetch(url, { redirect: 'error' });
+      if (!response.ok) throw new Error('Cannot load timeline audio: ' + id);
+      const bytes = await response.arrayBuffer();
+      if (logical){
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        const hash = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
+        if (!uri.startsWith('muse-asset://' + hash + '.')) throw new Error('Timeline audio content changed: ' + id);
+      }
+      decoder ??= new OfflineAudioContext(2, 1, 48000);
+      return decoder.decodeAudioData(bytes);
+    };
+    return logical ? cachedDecode(url, decode) : decode();
+  }
+  await Promise.all(project.tracks.map(async (track, i) => {
+    if (!hasTimelineAudio(track)) return;
+    const clips = track.clips.filter(c => c.audioAssetId && c.notes === undefined);
+    mapped.set(tracks[i], await Promise.all(clips.map(async clip => {
+      const id = clip.audioAssetId;
+      if (!sources.has(id)) sources.set(id, load(id));
+      return { ...clip, buffer: await sources.get(id),
+        start: clip.startTick / V1_TO_V2_TICK_SCALE,
+        end: (clip.startTick + clip.durationTicks) / V1_TO_V2_TICK_SCALE };
+    })));
+  }));
+  return mapped;
+}
+
+// Clip envelopes stay anchored to the original timeline, even when seeking into a fade.
+export function startTimelineAudio(context, destination, project, clips, firstTick, when, endTick){
+  const playing = [];
+  for (const { buffer, start, end, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0 } of clips){
+    const first = Math.max(firstTick, start);
+    if (first >= Math.min(end, endTick)) continue;
+    const length = Math.min(secondsBetweenTicks(project, start, end), buffer.duration - audioOffsetSec);
+    const elapsed = secondsBetweenTicks(project, start, first);
+    const last = Math.min(length, secondsBetweenTicks(project, start, Math.min(end, endTick)));
+    if (last <= elapsed) continue;
+    const time = when + secondsBetweenTicks(project, firstTick, first);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    const gain = context.createGain();
+    source.connect(gain).connect(destination);
+    const scale = Math.max(1, (fadeInSec + fadeOutSec) / length);
+    const rise = fadeInSec / scale, fall = fadeOutSec / scale;
+    const level = t => 10 ** (gainDb / 20) * Math.min(1, rise ? t / rise : 1, fall ? (length - t) / fall : 1);
+    gain.gain.setValueAtTime(level(elapsed), time);
+    for (const t of new Set([rise, length - fall, last])){
+      if (t > elapsed && t <= last) gain.gain.linearRampToValueAtTime(level(t), time + (t - elapsed));
+    }
+    source.start(time, audioOffsetSec + elapsed, last - elapsed);
+    source.onended = () => { source.disconnect(); gain.disconnect(); };
+    playing.push(source);
+  }
+  return { stop(time){ for (const source of playing) source.stop(time); } };
+}

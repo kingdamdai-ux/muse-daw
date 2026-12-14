@@ -1,3 +1,4 @@
+import { startTimelineAudio } from './timeline-audio.js';
 import {
   DEFAULT_VELOCITY, MAX_VELOCITY, DEFAULT_DRUM_CHANCE, DEFAULT_STEPS, MAX_STEPS, TICKS_PER_STEP,
   TICKS_PER_BEAT, TICKS_PER_BAR, MAX_TICKS, inRange, DRUMS, SCALES, midiFreq, emptyDrums,
@@ -1303,6 +1304,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   syncTracks();
   applyFx();
   return { inputs: inputs, hooks, getPlugin, onPluginError, instrumentPlayers, syncTracks: syncTracks, syncFolderMix: syncFolderMix, applyFx: applyFx,
+           timelineClips(track){ return routeAudio.timelineAudio?.get(track); },
            routeSidechain(track){ return routeAudio.routeSidechains?.get(track) ?? track.sidechain; },
            releaseInstrumentDestination(destination){
              for (const player of instrumentPlayers.values()) player.disposeDestination?.(destination);
@@ -1615,7 +1617,11 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
         hits.set(hitKey, []);
         return;
       }
-      if (isLegacyTrigger){
+      const timeline = g.timelineClips(trigger);
+      if (timeline){
+        hits.set(hitKey, timeline.filter(clip => clip.start >= tick && clip.start < tick + 1)
+          .map(clip => time + secondsBetweenTicks(project, tick, clip.start)));
+      } else if (isLegacyTrigger){
         var positions = [];
         var key = trigger.type === 'drum' ? 'kick' : 'sample';
         if (key === 'kick'){
@@ -1757,7 +1763,7 @@ function scheduleTick(c, g, tick, time, project, tracks = audibleTracks(project)
   function elapsed(first, end){ return secondsBetweenTicks(project, first + tempoOffset, end + tempoOffset); }
   var duration = elapsed(tick, tick + TICKS_PER_STEP);
   tracks.forEach(function(track){
-    if (track.frozen || track.externalStemBuffer) return;
+    if (track.frozen || track.externalStemBuffer || g.timelineClips(track)) return;
     var take = !clipPlayback && compTakeAt(track, tick);
     var takePattern = take ? clipPattern(track, take) : null;
     function destination(source){
@@ -2620,6 +2626,8 @@ function decodeFrozenAudio(frozen){
 }
 
 export function startExternalStem(c, g, track, project, tick, time, end){
+  const clips = g.timelineClips(track);
+  if (clips) return startTimelineAudio(c, sequenceInput(g, track), project, clips, tick, time, end ?? project.stepCount * TICKS_PER_STEP);
   const source = c.createBufferSource();
   source.buffer = track.externalStemBuffer;
   source.connect(sequenceInput(g, track));
@@ -2806,7 +2814,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
   var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
   tracks.forEach(function(track){
-    if (track.externalStemBuffer && !track.frozen) {
+    if ((track.externalStemBuffer || g.timelineClips(track)) && !track.frozen) {
       startExternalStem(off, g, track, project, firstTick, 0, end < project.stepCount * TICKS_PER_STEP ? end : undefined);
       return;
     }

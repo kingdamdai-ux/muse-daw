@@ -1,3 +1,4 @@
+import { previewAssets } from '../audio-files.mjs';
 import { writeFile } from 'node:fs/promises';
 import { validateSchema } from '../../src/core/schema-v2.js';
 import { encodeMidi } from './midi.mjs';
@@ -9,15 +10,15 @@ function delta(before, after) {
   return Number.isFinite(before) && Number.isFinite(after) ? after - before : null;
 }
 
-async function compareMix(backend, baselineProject, currentProject, range) {
+async function compareMix(analyzeMix, baselineProject, currentProject, range) {
   // If the arrangements differ, default to their common range for a like-for-like comparison.
   const options = {
     endBar: Math.min(baselineProject.transport.totalBars, currentProject.transport.totalBars),
     ...range,
     includeStems: false,
   };
-  const baseline = await backend.analyzeMix({ ...options, project: baselineProject });
-  const current = await backend.analyzeMix({ ...options, project: currentProject });
+  const baseline = await analyzeMix({ ...options, project: baselineProject });
+  const current = await analyzeMix({ ...options, project: currentProject });
   const a = baseline.master;
   const b = current.master;
   return {
@@ -35,11 +36,12 @@ async function compareMix(backend, baselineProject, currentProject, range) {
   };
 }
 
-async function syncBrowserPreview(backend, project, { play, seekBar }) {
+async function syncBrowserPreview(backend, project, { play, seekBar }, paths) {
   const base = process.env.MUSE_DEV_SERVER_URL ?? 'http://127.0.0.1:3000';
   const externalStemUrls = await backend.previewStems?.(project, new URL(base));
   if (externalStemUrls === null) return { connected: false, clientCount: 0 };
   try {
+    if (!await previewAssets(new URL(base), paths)) return { connected: false, clientCount: 0 };
     const url = new URL('/__muse_sync/push', base);
     const response = await fetch(url, {
       method: 'POST',
@@ -59,7 +61,9 @@ async function syncBrowserPreview(backend, project, { play, seekBar }) {
 }
 
 export function createToolHandler(store, backend, tools = toolSchemas) {
+  const analyzeMix = options => backend.analyzeMix({ ...options, assetPaths: store.audioPaths(options.project) });
   const handlers = {
+    audio_clip_write: args => store.writeAudioClip(args),
     project_manage: args => store.manage(args),
     project_get_overview: args => store.session.getOverview(args),
     catalog_search_sounds: async args => ({ sounds: await backend.patchResolver.search(args) }),
@@ -69,18 +73,21 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
         ? { command: editingTools[op.tool][0], params: op.arguments }
         : op)),
     }),
-    audio_analyze_mix: args => backend.analyzeMix({ ...args, project: store.session.getProject() }),
+    audio_analyze_mix: args => analyzeMix({ ...args, project: store.session.getProject() }),
     audio_ab_compare: ({ baselineSnapshotId, ...range }) =>
-      compareMix(backend, store.getSnapshot(baselineSnapshotId), store.session.getProject(), range),
+      compareMix(analyzeMix, store.getSnapshot(baselineSnapshotId), store.session.getProject(), range),
     audio_export: async args => {
       const project = store.session.getProject();
-      if (args.format !== 'midi') return backend.renderExport({ ...args, project });
+      if (args.format !== 'midi') return backend.renderExport({ ...args, project, assetPaths: store.audioPaths(project) });
       if (args.stems) throw new Error('Stem exports require an audio format');
       const data = encodeMidi(project, args);
       await writeFile(args.outputPath, data);
       return { outputPath: args.outputPath, format: args.format, bytes: data.length };
     },
-    browser_preview_sync: args => syncBrowserPreview(backend, store.session.getProject(), args),
+    browser_preview_sync: args => {
+      const project = store.session.getProject();
+      return syncBrowserPreview(backend, project, args, store.audioPaths(project));
+    },
   };
   for (const [name, [command]] of Object.entries(editingTools)) {
     handlers[name] = args => {

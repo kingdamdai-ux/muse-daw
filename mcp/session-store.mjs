@@ -1,3 +1,4 @@
+import { inspectAudio } from './audio-files.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { ProjectSession } from '../src/core/commands.js';
@@ -5,7 +6,29 @@ import { isProjectV2, migrateV1ToV2 } from '../src/core/migrate-v1.js';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 
 export class SessionStore {
+  #assetPaths = new Map();
   #session = new ProjectSession();
+
+  async writeAudioClip({ path, ...params }) {
+    const { file, hash, asset } = await inspectAudio(path);
+    const assetId = params.assetId ?? 'audio-' + hash.slice(0, 12);
+    const result = this.#session.writeAudioClip({ ...params, assetId, asset });
+    if (asset.uri.startsWith('muse-asset://')) this.#assetPaths.set(asset.uri, file);
+    return result;
+  }
+
+  audioPaths(project) {
+    const paths = new Map();
+    for (const track of project.tracks) {
+      for (const { audioAssetId } of track.clips) {
+        const uri = project.assets?.[audioAssetId]?.uri;
+        if (!uri?.startsWith('muse-asset://')) continue;
+        if (!this.#assetPaths.has(uri)) throw new Error('Missing session audio asset ' + audioAssetId);
+        paths.set(uri, this.#assetPaths.get(uri));
+      }
+    }
+    return paths;
+  }
   #snapshots = new Map();
 
   get session() {

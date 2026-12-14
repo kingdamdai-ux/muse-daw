@@ -1,5 +1,5 @@
 import { createEmptyProjectV2, validateProjectV2 } from './schema-v2.js';
-import { midiTimelinePoint } from './timeline.js';
+import { midiTimelinePoint, secondsBetweenTicks } from './timeline.js';
 
 function measureMap({ transport }){
   const { ppqn, initialTimeSignature, timeSignatures = [], totalBars } = transport;
@@ -189,6 +189,46 @@ function checkRangeTick(tick, range){
   }
 }
 
+export function writeAudioClip(project, {
+  trackId, assetId, asset, startBar, beat = 1, durationBeats, durationTicks: ticks,
+  audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0, mode = 'replace_range',
+}){
+  const track = findTrack(project, trackId);
+  if (track.kind !== 'audio') throw new Error('Audio clips require an audio track');
+  if (!['replace_range', 'merge'].includes(mode)) throw new Error('Invalid audio clip mode');
+  if (typeof assetId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(assetId)) throw new Error('Invalid audio asset ID');
+  const existing = Object.hasOwn(project.assets ?? {}, assetId) ? project.assets[assetId] : null;
+  if (existing && asset && existing.uri !== asset.uri) throw new Error('Audio asset ID already in use');
+  asset ??= existing;
+  if (asset?.kind !== 'audio' || audioOffsetSec >= asset.durationSec) throw new Error('Missing audio or invalid offset');
+  const measures = measureMap(project);
+  const startTick = tickAtBeat(measures, startBar, beat);
+  const remaining = measures.at(-1).tick - startTick;
+  if (durationBeats !== undefined){
+    if (ticks !== undefined) throw new Error('Specify one clip duration');
+    ticks = durationTicks(durationBeats, measures[startBar - 1].beatTicks);
+  }
+  if (ticks === undefined){
+    const seconds = asset.durationSec - audioOffsetSec;
+    if (!(seconds > 0)) throw new Error('Expected a positive audio duration');
+    let low = 1, high = remaining;
+    while (low < high){
+      const mid = Math.floor((low + high) / 2);
+      if (secondsBetweenTicks(project, startTick, startTick + mid) < seconds) low = mid + 1;
+      else high = mid;
+    }
+    ticks = low;
+  }
+  if (!Number.isSafeInteger(ticks) || ticks < 1 || ticks > remaining) throw new Error('Invalid clip duration');
+  const range = { start: startTick, end: startTick + ticks };
+  const id = nextId(trackId + '-clip', new Set(track.clips.map(c => c.id)));
+  if (mode === 'replace_range') track.clips = track.clips.filter(c => !overlaps(c.startTick, c.durationTicks, range));
+  (project.assets ??= {})[assetId] = asset;
+  track.clips.push({ id, startTick, durationTicks: ticks, audioAssetId: assetId, audioOffsetSec, gainDb, fadeInSec, fadeOutSec });
+  track.clips.sort((a, b) => a.startTick - b.startTick);
+  return { clipId: id, assetId, startTick, durationTicks: ticks };
+}
+
 function writeClipNotes(project, {
   trackId, startBar, endBar, mode = 'replace_range', notes = [], controllers = {}, humanize,
 }){
@@ -282,6 +322,13 @@ function summarizeBars(clips, measures){
     bar: index + 1, noteCount: 0, minPitch: null, maxPitch: null,
   }));
   for (const clip of clips){
+    if (clip.audioAssetId && clip.notes === undefined){
+      for (const [i, entry] of summary.entries()){
+        if (overlaps(clip.startTick, clip.durationTicks, { start: measures[i].tick, end: measures[i + 1].tick })){
+          entry.audioClipCount = (entry.audioClipCount ?? 0) + 1;
+        }
+      }
+    }
     for (const { tick, pitch } of clip.notes ?? []){
       const entry = summary[midiTimelinePoint(measures, clip.startTick + tick) - 1];
       if (!entry) continue;
@@ -295,7 +342,7 @@ function summarizeBars(clips, measures){
 
 const editors = {
   setArrangementStructure, configureTrack, configureBus, setChannelStrip, setMasterChain,
-  writeClipNotes, writeAutomation,
+  writeClipNotes, writeAudioClip, writeAutomation,
 };
 
 export class ProjectSession {
@@ -354,6 +401,7 @@ export class ProjectSession {
   configureBus(params){ return this.#edit('configureBus', params); }
   setChannelStrip(params){ return this.#edit('setChannelStrip', params); }
   setMasterChain(params){ return this.#edit('setMasterChain', params); }
+  writeAudioClip(params){ return this.#edit('writeAudioClip', params); }
   /**
    * Input ticks are absolute. replace_range removes overlapping notes and
    * replaces points inside the range for each supplied controller lane.

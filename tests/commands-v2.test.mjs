@@ -154,3 +154,28 @@ test('configures tracks, routing, mixing and automation for each target type', (
   session.configureTrack({ action: 'remove', trackId });
   assert.deepEqual(session.getProject().tracks, []);
 });
+
+test('audio clips replace only overlaps, merge, trim at song end and reject nonportable assets atomically', () => {
+  const session = makeSession();
+  const asset = { kind: 'audio', uri: 'assets/vox.wav', durationSec: 3 };
+  const args = { trackId, assetId: 'voice', asset, startBar: 3, beat: 2 };
+  assert.throws(() => session.writeAudioClip(args), /audio track/);
+  args.trackId = session.configureTrack({ action: 'add', kind: 'audio', name: 'Vox' });
+  session.writeAudioClip({ ...args, startBar: 1, durationTicks: 180 });
+  session.writeAudioClip({ ...args, gainDb: -8 });
+  session.writeAudioClip({ ...args, mode: 'merge' });
+  assert.equal(session.getProject().tracks[1].clips.length, 3);
+  const result = session.writeAudioClip({ ...args, startBar: 4, beat: 4 });
+  assert.equal(result.durationTicks, 960);
+  session.writeAudioClip({ ...args, durationBeats: 1, fadeInSec: 0.01 });
+  const saved = session.getProject();
+  assert.deepEqual(saved.tracks[1].clips.map(c => c.durationTicks), [180, 960, 960]);
+  for (const uri of ['C:/music.wav', 'c:\\song.wav', '/tmp/file.wav', '\\\\host\\share', 'file:///C:/file',
+    'muse-asset://abc.wav', 'https://example.org/a.wav', '../track.wav']) {
+    assert.throws(() => session.writeAudioClip({ ...args, assetId: 'bad', asset: { ...asset, uri } }), /portable/);
+  }
+  for (const invalid of [{ gainDb: 25 }, { fadeInSec: -1 }, { fadeOutSec: 31 }, { audioOffsetSec: 4 }]) {
+    assert.throws(() => session.writeAudioClip({ ...args, ...invalid }));
+  }
+  assert.deepEqual(session.getProject(), saved);
+});
