@@ -1,12 +1,13 @@
 import { V2_PPQN } from '../../src/core/constants.js';
 import { validateProjectV2 } from '../../src/core/schema-v2.js';
 import { secondsBetweenTicks, tempoAtTick, tempoSegment } from '../../src/core/timeline.js';
+import { synthFallbacks } from '../../src/core/patch-catalog.js';
 
 const sampleRate = 48000;
 const bpm = 120;
 const framesPerTick = sampleRate * 60 / (bpm * V2_PPQN);
 export const referencePatch = 'basic-sine';
-export const surgeIds = ['synth-bass', 'synth-chords', 'synth-lead', 'synth-pad'];
+export const validPatchId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id);
 
 function requireSupport(condition, feature) {
   if (!condition) throw new Error('CLAP render requires ' + feature);
@@ -68,7 +69,7 @@ export function selectClapTracks(tracks) {
 function prepareTrack(project, track, totalTicks, inMix, clock, dry = false) {
   const { patchId, params, assetId, articulation } = track.instrument;
   const reference = patchId === referencePatch;
-  requireSupport((reference || surgeIds.includes(patchId)) && assetId === undefined && articulation === undefined &&
+  requireSupport(validPatchId(patchId) && assetId === undefined && articulation === undefined &&
     Object.entries(params ?? {}).every(([name, value]) => reference &&
       ((name === 'waveform' && value === 'sine') || (name === 'octave' && value === 0))),
     'basic-sine or a registered Surge patch with default settings');
@@ -79,7 +80,7 @@ function prepareTrack(project, track, totalTicks, inMix, clock, dry = false) {
   };
 }
 
-export function prepareClapRender({ project, format, startBar = 1, endBar, stems = false }) {
+export function prepareClapRender({ project, format, startBar = 1, endBar, stems = false, bindCatalog = false }) {
   const { transport, tracks, master } = validateProjectV2(project);
   const { initialBpm, initialTimeSignature, totalBars, swing, tempoMap, timeSignatures } = transport;
   requireSupport(format === 'wav24_48k', 'wav24_48k');
@@ -92,6 +93,8 @@ export function prepareClapRender({ project, format, startBar = 1, endBar, stems
     '1–8 instrument tracks');
   requireSupport(new Set(tracks.map(t => t.id)).size === tracks.length, 'unique track IDs');
   const totalTicks = totalBars * 4 * V2_PPQN;
+  requireSupport(bindCatalog || tracks.every(t => t.instrument.patchId === referencePatch ||
+    Object.hasOwn(synthFallbacks, t.instrument.patchId)), 'basic-sine or a registered patch');
   const selection = selectClapTracks(tracks);
   const channels = tracks.map((track, i) => prepareTrack(project, track, totalTicks, selection[i].inMix));
   const common = { sampleRate, blockSize: 512, frames: totalTicks * framesPerTick, masterGainDb: master.gainDb };

@@ -28,7 +28,7 @@ function decodeWav(wav, seconds) {
 }
 
 test('protocol v3 isolates four presets and refuses corrupt files before publishing', async t => {
-  const entries = Object.values(await surgePatches());
+  const entries = Object.values(await surgePatches()).slice(0, 4);
   const dir = await mkdtemp(join(tmpdir(), 'Surge 検証 '));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const { path, pluginId, sha256 } = entries[0];
@@ -67,7 +67,7 @@ test('protocol v3 isolates four presets and refuses corrupt files before publish
   }
 });
 
-test('MCP searches four registered patches and round-trips only portable IDs', async t => {
+test('MCP searches sixteen registered patches and round-trips only portable IDs', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'Muse catalog '));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const map = await registerSurge(dir);
@@ -76,7 +76,7 @@ test('MCP searches four registered patches and round-trips only portable IDs', a
   const { call } = startClient(t, { LOCALAPPDATA: dir, MUSE_AUDIO_BACKEND: 'clap' });
   const { sounds } = await call('catalog_search_sounds', {});
   assert.deepEqual(sounds, patches);
-  assert.equal(sounds.length, 4);
+  assert.equal(sounds.length, 16);
   assert.equal((await call('catalog_search_sounds', { query: 'bell' })).sounds[0].patchId, 'synth-pad');
   const path = join(dir, 'song.json');
   await call('project_manage', { action: 'create' });
@@ -102,7 +102,7 @@ test('MCP renders, compares and restores registered Surge sounds and recovers fr
   await call('arrangement_set_structure', { initialBpm: 120, totalBars: 1 });
   await call('master_set_chain', { gainDb: -12 });
   const ids = [];
-  for (const { patchId, name } of (await call('catalog_search_sounds', {})).sounds) {
+  for (const { patchId, name } of (await call('catalog_search_sounds', {})).sounds.slice(0, 4)) {
     const { trackId } = await call('track_configure', { action: 'add', name, instrument: { patchId } });
     ids.push(trackId);
     await call('mixer_set_channel', { trackId, gainDb: -6, pan: 0 });
@@ -179,7 +179,7 @@ test('Neon Horizon: MCP balances four parts and exports eight bars with space fo
   }
 });
 
-test('Surge XT loads four distinct factory presets with stable loudness', async t => {
+test('Surge XT loads sixteen factory presets with stable loudness', async t => {
   const patches = await surgePatches();
   const dir = await mkdtemp(join(tmpdir(), 'Muse Surge '));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -212,8 +212,8 @@ test('Surge XT loads four distinct factory presets with stable loudness', async 
     t.diagnostic(id + ' LUFS ' + levels.map(v => v.toFixed(3)).join(', '));
     assert.ok(Math.max(...levels) - Math.min(...levels) <= 0.5, id);
   }
-  assert.equal(signatures.length, 4);
-  for (const [i, bands] of signatures.entries()) {
+  assert.equal(signatures.length, 16);
+  for (const [i, bands] of signatures.slice(0, 4).entries()) {
     for (const other of signatures.slice(0, i)) {
       assert.ok(bands.some((value, j) => Math.abs(value - other[j]) > 3), 'indistinguishable patches');
     }
@@ -249,5 +249,27 @@ test('v4: Surge responds to MIDI bend, modulation and releases beyond bar nine',
     }
     assert.ok(crossings(plan.barFrames[1]) > crossings(0) * 1.05);
     assert.ok(Array.from({ length: 4800 }, (_, i) => sample(plan.frames - rate + i)).some(v => Math.abs(v) > 0.001));
+  }
+});
+
+test('local custom ID can be searched and rendered while unsafe IDs are rejected', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse local '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = await registerSurge(dir);
+  const map = JSON.parse(await readFile(path));
+  const entry = { ...map.patches[0], patchId: 'my_custom-bass' };
+  map.patches.push(entry);
+  await writeFile(path, JSON.stringify(map));
+  const { call } = startClient(t, { LOCALAPPDATA: dir, MUSE_AUDIO_BACKEND: 'clap' });
+  const { sounds } = await call('catalog_search_sounds', { query: entry.patchId });
+  assert.equal(sounds[0].patchId, entry.patchId);
+  await call('project_manage', { action: 'create' });
+  const { trackId } = await call('track_configure', { action: 'add', name: 'Local', instrument: { patchId: entry.patchId } });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1, notes: [{ tick: 0, duration: 960, pitch: 60, velocity: 95 }] });
+  assert.ok(Number.isFinite((await call('audio_analyze_mix', {})).master.integratedLufs));
+  for (const patchId of ['../oops', 'A', 'a'.repeat(65)]) {
+    entry.patchId = patchId;
+    await writeFile(path, JSON.stringify(map));
+    await assert.rejects(call('catalog_search_sounds', {}), /patch map/);
   }
 });

@@ -27,6 +27,22 @@ npm run test:surge
 | synth-chords | Chords/Maj-Min Saw | −20.453 | −20.464 | −20.454 |
 | synth-lead | Leads/Butter | −19.124 | −19.124 | −19.125 |
 | synth-pad | Pads/Bell Pad | −32.174 | −32.174 | −32.174 |
+| synth-sub-bass | Basses/Deep End | -19.355 | -19.355 | -19.355 |
+| synth-pluck-bass | Basses/Attacky | -21.909 | -21.909 | -21.909 |
+| synth-poly | Polysynths/FM Poly | -29.090 | -29.090 | -29.090 |
+| synth-stab | Polysynths/Fast Poly | -25.051 | -25.087 | -24.910 |
+| synth-bright-lead | Leads/Crisp PWM | -26.595 | -26.623 | -26.632 |
+| synth-mono-lead | Leads/Bitten | -23.997 | -23.944 | -24.077 |
+| synth-warm-pad | Pads/FM Pad | -40.385 | -40.392 | -40.380 |
+| synth-choir | Pads/Distorted Choir 1 | -41.667 | -41.664 | -41.662 |
+| synth-pluck | Plucks/Bell 1 | -35.647 | -35.662 | -35.656 |
+| synth-arp | Sequences/Acid Seq 1 | -27.368 | -27.420 | -27.355 |
+| synth-epiano | Keys/DX EP | -31.666 | -31.666 | -31.666 |
+| synth-brass | Brass/Synth Brass 1 | -38.268 | -38.268 | -38.268 |
+
+下12行は M6-2 で追加した音色。既存の4音色の設定はそのまま使える。
+16音色に切り替える場合は、既存の登録ファイルを別名で保管したうえで再登録する。
+追加登録する ID は英小文字か数字で始まり、英小文字、数字、ハイフン、アンダースコアで64文字まで。
 
 当初候補の Pads/Bright は追加の9回で変動幅が約0.85 LUとなったため、約0.00023 LUだった Bell Pad に変更した。
 外部音源の評価では音量変動と帯域差を確認する。既存の試験用正弦波は引き続きPCMの完全一致で検証する。
