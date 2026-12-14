@@ -92,6 +92,20 @@ export class ClapBackend extends AudioBackendAdapter {
     return this.#runExclusive(() => this.#render(options));
   }
 
+  async withDryStems(project, consume, outputPath) {
+    return this.#runExclusive(async () => {
+      const plan = prepareClapRenderV4({ project, dryUnityStems: true });
+      const plugin = await this.patchResolver.bindPlan(project, plan, outputPath, this.#command[0]);
+      const dir = await mkdtemp(join(tmpdir(), 'muse-hybrid-'));
+      try {
+        const { stems } = await this.#renderFiles(project, plan, plugin, join(dir, 'unused.wav'), dir);
+        return await consume(stems);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
   async #runExclusive(operation) {
     if (this.#disposed) throw new Error('CLAP backend disposed');
     if (this.#pending) throw new Error('CLAP render already in progress');
