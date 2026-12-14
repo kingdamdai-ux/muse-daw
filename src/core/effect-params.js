@@ -63,7 +63,11 @@ export function validateEffectSettings(project) {
   }
   for (const bus of project.buses ?? []) {
     for (const effect of bus.inserts ?? []) {
-      if (isTrackEffect(effect.type)) throw new Error(`bus ${bus.id} insert ${effect.id}: ${effect.type} requires a track`);
+      if (isTrackEffect(effect.type)) {
+        const path = `bus ${bus.id} insert ${effect.id}`;
+        if (bus.kind !== 'group') throw new Error(`${path}: ${effect.type} requires a track or group`);
+        normalizeEffectParams(effect.type, effect.params, path);
+      }
       if (effect.type === 'reverb' && effect.preset === FDN_ROOM) {
         const path = `bus ${bus.id} insert ${effect.id}`;
         if (bus.kind !== 'aux') throw new Error(`${path}: ${FDN_ROOM} requires an aux bus`);

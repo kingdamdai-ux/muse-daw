@@ -1,12 +1,20 @@
 import { isTrackEffect, normalizeEffectParams } from '../../core/effect-params.js';
 
 export function prepareTrackEffects(project, tracks) {
+  return prepareEffects(project.tracks.map(t => t.channel), tracks);
+}
+
+export function prepareBusEffects(project, folders) {
+  return prepareEffects((project.buses ?? []).filter(b => b.kind === 'group'), folders);
+}
+
+function prepareEffects(sources, targets) {
   const effects = new Map();
-  for (const [index, track] of project.tracks.entries()) {
-    const inserts = (track.channel.inserts ?? [])
+  for (const [index, source] of sources.entries()) {
+    const inserts = (source.inserts ?? [])
       .filter(effect => effect.enabled && isTrackEffect(effect.type))
       .map(effect => ({ ...effect, params: normalizeEffectParams(effect.type, effect.params) }));
-    if (inserts.length) effects.set(tracks[index], inserts);
+    if (inserts.length && targets[index]) effects.set(targets[index], inserts);
   }
   return effects;
 }

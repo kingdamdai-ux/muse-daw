@@ -8,6 +8,10 @@ export function keepBrowserRouteSettings(legacy, source) {
     throw new RangeError('ブラウザで開けるプロジェクトは' + MAX_STEPS / DEFAULT_STEPS + '小節までです。');
   }
   legacy.routeProject = { source };
+  const groups = (source.buses ?? []).filter(bus => bus.kind === 'group');
+  for (const folder of legacy.folders ?? []) {
+    folder.routeId = groups[folder.id - 1]?.id;
+  }
   legacy.routeReverb = findLegacyAuxBus(source, 'reverb');
   for (const [index, track] of source.tracks.entries()) {
     Object.assign(legacy.tracks[index], {
@@ -72,7 +76,8 @@ export function exportBrowserProjectV2(snapshot, title) {
   doc.buses = current.buses.map(bus => {
     const previous = baseline?.buses.find(item => item.id === bus.id);
     const existing = bus.id === 'reverb' ? reverb : bus.id === 'delay' ? sourceDelay
-      : groups[Number(bus.id.slice(6)) - 1];
+      : groups.find(group => group.id === snapshot.folders?.find(folder =>
+        'group-' + folder.id === bus.id)?.routeId);
     if (!existing) return source && previous && same(previous, bus) ? null : bus;
     busIds.set(bus.id, existing.id);
     // Route A insert settings are part of the bus retained by the browser.

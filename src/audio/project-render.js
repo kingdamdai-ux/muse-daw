@@ -76,7 +76,7 @@ async function renderRange({ project, externalStems, startBar = 1, endBar, inclu
   if (isProjectV2(project)) {
     await loadExternalStems(project, audioProject.tracks, externalStems);
     const sampleRate = wavSampleRate(audioProject);
-    Object.assign(audioProject, await prepareProjectRouteAudio(project, audioProject.tracks, sampleRate));
+    Object.assign(audioProject, await prepareProjectRouteAudio(project, audioProject.tracks, sampleRate, audioProject.folders));
   }
   await prepareProjectAudio(audioProject);
   const firstStep = (startBar - 1) * DEFAULT_STEPS;

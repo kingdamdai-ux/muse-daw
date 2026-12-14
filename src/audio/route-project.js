@@ -1,13 +1,14 @@
 import { DRUM_PITCH } from '../core/constants.js';
 import { findRouteAPatch } from '../core/patch-catalog.js';
-import { prepareTrackEffects } from './dsp/route-effects.js';
+import { prepareBusEffects, prepareTrackEffects } from './dsp/route-effects.js';
 import { prepareRouteAPatches, prepareRouteAReverb } from './instruments/route-a-patches.js';
 
-export async function prepareProjectRouteAudio(project, tracks, sampleRate) {
+export async function prepareProjectRouteAudio(project, tracks, sampleRate, folders = []) {
   const [instrumentPatches, reverb] = await Promise.all([
     prepareRouteAPatches(project, tracks, sampleRate),
     prepareRouteAReverb(project, sampleRate),
   ]);
+  const busEffects = prepareBusEffects(project, folders);
   const trackEffects = prepareTrackEffects(project, tracks);
   const routeSidechains = new Map();
   for (const [index, track] of project.tracks.entries()) {
@@ -25,7 +26,7 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate) {
       triggerPitch: findRouteAPatch(source.instrument.patchId)?.kind === 'drum' ? DRUM_PITCH.kick : null,
     });
   }
-  return { instrumentPatches, trackEffects, routeSidechains, ...reverb };
+  return { instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
 }
 
 export function browserRouteProject(project) {
@@ -37,7 +38,9 @@ export function browserRouteProject(project) {
     instrument: track.routePatch ?? { patchId: '' },
     channel: { inserts: track.routeEffects, sidechain: original.get(track.routeId)?.channel.sidechain },
   }));
-  return { tracks, assets: source?.assets, buses: project.routeReverb ? [project.routeReverb] : [] };
+  const buses = (project.folders ?? []).map(folder => ({ kind: 'group', id: folder.id, inserts: folder.inserts }));
+  if (project.routeReverb) buses.push(project.routeReverb);
+  return { tracks, assets: source?.assets, buses };
 }
 
 export function hasRouteAudio(project) {

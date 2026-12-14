@@ -864,7 +864,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   var inputs = new Map();
   var channels = new Map();
   var folderBuses = new Map();
-  var folderRouting = routing === 'mix' || routing === 'stem' || masking;
+  var folderRouting = routing === 'mix';
   var outputDestinations = masking ? { dry: mix } : { dry: mix, reverbSend: verbInput, delaySend: delayInput };
   var duckSources = new Set();
   var spectrum = withMeters ? c.createAnalyser() : null;
@@ -905,6 +905,14 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         }));
         folderBuses.set(folder, buses);
       }
+      const dry = buses.dry;
+      const effects = routeAudio.busEffects?.get(folder);
+      if (JSON.stringify(effects) !== JSON.stringify(dry.effects)){
+        dry.nodes?.forEach(node => node.disconnect());
+        dry.nodes = (effects ?? []).map(effect => createRouteEffectNode(c, effect, reportRouteEffectError));
+        dry.nodes.forEach((node, i) => node.connect(dry.nodes[i + 1] ?? dry.gain));
+        dry.effects = effects;
+      }
       Object.values(buses).forEach(function(bus){
         var volume = folder.mute ? 0 : folder.vol;
         if (withMeters){
@@ -919,7 +927,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     channels.forEach(function(channel, track){
       var buses = folderBuses.get(trackFolder(track, project));
       function route(key, source){
-        var destination = buses?.[key].gain ?? outputDestinations[key];
+        var destination = buses?.[key].nodes?.[0] ?? buses?.[key].gain ?? outputDestinations[key];
         var previous = channel.destinations[key];
         if (previous === destination) return;
         if (previous) source.disconnect(previous);
@@ -931,6 +939,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     });
     folderBuses.forEach(function(buses, folder){
       if (active.has(folder)) return;
+      buses.dry.nodes?.forEach(node => node.disconnect());
       Object.values(buses).forEach(bus => bus.output.disconnect());
       folderBuses.delete(folder);
     });
@@ -1021,7 +1030,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       var send = sends[key] = c.createGain();
       send.gain.value = track[key];
       output.connect(send);
-      if (!folderRouting && routing !== 'analysis') send.connect(outputDestinations[key]);
+      if (!folderRouting && !masking && routing !== 'analysis') send.connect(outputDestinations[key]);
     });
     var midi;
     if (supportsMidiLanes(track)){
@@ -1292,6 +1301,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
            },
            setRouteAudio(prepared){
              routeAudio = prepared;
+             syncFolderMix();
              syncInstrumentPlayers();
              for (const [track, channel] of channels){
                if (!channel.pluginOutput) continue;
@@ -2775,7 +2785,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
-  const routeEffectsReady = (routing !== 'masking' && !!audioProject.fdnReverb) ||
+  const routeEffectsReady = (routing === 'mix' && audioProject.busEffects?.size > 0) || (routing !== 'masking' && !!audioProject.fdnReverb) ||
     audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
   if (routeEffectsReady) await loadRouteEffects(off);
   for (const track of audioProject.tracks) {
