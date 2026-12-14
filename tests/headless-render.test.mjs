@@ -739,3 +739,64 @@ test('browser group DSP reconnects live and survives undo, redo and IR export', 
   assert.equal(doc.tracks[0].outputBusId, 'drums');
   assert.deepEqual(errors, []);
 });
+
+test('acoustic GM kit plays all keys, alternates snare takes, tunes toms and chokes open hats', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const result = await page.evaluate(async () => {
+    const { prepareRouteAPatches } = await import('/src/audio/instruments/route-a-patches.js');
+    const track = { kind: 'instrument', instrument: { patchId: 'sfz-acoustic-kit' } };
+    const rate = 48000;
+    const patch = (await prepareRouteAPatches({ tracks: [track] }, [track], rate)).get(track);
+    async function play(notes) {
+      const ctx = new OfflineAudioContext(2, rate, rate);
+      const hit = patch.createPlayer(ctx);
+      for (const [pitch, time = 0, velocity = 110] of notes) hit(ctx.destination, pitch, time, 0.1, velocity);
+      return (await ctx.startRendering()).getChannelData(0);
+    }
+    const energy = a => a.reduce((sum, x) => sum + x * x, 0);
+    const rendered = {};
+    for (const pitch of [36, 37, 38, 42, 44, 45, 46, 47, 49, 50, 51]) rendered[pitch] = await play([[pitch]]);
+    const energyByKey = Object.values(rendered).map(energy);
+    const toms = [45, 47, 50].map(pitch => {
+      let peak = 0, hz;
+      for (let f = 90; f <= 210; f++) {
+        let sin = 0, cos = 0;
+        for (let i = 1200; i < 9000; i += 4) {
+          const p = 2 * Math.PI * f * i / rate;
+          sin += Math.sin(p) * rendered[pitch][i];
+          cos += Math.cos(p) * rendered[pitch][i];
+        }
+        if (sin * sin + cos * cos > peak) { peak = sin * sin + cos * cos; hz = f; }
+      }
+      return hz;
+    });
+    const difference = (a, b) => energy(a.map((v, i) => v - b[i]));
+    const residual = [];
+    for (const pitch of [42, 44]) {
+      const both = await play([[46], [pitch, 0.125]]);
+      const alone = await play([[pitch, 0.125]]);
+      residual.push(difference(both.subarray(7000), alone.subarray(7000)) / energy(rendered[46].subarray(7000)));
+    }
+    const snare = [], takes = [];
+    for (const velocity of [40, 80, 115]) {
+      const a = (await play([[38, 0, velocity]])).slice(0, 6000);
+      const pair = await play([[38, 0, velocity], [38, 0.125, velocity]]);
+      const single = await play([[38, 0, velocity]]);
+      const b = pair.slice(6000, 12000).map((v, i) => v - single[6000 + i]);
+      snare.push(energy(a));
+      takes.push(difference(a, b) / energy(a));
+    }
+    return { energyByKey, toms, residual, snare, takes };
+  });
+  assert.ok(result.energyByKey.every(e => e > 0.00001));
+  assert.ok(result.toms[0] < result.toms[1] && result.toms[1] < result.toms[2], JSON.stringify(result));
+  assert.ok(result.residual.every(r => r < 1e-6));
+  assert.ok(result.takes.every(r => r > 0.1));
+  assert.ok(result.snare[0] < result.snare[1] && result.snare[1] < result.snare[2]);
+});
