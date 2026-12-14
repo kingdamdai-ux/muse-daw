@@ -850,3 +850,30 @@ test('content-addressed stems decode once, share length and reuse master only at
   assert.deepEqual(result.rates, [48000, 44100]);
   assert.equal(gets, 1);
 });
+
+test('Route A preserves per-note tuning on synth, FM and SFZ without changing the sampled region', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2();
+  for (const patchId of ['basic-sine', 'wasm-fm-keys', 'sfz-grand-piano']) {
+    project.tracks = [{ id: 'a', name: 'Note', kind: 'instrument', instrument: { patchId },
+      channel: { gainDb: -6, pan: 0, mute: false, solo: false },
+      clips: [{ id: 'clip', startTick: 0, durationTicks: 3840,
+        notes: [{ tick: 0, duration: 1920, pitch: 60, velocity: 112 }] }] }];
+    const hz = detuneCents => page.evaluate(async ({ project, detuneCents }) => {
+      project.tracks[0].clips[0].notes[0].detuneCents = detuneCents;
+      const { master } = await window.__MUSE_HEADLESS__.renderProject({ project });
+      const pcm = master.buffer.getChannelData(0);
+      let n = 0;
+      for (let i = 4800; i < 24000; i++) if (pcm[i] < 0 && pcm[i + 1] >= 0) n++;
+      return n;
+    }, { project, detuneCents });
+    const ratio = await hz(1200) / await hz(0);
+    assert.ok(ratio > 1.5 && ratio < 2.5, patchId + ' ' + ratio);
+  }
+});

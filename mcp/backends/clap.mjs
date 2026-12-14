@@ -23,6 +23,7 @@ function exportPlan(request) {
     t.swing || t.tempoMap?.some(p => p.bpm !== 120) || t.timeSignatures?.some(m => m.numerator !== 4 || m.denominator !== 4) ||
     project.tracks.some(track => track.clips.some(clip => Object.values(clip.controllers ?? {}).some(l => l.points.length)));
   const v5 = project.tracks.length > 8 || project.tracks.some(track =>
+    track.clips.some(clip => clip.notes?.some(note => note.detuneCents)) ||
     [track.instrument.params, track.automation].some(fields => Object.keys(fields ?? {}).some(k => /^macro[1-8]$/.test(k))));
   if (!extended && !v5) return prepareClapRender({ ...request, bindCatalog: true });
   if (format !== 'wav24_48k' || startBar !== 1 || (endBar !== undefined && endBar !== t.totalBars)) {

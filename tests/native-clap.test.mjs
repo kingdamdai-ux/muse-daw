@@ -401,3 +401,32 @@ test('v5 reference renders nine instances and changes the third harmonic during 
   track.instrument.params.macro8 = 0.5;
   await assert.rejects(backend.renderExport(request), /macro|host/i);
 });
+
+test('inspection lists reference-sine and v5 tunes individual notes in cents', async t => {
+  const { plugin, clip, request, dir } = await fixture(t);
+  const inspect = pluginId => {
+    const result = spawnSync(host, ['--inspect-plugin'], { windowsHide: true, encoding: 'utf8',
+      input: JSON.stringify({ pluginPath: path, pluginId }) });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(inspect().plugins[0].id, plugin.pluginId);
+  const info = inspect(plugin.pluginId);
+  assert.ok(info.clapInput && info.stereoOutput);
+  assert.equal(info.macros[0].key, 'macro1');
+  clip.notes = [100, -50].map((detuneCents, i) =>
+    ({ pitch: 69, velocity: 127, tick: i * 1920, duration: 1920, detuneCents }));
+  const backend = new ClapBackend({ mapPath: join(dir, 'muse-daw', 'native-patch-map.json') });
+  t.after(() => backend.dispose());
+  await backend.renderExport(request);
+  const pcm = (await readFile(request.outputPath)).subarray(44);
+  for (const [i, note] of clip.notes.entries()) {
+    const start = i * 48000;
+    const crossings = [];
+    for (let j = start + 1; j < start + 48000; j++) {
+      if (sample(pcm, j - 1) < 0 && sample(pcm, j) >= 0) crossings.push(j);
+    }
+    const hz = (crossings.length - 1) * 48000 / (crossings.at(-1) - crossings[0]);
+    assert.ok(Math.abs(hz - 440 * 2 ** (note.detuneCents / 1200)) < 0.02, String(hz));
+  }
+});

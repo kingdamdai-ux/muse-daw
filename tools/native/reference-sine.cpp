@@ -82,6 +82,17 @@ struct Sine {
                 if (e->time > frame) break;
                 ++next;
                 if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE) s.parameter(e);
+                if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_NOTE_EXPRESSION &&
+                    e->size >= sizeof(clap_event_note_expression_t)) {
+                    const auto &tuning = *reinterpret_cast<const clap_event_note_expression_t *>(e);
+                    if (tuning.expression_id != CLAP_NOTE_EXPRESSION_TUNING) continue;
+                    for (size_t i = 0; i < s.count; ++i) {
+                        auto &v = s.voices[i];
+                        if (v.id == tuning.note_id && v.key == tuning.key)
+                            v.step = 6.283185307179586 * 440 * std::exp2((v.key - 69 + tuning.value) / 12) / s.rate;
+                    }
+                    continue;
+                }
                 if (e->space_id != CLAP_CORE_EVENT_SPACE_ID ||
                     (e->type != CLAP_EVENT_NOTE_ON && e->type != CLAP_EVENT_NOTE_OFF &&
                      e->type != CLAP_EVENT_NOTE_CHOKE)) continue;

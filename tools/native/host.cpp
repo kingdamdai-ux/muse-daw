@@ -93,6 +93,16 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = fals
             active.erase(it);
         }
         plan.events.push_back({e});
+        if (item.contains("semitones")) {
+            require(v5 && on, "Tuning requires v5 note on");
+            clap_event_note_expression_t tuning{};
+            tuning.header = {sizeof(tuning), frame, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0};
+            tuning.note_id = e.note_id;
+            tuning.key = e.key;
+            tuning.expression_id = CLAP_NOTE_EXPRESSION_TUNING;
+            tuning.value = number(item.at("semitones"), -12, 12);
+            plan.events.push_back({tuning});
+        }
     }
     require(active.empty(), "Missing note off");
     return plan;
@@ -165,15 +175,16 @@ std::string textField(const Json &value) {
     return text;
 }
 
-File openPreset(const Json &spec, TrackPlan &track) {
+File openPreset(const Json &spec, TrackPlan &track, bool surge = true, bool inspect = false) {
     track.preset = textField(spec.at("path"));
     const auto fxp = std::filesystem::u8path(track.preset);
     require(fxp.is_absolute() && !_wcsicmp(fxp.extension().c_str(), L".fxp") && track.preset.size() < 256,
             "Invalid preset path");
     File file(CreateFileW(fxp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                           FILE_ATTRIBUTE_NORMAL, nullptr));
-    require(file.get() != INVALID_HANDLE_VALUE && sha256(file.get()) == spec.at("sha256"),
+    require(file.get() != INVALID_HANDLE_VALUE && (inspect || sha256(file.get()) == spec.at("sha256")),
             "Preset file or hash mismatch");
+    if (!surge) return file;
     // The loader may acknowledge a queued file before reading it. Reject broken
     // Surge FXP envelopes before invoking the plugin.
     LARGE_INTEGER size{}, start{};
@@ -202,30 +213,38 @@ int main(int argc, char **argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     try {
         const auto request = Json::parse(std::cin);
-        auto plan = parsePlan(request);
-        const auto &plugin = request.at("plugin");
-        const auto path = textField(plugin.at("path"));
+        const bool inspect = argc == 2 && std::string(argv[1]) == "--inspect-plugin";
+        auto plan = inspect ? RenderPlan{} : parsePlan(request);
+        const auto &plugin = inspect ? request : request.at("plugin");
+        const auto path = textField(plugin.at(inspect ? "pluginPath" : "path"));
         const auto dll = std::filesystem::u8path(path);
-        const auto id = textField(plugin.at("pluginId"));
-        const auto output = std::filesystem::u8path(textField(request.at("outputPath")));
-        require(dll.is_absolute() && !_wcsicmp(dll.extension().c_str(), L".clap") && output.is_absolute(),
+        const auto id = inspect && !plugin.contains("pluginId") ? std::string{} : textField(plugin.at("pluginId"));
+        std::filesystem::path output;
+        if (!inspect) output = std::filesystem::u8path(textField(request.at("outputPath")));
+        require(dll.is_absolute() && !_wcsicmp(dll.extension().c_str(), L".clap") && (inspect || output.is_absolute()),
                 "Expected absolute plugin and output paths");
 
         // Keep a read-only sharing handle from the hash check through DLL unload.
         File file(CreateFileW(dll.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, nullptr));
         require(file.get() != INVALID_HANDLE_VALUE, "Cannot open CLAP file");
-        require(plugin.at("sha256") == sha256(file.get()), "Plugin SHA-256 mismatch");
+        require(inspect || plugin.at("sha256") == sha256(file.get()), "Plugin SHA-256 mismatch");
         std::vector<File> presets;
-        if (argc == 2 && std::string(argv[1]) == "--probe-surge") {
+        TrackPlan probe{};
+        if (inspect) {
+            if (request.contains("presetPath")) {
+                require(!id.empty(), "Preset needs a plugin ID");
+                presets.push_back(openPreset(Json{{"path", request.at("presetPath")}}, probe,
+                                             id == "org.surge-synth-team.surge-xt", true));
+            }
+        } else if (argc == 2 && std::string(argv[1]) == "--probe-surge") {
             require(id == "org.surge-synth-team.surge-xt" && request.at("version") == 1, "Expected Surge XT probe");
             presets.push_back(openPreset(request.at("preset"), plan.tracks.front()));
         } else if (request.at("version") == 4 || request.at("version") == 5) {
             for (size_t i = 0; i < plan.tracks.size(); ++i) {
                 const auto &track = request.at("tracks").at(i);
                 if (!track.contains("preset")) continue;
-                require(id == "org.surge-synth-team.surge-xt", "Expected Surge XT preset");
-                presets.push_back(openPreset(track.at("preset"), plan.tracks[i]));
+                presets.push_back(openPreset(track.at("preset"), plan.tracks[i], id == "org.surge-synth-team.surge-xt"));
             }
         } else if (request.at("version") == 3) {
             require(id == "org.surge-synth-team.surge-xt", "Expected Surge XT for protocol v3");
@@ -241,6 +260,10 @@ int main(int argc, char **argv) {
         std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> unload(module, FreeLibrary);
         const auto *entry = reinterpret_cast<const clap_plugin_entry_t *>(GetProcAddress(module, "clap_entry"));
         require(entry, "Missing clap_entry");
+        if (inspect) {
+            std::cout << inspectPlugin(*entry, path, id, probe.preset).dump() << '\n';
+            return 0;
+        }
         const auto audio = render(*entry, path, id, plan);
         for (size_t i = 0; i < plan.tracks.size(); ++i) {
             if (!audio.stems[i].empty()) save(std::filesystem::u8path(plan.tracks[i].stemPath), audio.stems[i]);

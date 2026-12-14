@@ -78,6 +78,10 @@ test('MCP searches sixteen registered patches and round-trips only portable IDs'
   const { sounds } = await call('catalog_search_sounds', {});
   assert.deepEqual(sounds, patches);
   assert.equal(sounds.length, 16);
+  const { parameters } = sounds.find(sound => sound.patchId === 'synth-pad');
+  assert.equal(parameters.macro1.label, 'Cutoff');
+  assert.equal(parameters.macro1.default, 0);
+  assert.ok(Math.abs(parameters.macro8.default - 0.49) < 1e-6);
   assert.equal((await call('catalog_search_sounds', { query: 'bell' })).sounds[0].patchId, 'synth-pad');
   const path = join(dir, 'song.json');
   await call('project_manage', { action: 'create' });
@@ -349,4 +353,36 @@ test('v5 binds Bell Pad Cutoff by initial macro ID and mixes two CLAP binaries',
   const report = await backend.analyzeMix({ project, includeStems: true });
   assert.equal(report.stems.length, 2);
   assert.ok(report.stems.every(s => Number.isFinite(s.integratedLufs) && s.integratedLufs > -70));
+});
+
+test('register-clap adds a local patch, preserves Surge and tunes its lead by one octave', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-register-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const map = await registerSurge(dir);
+  const plugin = join(host, '..', 'reference-sine.clap');
+  const result = spawnSync(process.execPath, ['tools/native/register-clap.mjs', '--plugin', plugin,
+    '--map', map, '--patch-id', 'my-sine', '--name', 'My Sine', '--category', 'keys'],
+  { encoding: 'utf8', windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+  const { call } = startClient(t, { LOCALAPPDATA: dir, MUSE_AUDIO_BACKEND: 'clap' });
+  const { sounds } = await call('catalog_search_sounds', {});
+  assert.equal(sounds.length, 17);
+  assert.equal(sounds.at(-1).patchId, 'my-sine');
+  for (const patchId of ['my-sine', 'synth-lead']) {
+    await call('project_manage', { action: 'create' });
+    const { trackId } = await call('track_configure', { action: 'add', name: 'Voice', instrument: { patchId } });
+    await call('clip_write', { trackId, startBar: 1, endBar: 1, notes: [0, 1200].map((detuneCents, i) =>
+      ({ tick: 1920 * i, duration: 1800, pitch: 69, velocity: 100, detuneCents })) });
+    const path = join(dir, patchId + '.wav');
+    await call('audio_export', { outputPath: path, format: 'wav24_48k' });
+    const wav = await readFile(path);
+    const crossings = start => {
+      let count = 0;
+      const sample = i => wav.readIntLE(44 + 6 * i, 3);
+      for (let i = start + 9600; i < start + 33600; i++) if (sample(i) < 0 && sample(i + 1) >= 0) count++;
+      return count;
+    };
+    const ratio = crossings(rate) / crossings(0);
+    assert.ok(ratio > 1.7 && ratio < 2.3, patchId + ' pitch ratio ' + ratio);
+  }
 });

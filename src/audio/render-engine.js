@@ -606,9 +606,9 @@ function activePlugin(project, definitions, id){
   if (id && project.plugins?.some(ref => ref.id === id && ref.enabled)) return definitions?.get(id);
 }
 
-function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false){
+function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false, detuneCents = 0){
   const instrumentPlayer = g.instrumentPlayers.get(track);
-  if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity, g.midiControls(track));
+  if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity, g.midiControls(track), detuneCents);
   var plugin = g.getPlugin(track.pluginInstrument);
   if (plugin){
     try { return playPluginVoice(c, plugin, dest, midi, time, duration, velocity); }
@@ -631,7 +631,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   if (duration !== null) extraAttack = Math.min(extraAttack, Math.max(0, duration - 0.048));
   var attack = (tone ? tone.attack / 1000 : 0.008) + extraAttack;
   if (duration !== null) attack = Math.min(attack, duration * 0.8);
-  return playSynth(c, dest, midi, time, duration,
+  return playSynth(c, dest, midi + detuneCents / 100, time, duration,
                    bass ? 'triangle' : track.waveform, cutoff, tone?.resonance ?? (bass ? 0.7 : 4),
                    velocity, attack, track.quality, tone, g.midiControls(track), instrumentTone, track.synthReleaseMs);
 }
@@ -1443,6 +1443,7 @@ function restoreProjectTracks(p, steps){
       if (saved.bassGeneration) track.bassGeneration = structuredClone(saved.bassGeneration);
       if (saved.chordTrack) track.chordTrack = structuredClone(saved.chordTrack);
       if (saved.accompaniment) track.accompaniment = structuredClone(saved.accompaniment);
+      if (saved.noteDetunes) track.noteDetunes = { ...saved.noteDetunes };
       if (saved.noteLengths) track.noteLengths = { ...saved.noteLengths };
       if (track.type === 'sampler') track.keymap = saved.keymap;
       track.velocityCutoff = saved.velocityCutoff ?? 0;
@@ -1807,7 +1808,8 @@ function scheduleTick(c, g, tick, time, project, tracks = audibleTracks(project)
         scheduleMidiEffects(track, effects, notes, clipPlayback?.pattern ?? (comparisonNotes ? {} : takePattern ?? track),
           tick, effectStart, effectEnd, pass, function(midi, position, gate, velocity){
             playPitchedNote(c, g, track, midi, startTime(midi, position), elapsed(position, gate),
-              grooveVelocity(project, track, midi, position, velocity), destination(track));
+              grooveVelocity(project, track, midi, position, velocity), destination(track), false,
+              track.noteDetunes?.[midi + ':' + position]);
           }, position => clipPlayback || compTakeAt(track, position) === (take || undefined), !!clipPlayback);
         return;
       }
@@ -1822,7 +1824,7 @@ function scheduleTick(c, g, tick, time, project, tracks = audibleTracks(project)
           elapsed(position, soundingNoteEnd(track, Math.min(release, limit), limit));
         playPitchedNote(c, g, track, midi, startTime(midi, position), noteDuration,
           grooveVelocity(project, track, midi, position, velocity),
-          destination(track), length !== undefined || truncated);
+          destination(track), length !== undefined || truncated, track.noteDetunes?.[midi + ':' + position]);
       }, notes);
     }
   });
