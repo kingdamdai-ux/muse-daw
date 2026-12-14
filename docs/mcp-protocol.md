@@ -14,6 +14,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 - 公開ツールと出力形式は `web` と同じです。`catalog_search_sounds` の各項目に `engine`（`clap` または `web`）を返します。登録が重複する場合は CLAP を優先します。プロジェクトには抽象的な `patchId` のみを指定します。
 - `instrument.params.macro1`〜`macro8` と同名の `automation_write` は 0〜1。step、linear、bezier に対応し、連続区間は20 ms刻みで送信します。割り当てはプリセット依存です。Web代替音色は静的なmacro1をカットオフ、macro2をリリースに反映します。
 - 1曲に複数の登録音源バイナリを混在でき、CLAPは合計最大32トラック、128小節、余韻込み600秒までです。未登録の楽器は Web で解決します。登録済みファイルのハッシュ不一致はエラーです。
+- 通信v5のドライステムはセッション内で再利用します。ミックス変更のみの解析、比較、同期、書き出しではキャッシュにある音源を再起動しません。`npm run demo:skyline` で一連の操作を確認できます。
 - `npm run dev` で開いたタブがあれば、`browser_preview_sync` はドライWAVを別送し、SSEにはプロジェクトと `externalStemUrls` を渡します。未接続ならホストを起動せず `{ "connected": false, "clientCount": 0 }` を返します。開発サーバーはループバック限定で直近2世代、合計512 MiBまで保持します。
 - ブラウザ上では音量やEQを変更しても実音を保ちます。ノート、ピッチ、音色の変更で該当トラックを代替音源に切り替えます。次の同期で新しい音声を取得します。同期したWAVや一時URLをプロジェクトに保存することはありません。
 
@@ -71,6 +72,8 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 
 `type: "transient-shaper"` は発音直後を `attackDb`、減衰部を `sustainDb` で増減します。両方とも範囲は −12〜12 dB、既定値は 0 dB です。
 
+グループの `bus_configure` では `inserts` に `vca-compressor`、`transient-shaper`、`dynamic-eq` を並べ、`track_configure` の `outputBusId` で子トラックを指定します。`sfz-acoustic-kit` の10ピースに対応する11音はカタログの `notes` で確認できます。短い実測残響にはauxのリバーブで `preset: "openair-rymer"` を指定します。
+
 `bus_configure` で `kind: "aux"` を選び、`inserts` に `{ "id": "room", "type": "reverb", "enabled": true, "preset": "fdn-room" }` を設定すると、共有リバーブにFDNを使用します。調整値は `decaySec`（0.2〜8 秒、既定1.6）、`dampingHz`（1000〜12000 Hz、既定6000）、`preDelayMs`（0〜120 ms、既定20）です。既存のトラックセンドで残響を加え、バスの `gainDb` と `mute` で戻りを調整します。
 
 `type: "dynamic-eq"` は1バンドの動的ピーキングカットです。調整値は `frequencyHz`（20〜18000 Hz、既定250）、`q`（0.2〜12、既定1.4）、`thresholdDb`（−60〜0 dBFS、既定−24）、`maxCutDb`（0〜18 dB、既定6）、`attackMs`（0.1〜100 ms、既定10）、`releaseMs`（10〜1000 ms、既定120）です。
@@ -79,7 +82,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 
 | ツール名 | 主な引数 | 戻り値・役割 |
 |---|---|---|
-| `audio_analyze_mix` | `startBar?`, `endBar?`, `includeStems?: boolean`, `includeMasking?: boolean` | マスターとステムの音響指標を返し、指定時は帯域が重なる区間も報告 |
+| `audio_analyze_mix` | `startBar?`, `endBar?`, `includeStems?: boolean`, `includeMasking?: boolean`, `includeSections?: boolean` | マスターとステムの音響指標を返し、指定時は帯域が重なる区間も報告 |
 | `audio_ab_compare` | `baselineSnapshotId`, `startBar?`, `endBar?` | スナップショット時点の音響計測値と現在値の差分（LUFS変化、帯域別エネルギー差、ダイナミクス変化）を返却 |
 | `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
 | `browser_preview_sync` | `play?: boolean`, `seekBar?: number` | 開いているブラウザ DAW 画面へ編集状態をリアルタイム反映（任意接続時） |
@@ -104,6 +107,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
   },
   "master": {
     "integratedLufs": -12.3,
+    "lraLu": 5.8,
     "shortTermMaxLufs": -10.4,
     "truePeakDbtp": -1.02,
     "samplePeakDbfs": -1.08,
@@ -148,6 +152,10 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 ```
 
 ### 周波数マスキング候補（M4）
+
+`master.lraLu` は[EBU Tech 3342](https://tech.ebu.ch/docs/tech/tech3342.pdf)のラウドネスレンジ（LU）です。3秒のK特性窓を100 msずつ進め、−70 LUFSと相対−20 LUのゲートを通した後、95パーセンタイルと10パーセンタイルの差を求めます。有効窓が2個未満なら `null` です。
+
+`includeSections: true` のときだけ `sections` を返します。追加のレンダーは行いません。指定範囲に重なるセクションを実測小節で切り取り、曲末の余韻を除きます。各要素は `id`、`name`、`startBar`、`endBar`、`durationSec`、`integratedLufs`、`shortTermMaxLufs`、`truePeakDbtp`、`samplePeakDbfs`、`rmsDbfs`、`crestFactorDb`、`bandRmsDbfs` です。該当区間がなければ空配列です。
 
 `includeMasking: true` で `masking: { windowMs: 100, hopMs: 50, findings: [...] }` が応答に加わります。既定値は `false` です。各候補には `tracks`（2トラックのID、名前、役割）、`lowHz`、`highHz`、`startSec`、`endSec`、`score`（0〜1）が含まれます。秒数は要求範囲の開始小節からの経過時間です。
 

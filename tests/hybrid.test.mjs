@@ -4,6 +4,10 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerSurge } from '../tools/native/register-surge.mjs';
+import { HybridBackend } from '../mcp/backends/hybrid.mjs';
+import { SessionStore } from '../mcp/session-store.mjs';
+import { createToolHandler } from '../mcp/tools/index.mjs';
+import { createGlassSkyline } from '../tools/native/glass-skyline.mjs';
 import { createMidnightCircuit } from '../tools/native/midnight-circuit.mjs';
 import { validateProjectV2 } from '../src/core/schema-v2.js';
 import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
@@ -73,3 +77,74 @@ test('Midnight Circuit via MCP stdio: six portable tracks, metered mix, FLAC and
     t.diagnostic(stem.name + ' ' + actual.integratedLufs.toFixed(2) + ' LUFS');
   }
 });
+
+test('Glass Skyline: ten portable parts, section lift and one native batch through export',
+  { timeout: 1200000 }, async t => {
+    const local = await mkdtemp(join(tmpdir(), 'Muse M7 '));
+    const backend = new HybridBackend({ mapPath: await registerSurge(local) });
+    t.after(async () => {
+      await backend.dispose();
+      await rm(local, { recursive: true, force: true });
+    });
+    const dir = process.env.MUSE_SKYLINE_TEST_OUTPUT || join(local, 'mix');
+    const call = createToolHandler(new SessionStore(), backend);
+    let renders = 0;
+    await createGlassSkyline(async (name, args) => {
+      const result = await call(name, args);
+      if (['audio_analyze_mix', 'audio_ab_compare', 'audio_export'].includes(name)) {
+        renders += name === 'audio_ab_compare' ? 2 : 1;
+        const stats = backend.cacheStats();
+        assert.equal(stats.hostRuns, 1, name);
+        assert.equal(stats.misses, 5);
+        assert.equal(stats.hits, 5 * (renders - 1));
+      }
+      return result;
+    }, dir);
+    const read = suffix => readFile(join(dir, 'Glass-Skyline' + suffix));
+    const project = validateProjectV2(JSON.parse(await read('.muse.json')));
+    assert.doesNotMatch(JSON.stringify(project), /bindings|param_id|pluginId|sha256|[a-f0-9]{64}|\.fxp|\.clap|[a-z]:[\\/]|__muse_|file:\/\//i);
+    assert.equal(project.transport.initialBpm, 124);
+    assert.equal(project.transport.totalBars, 32);
+    assert.equal(project.tracks.length, 10);
+    assert.equal(project.tracks.filter(p => p.instrument.patchId.startsWith('synth-')).length, 5);
+    assert.deepEqual(project.sections.map(s => [s.name, s.startBar, s.endBar]), [
+      ['Intro', 1, 4], ['Verse', 5, 12], ['Build', 13, 16], ['Chorus', 17, 28], ['Outro', 29, 32],
+    ]);
+    const groups = project.buses.filter(b => b.kind === 'group');
+    assert.deepEqual(groups.map(b => b.inserts.map(e => e.type)), [
+      ['transient-shaper', 'vca-compressor'], ['vca-compressor'], ['dynamic-eq'],
+    ]);
+    assert.equal(project.buses.filter(b => b.kind === 'aux').length, 2);
+    for (const track of project.tracks) assert.ok(groups.some(b => b.id === track.outputBusId));
+    const pad = project.tracks.find(p => p.instrument.patchId === 'synth-pad');
+    for (const key of ['macro1', 'macro2']) {
+      assert.ok(Number.isFinite(pad.instrument.params[key]));
+      assert.deepEqual(pad.automation[key].points.slice(0, 2).map(p => p.tick), [12 * 3840, 16 * 3840]);
+    }
+    const report = JSON.parse(await read('-analysis.json'));
+    const ab = JSON.parse(await read('-comparison.json'));
+    assert.ok(Number.isFinite(ab.delta.integratedLufs) && Array.isArray(ab.roughMasking.findings));
+    assert.equal(report.sections.length, 5);
+    assert.ok(report.sections.every(s => Number.isFinite(s.integratedLufs) && Object.keys(s.bandRmsDbfs).length === 7));
+    const lift = report.sections[3].integratedLufs - report.sections[1].integratedLufs;
+    assert.ok(lift >= 2, 'Chorus lift ' + lift);
+    assert.ok(Number.isFinite(report.master.lraLu) && report.master.lraLu > 0);
+    assert.ok(Math.abs(report.master.integratedLufs + 13) <= 1 && report.master.truePeakDbtp <= -0.95);
+    assert.ok(report.master.stereo.phaseCorrelation > 0.3);
+    const frames = Math.round(report.range.durationSec * rate);
+    const master = measure(await read('.wav'), frames, report.master);
+    assert.ok(Math.abs(master.integratedLufs + 13) <= 1 && master.truePeakDbtp <= -0.95 && master.phaseCorrelation > 0.3);
+    t.diagnostic(JSON.stringify({ lift, master, cache: backend.cacheStats() }));
+    const flac = await read('.flac');
+    assert.equal(flac.toString('ascii', 0, 4), 'fLaC');
+    const info = flac.readBigUInt64BE(18);
+    assert.equal(Number(info >> 44n), rate);
+    assert.equal(Number(info >> 36n & 31n) + 1, 24);
+    assert.equal(Number(info & 0xfffffffffn), frames);
+    const stems = readStemArchive(await read('-stems.zip'));
+    assert.equal(stems.size, 10);
+    assert.deepEqual(report.stems.map(s => s.trackId), project.tracks.map(t => t.id));
+    for (const [i, stem] of report.stems.entries()) {
+      measure(stems.get((i + 1) + '_' + stem.name + '.wav'), frames, stem);
+    }
+  });
