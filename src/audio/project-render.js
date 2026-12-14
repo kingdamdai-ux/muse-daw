@@ -162,14 +162,14 @@ function copyMaster(source){
 }
 
 /** Return the master and optional stems as AudioBuffers and WAV Blobs. Bars are one-based and inclusive. */
-export async function renderProject({ project, externalStems, startBar, endBar, stems = false, wavFormat = 'pcm24' }){
+export async function renderProject({ project, externalStems, startBar, endBar, stems = false, wavFormat = 'pcm24', dither = false }){
   if (!['pcm16', 'pcm24', 'float32'].includes(wavFormat)) throw new RangeError('Unknown WAV format');
   const renderedStems = [];
   const { buffer, reused } = await renderRange({
     project, externalStems, startBar, endBar, includeStems: stems, wavFormat,
-    onStem(stem){ renderedStems.push({ ...stem, wav: encodeWav(stem.buffer, wavFormat) }); },
+    onStem(stem){ renderedStems.push({ ...stem, wav: encodeWav(stem.buffer, wavFormat, { dither }) }); },
   });
-  return { master: { buffer, reused, wav: encodeWav(buffer, wavFormat) }, stems: renderedStems };
+  return { master: { buffer, reused, wav: encodeWav(buffer, wavFormat, { dither }) }, stems: renderedStems };
 }
 
 function channels(buffer){

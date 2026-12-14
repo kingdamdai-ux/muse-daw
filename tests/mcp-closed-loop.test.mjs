@@ -1017,3 +1017,67 @@ test('automation_write drives group bus, aux reverb, and master volume across ba
   assert.ok(bar1.master.integratedLufs - bar2.master.integratedLufs > 8,
     `Expected bar2 quieter than bar1: bar1=${bar1.master.integratedLufs}, bar2=${bar2.master.integratedLufs}`);
 });
+
+test('M/S Side highpass filters side energy while preserving center on track and master EQ, and exports dithered wav16', async t => {
+  const { call } = startClient(t);
+  const dir = await mkdtemp(join(tmpdir(), 'muse-daw-ms-eq-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const stereoPath = join(dir, 'ms-test.wav');
+  const sr = 48000;
+  const frames = sr * 2;
+  const wav = new DataView(new ArrayBuffer(44 + frames * 4));
+  'RIFF'.split('').forEach((c, i) => wav.setUint8(i, c.charCodeAt(0)));
+  wav.setUint32(4, 36 + frames * 4, true);
+  'WAVEfmt '.split('').forEach((c, i) => wav.setUint8(8 + i, c.charCodeAt(0)));
+  wav.setUint32(16, 16, true);
+  wav.setUint16(20, 1, true);
+  wav.setUint16(22, 2, true);
+  wav.setUint32(24, sr, true);
+  wav.setUint32(28, sr * 4, true);
+  wav.setUint16(32, 4, true);
+  wav.setUint16(34, 16, true);
+  'data'.split('').forEach((c, i) => wav.setUint8(36 + i, c.charCodeAt(0)));
+  wav.setUint32(40, frames * 4, true);
+  for (let i = 0; i < frames; i++) {
+    const mid = 0.25 * Math.sin(2 * Math.PI * 100 * i / sr);
+    const side = 0.25 * Math.sin(2 * Math.PI * 150 * i / sr);
+    wav.setInt16(44 + i * 4, Math.round((mid + side) * 32767), true);
+    wav.setInt16(46 + i * 4, Math.round((mid - side) * 32767), true);
+  }
+  await writeFile(stereoPath, new Uint8Array(wav.buffer));
+
+  await call('project_manage', { action: 'create', title: 'MS EQ Test' });
+  await call('arrangement_set_structure', { totalBars: 1, initialBpm: 120 });
+  const { trackId: audioId } = await call('track_configure', { action: 'add', kind: 'audio', name: 'Stereo Audio' });
+  await call('audio_clip_write', { trackId: audioId, path: stereoPath, startBar: 1 });
+
+  let dry;
+  try {
+    dry = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: false });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+  assert.ok(dry.master.stereo.lowBandSideDbfs > -25, `Expected strong low side energy: ${dry.master.stereo.lowBandSideDbfs}`);
+  assert.ok(Math.abs(dry.master.stereo.phaseCorrelation) < 0.2, `Expected orthogonal mid/side correlation: ${dry.master.stereo.phaseCorrelation}`);
+
+  const sideHpf = [{ type: 'highpass', freqHz: 600, q: 0.707, gainDb: 0, channel: 'side' }];
+  await call('mixer_set_channel', { trackId: audioId, eq: { enabled: true, bands: sideHpf } });
+  const trackWet = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: false });
+  assert.ok(trackWet.master.stereo.lowBandSideDbfs < dry.master.stereo.lowBandSideDbfs - 20,
+    `Track Side HPF should strip side energy: ${trackWet.master.stereo.lowBandSideDbfs}`);
+  assert.ok(trackWet.master.stereo.phaseCorrelation > 0.98, `Center mono should dominate: ${trackWet.master.stereo.phaseCorrelation}`);
+  assert.ok(trackWet.master.integratedLufs > dry.master.integratedLufs - 6, 'Center Mid fundamental must survive Side HPF');
+
+  await call('mixer_set_channel', { trackId: audioId, eq: { enabled: false, bands: [] } });
+  await call('master_set_chain', { eq: { enabled: true, bands: sideHpf } });
+  const masterWet = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: false });
+  assert.ok(masterWet.master.stereo.lowBandSideDbfs < dry.master.stereo.lowBandSideDbfs - 20,
+    `Master Side HPF should strip side energy: ${masterWet.master.stereo.lowBandSideDbfs}`);
+  assert.ok(masterWet.master.stereo.phaseCorrelation > 0.98);
+  assert.ok(masterWet.master.integratedLufs > dry.master.integratedLufs - 6);
+
+  const exportPath = join(dir, 'dither.wav');
+  const exp = await call('audio_export', { outputPath: exportPath, format: 'wav16', dither: true, startBar: 1, endBar: 1 });
+  assert.ok(exp.bytes > 44);
+});

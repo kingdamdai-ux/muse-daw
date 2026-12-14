@@ -20,12 +20,14 @@ export function compressorGainDb(inputDb, thresholdDb, ratio, kneeDb) {
 }
 
 export function createCompressor(sampleRate, params) {
-  const { thresholdDb, ratio, kneeDb, attackMs, releaseMs, makeupDb, driveDb } = params;
+  const { thresholdDb, ratio, kneeDb, attackMs, releaseMs, makeupDb, driveDb, mixPct = 100 } = params;
   const attack = timeCoefficient(attackMs, sampleRate);
   const release = timeCoefficient(releaseMs, sampleRate);
   const drive = 10 ** (driveDb / 20) - 1;
   const tanhDrive = drive > 0 ? Math.tanh(drive) : 0;
   const driveScale = tanhDrive > 0 ? 1 / (tanhDrive * (1 + 0.15 * tanhDrive)) : 0;
+  const mix = mixPct / 100;
+  const dryMix = 1 - mix;
   let gainDb = 0;
   return (input, output) => {
     for (let frame = 0; frame < output[0].length; frame++) {
@@ -34,8 +36,10 @@ export function createCompressor(sampleRate, params) {
       gainDb = target + coefficient * (gainDb - target);
       const gain = 10 ** ((gainDb + makeupDb) / 20);
       for (let channel = 0; channel < output.length; channel++) {
-        const sample = (input[channel]?.[frame] ?? 0) * gain;
-        output[channel][frame] = drive > 0 ? Math.tanh(sample * drive) * driveScale : sample;
+        const drySample = input[channel]?.[frame] ?? 0;
+        const sample = drySample * gain;
+        const wetSample = drive > 0 ? Math.tanh(sample * drive) * driveScale : sample;
+        output[channel][frame] = mixPct === 100 ? wetSample : mix * wetSample + dryMix * drySample;
       }
     }
   };

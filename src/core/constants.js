@@ -99,8 +99,8 @@ export const MIN_EQ_Q = 0.1, MAX_EQ_Q = 18, SHELF_Q = Math.SQRT1_2;
 
 export function normalizeEq(saved){
   if (saved?.bands){
-    return { enabled: saved.enabled, bands: saved.bands.map(function({ type, frequency, gain, q }){
-      return { type: type, frequency: frequency, gain: gain, q: q };
+    return { enabled: saved.enabled, bands: saved.bands.map(function({ type, frequency, gain, q, channel }){
+      return { type: type, frequency: frequency, gain: gain, q: q, ...(channel && channel !== 'stereo' && { channel }) };
     }) };
   }
   return { enabled: true, bands: LEGACY_EQ_BANDS.map(function(band){
@@ -117,6 +117,7 @@ export function validEq(eq){
   return typeof eq.enabled === 'boolean' && Array.isArray(eq.bands) && eq.bands.length <= MAX_EQ_BANDS &&
     eq.bands.every(function(band){
       return band && typeof band.type === 'string' && Object.hasOwn(EQ_TYPES, band.type) &&
+        (band.channel === undefined || ['stereo', 'mid', 'side'].includes(band.channel)) &&
         inRange(band.frequency, MIN_EQ_FREQUENCY, MAX_EQ_FREQUENCY) &&
         inRange(band.gain, -MAX_EQ_GAIN, MAX_EQ_GAIN) && inRange(band.q, MIN_EQ_Q, MAX_EQ_Q);
     });

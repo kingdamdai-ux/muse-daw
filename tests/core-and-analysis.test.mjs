@@ -174,3 +174,34 @@ test('locates master and stem peaks on beat four after a meter change and a line
   const silence = master.findings.find(f => f.kind === 'silence');
   assert.deepEqual([silence.startBar, silence.startBeat], [2, 1]);
 });
+
+test('16-bit TPDF dither suppresses quantization harmonics on low-level tones while default stays undithered', async () => {
+  const { encodeWav } = await import('../src/audio/render-engine.js');
+  const sampleRate = 48000;
+  const length = 4800;
+  const amp = 10 ** (-75 / 20);
+  const signal = Float32Array.from({ length }, (_, i) => amp * Math.sin(2 * Math.PI * 1000 * i / sampleRate));
+  const buffer = { numberOfChannels: 1, sampleRate, length, getChannelData: () => signal };
+
+  function binDb(bytes, freq) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const k = freq * length / sampleRate;
+    let re = 0, im = 0;
+    for (let n = 0; n < length; n++) {
+      const s = view.getInt16(44 + n * 2, true) / 32768;
+      const angle = 2 * Math.PI * k * n / length;
+      re += s * Math.cos(angle);
+      im -= s * Math.sin(angle);
+    }
+    return 20 * Math.log10((2 * Math.hypot(re, im)) / length + 1e-12);
+  }
+
+  const defaultBytes = new Uint8Array(await encodeWav(buffer, 'pcm16').arrayBuffer());
+  const offBytes = new Uint8Array(await encodeWav(buffer, 'pcm16', { dither: false }).arrayBuffer());
+  const ditherBytes = new Uint8Array(await encodeWav(buffer, 'pcm16', { dither: true }).arrayBuffer());
+  assert.deepEqual(defaultBytes, offBytes);
+  assert.ok(Math.abs(binDb(ditherBytes, 1000) + 75) < 0.35);
+  const oddSpurOff = Math.max(binDb(offBytes, 3000), binDb(offBytes, 5000), binDb(offBytes, 7000));
+  const oddSpurDither = Math.max(binDb(ditherBytes, 3000), binDb(ditherBytes, 5000), binDb(ditherBytes, 7000));
+  assert.ok(oddSpurOff - oddSpurDither > 15, `Expected TPDF to suppress odd harmonics: off=${oddSpurOff}, dither=${oddSpurDither}`);
+});

@@ -233,3 +233,34 @@ test('round-trips group bus, aux bus, and master automation without polluting em
   assert.equal(back.buses[1].automation.vol.points[1].value, 0.9);
   assert.equal(back.master.automation.vol.points[1].value, 0.1);
 });
+
+test('round-trips M/S EQ band channels and validates strict master.multiband schema', () => {
+  const doc = createEmptyProjectV2({ title: 'MS Multiband', totalBars: 2 });
+  doc.tracks.push({
+    id: 't1', name: 'Synth', kind: 'instrument', outputBusId: 'master',
+    instrument: { patchId: 'basic-saw' },
+    channel: {
+      gainDb: 0, pan: 0, mute: false, solo: false,
+      eq: { enabled: true, bands: [{ type: 'highpass', freqHz: 250, q: 0.707, gainDb: 0, channel: 'side' }] },
+    },
+    clips: [],
+  });
+  doc.master.eq = { enabled: true, bands: [{ type: 'peaking', freqHz: 1000, q: 1, gainDb: 3, channel: 'mid' }] };
+  doc.master.multiband = { enabled: true };
+  validateProjectV2(doc);
+  const back = migrateV1ToV2(migrateV2ToV1(doc));
+  assert.equal(back.tracks[0].channel.eq.bands[0].channel, 'side');
+  assert.equal(back.master.eq.bands[0].channel, 'mid');
+  assert.equal(back.master.multiband.enabled, true);
+
+  const badUnknown = structuredClone(doc);
+  badUnknown.master.multiband = { enabled: true, bogus: 1 };
+  assert.throws(() => validateProjectV2(badUnknown), /unexpected property bogus/);
+  const badRatio = structuredClone(doc);
+  badRatio.master.multiband = { enabled: true, lowHz: 200, highHz: 2500, bands: [
+    { threshold: -18, ratio: 0.5, attack: 10, release: 150, makeup: 0 },
+    { threshold: -18, ratio: 2, attack: 10, release: 150, makeup: 0 },
+    { threshold: -18, ratio: 2, attack: 10, release: 150, makeup: 0 },
+  ] };
+  assert.throws(() => validateProjectV2(badRatio), /ratio/);
+});

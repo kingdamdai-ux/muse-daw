@@ -88,8 +88,8 @@ function toChannel(track, tracks){
   };
   if (track.eq){
     const { enabled, bands } = normalizeEq(track.eq);
-    channel.eq = { enabled, bands: bands.map(({ type, frequency, q, gain }) =>
-      ({ type, freqHz: frequency, q, gainDb: gain })) };
+    channel.eq = { enabled, bands: bands.map(({ type, frequency, q, gain, channel }) =>
+      ({ type, freqHz: frequency, q, gainDb: gain, ...(channel && channel !== 'stereo' && { channel }) })) };
   }
   if (track.inserts){
     channel.inserts = Object.entries(track.inserts).map(([type, { enabled, ...params }]) =>
@@ -292,8 +292,9 @@ function legacyChannel(channel, busIds){
     result[key] = gain(channel.sends?.find(send => send.busId === busIds[id])?.gainDb ?? -120);
   }
   if (channel.eq){
-    result.eq = { enabled: channel.eq.enabled, bands: channel.eq.bands.map(({ type, freqHz, q, gainDb }) =>
-      ({ type, frequency: freqHz, q: Math.min(q, 18), gain: gainDb })) };
+    result.eq = { enabled: channel.eq.enabled, bands: channel.eq.bands.map(({ type, freqHz, q, gainDb, channel: bandChannel }) =>
+      ({ type, frequency: freqHz, q: Math.min(q, 18), gain: gainDb,
+        ...(bandChannel === 'mid' || bandChannel === 'side' ? { channel: bandChannel } : {}) })) };
   }
   if (channel.inserts) result.inserts = legacyInserts(channel.inserts);
   return result;

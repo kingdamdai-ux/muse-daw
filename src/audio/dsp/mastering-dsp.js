@@ -275,3 +275,71 @@ export function createEqFilter(c, band){
     [a * (plus + minus * cos + damping), -2 * a * (minus + plus * cos), a * (plus + minus * cos - damping)],
     [plus - minus * cos + damping, 2 * (minus - plus * cos), plus - minus * cos - damping]);
 }
+
+export function connectMidSideEq(c, source, destination, bands, createFilter = createEqFilter){
+  const created = [];
+  const gain = (value) => {
+    const node = c.createGain();
+    node.gain.value = value;
+    created.push(node);
+    return node;
+  };
+  const chainFilters = (head, list) => {
+    let tail = head;
+    for (const band of list){
+      const filter = createFilter(c, band);
+      created.push(filter);
+      tail.connect(filter);
+      tail = filter;
+    }
+    return tail;
+  };
+  const midBands = bands.filter(band => band.channel === 'mid');
+  const sideBands = bands.filter(band => band.channel === 'side');
+  const stereoBands = bands.filter(band => !band.channel || band.channel === 'stereo');
+  if (!midBands.length && !sideBands.length){
+    const tail = chainFilters(source, stereoBands);
+    tail.connect(destination);
+    return created;
+  }
+  // Ensure mono upstream nodes expand to [M, M] before L/R splitting for M/S sum-difference math.
+  const stereoIn = gain(1);
+  stereoIn.channelCount = 2;
+  stereoIn.channelCountMode = 'explicit';
+  stereoIn.channelInterpretation = 'speakers';
+  const splitter = c.createChannelSplitter(2);
+  created.push(splitter);
+  source.connect(stereoIn);
+  stereoIn.connect(splitter);
+
+  const midIn = gain(1);
+  const sideIn = gain(1);
+  const midL = gain(0.5);
+  const midR = gain(0.5);
+  const sideL = gain(0.5);
+  const sideR = gain(-0.5);
+  splitter.connect(midL, 0);
+  splitter.connect(midR, 1);
+  splitter.connect(sideL, 0);
+  splitter.connect(sideR, 1);
+  midL.connect(midIn);
+  midR.connect(midIn);
+  sideL.connect(sideIn);
+  sideR.connect(sideIn);
+
+  const midTail = chainFilters(midIn, midBands);
+  const sideTail = chainFilters(sideIn, sideBands);
+
+  const merger = c.createChannelMerger(2);
+  created.push(merger);
+  const sideInv = gain(-1);
+  midTail.connect(merger, 0, 0);
+  midTail.connect(merger, 0, 1);
+  sideTail.connect(merger, 0, 0);
+  sideTail.connect(sideInv);
+  sideInv.connect(merger, 0, 1);
+
+  const stereoTail = chainFilters(merger, stereoBands);
+  stereoTail.connect(destination);
+  return created;
+}

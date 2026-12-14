@@ -10,7 +10,7 @@ import {
 } from '../core/timeline.js';
 import {
   createLimiter, createMultiband, createMaximizer, createQualityChain, configureBiquad,
-  createEqFilter,
+  createEqFilter, connectMidSideEq,
 } from './dsp/mastering-dsp.js';
 import { createRouteEffectNode, loadRouteEffects } from './dsp/route-effects.js';
 import { fdnTailSeconds } from './dsp/fdn-room.js';
@@ -1140,6 +1140,33 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       });
     }
     var bands = track.eq.enabled ? track.eq.bands : [];
+    var hasMidSide = bands.some(function(band){ return band.channel === 'mid' || band.channel === 'side'; });
+    if (hasMidSide || channel.eqNodes?.length){
+      var eqSignature = JSON.stringify(bands);
+      if (eqSignature !== channel.eqSignature || !channel.connected){
+        channel.eqInput.disconnect();
+        channel.filters.forEach(function(filter){ filter.disconnect(); });
+        (channel.eqNodes ?? []).forEach(function(node){ node.disconnect(); });
+        channel.filters = [];
+        if (hasMidSide){
+          channel.eqNodes = connectMidSideEq(c, channel.eqInput, channel.inserts ?? channel.equalized, bands);
+          channel.eqSignature = eqSignature;
+        } else {
+          channel.eqNodes = [];
+          channel.eqSignature = undefined;
+          channel.filters = bands.map(function(band){ return createEqFilter(c, band); });
+          var eqOut = channel.eqInput;
+          channel.filters.forEach(function(filter){
+            eqOut.connect(filter);
+            eqOut = filter;
+          });
+          eqOut.connect(channel.inserts ?? channel.equalized);
+        }
+        channel.connected = true;
+      }
+      channel.bands = bands.map(function(band){ return { ...band }; });
+      return;
+    }
     var reconnect = bands.length !== channel.filters.length || !channel.connected;
     var filters = bands.map(function(band, index){
       var filter = channel.filters[index];
@@ -1315,12 +1342,10 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       compressor.disconnect();
       multiband?.output.disconnect();
       maximizer?.disconnect();
-      masterFilters.forEach(filter => filter.disconnect());
-      masterFilters = bands.map(({ type, freqHz, q, gainDb }) =>
-        createEqFilter(c, { type, frequency: freqHz, q, gain: gainDb }));
-      let source = master;
-      for (const filter of masterFilters) source = source.connect(filter);
-      source.connect(first ?? last);
+      masterFilters.forEach(node => node.disconnect());
+      masterFilters = connectMidSideEq(c, master, first ?? last,
+        bands.map(({ type, freqHz, q, gainDb, channel: bandChannel }) =>
+          ({ type, frequency: freqHz, q, gain: gainDb, channel: bandChannel })));
       previousEq = signature;
       if (first) (first === compressor ? compressor : multiband.output).connect(last);
       if (useMaximizer) maximizer.connect(output);
@@ -2721,7 +2746,7 @@ function startFrozenSource(c, g, track, project, tick, time, end, useLoop = fals
   return source;
 }
 
-function encodeWav(buffer, format = 'pcm16'){
+function encodeWav(buffer, format = 'pcm16', { dither = false } = {}){
   var numCh = buffer.numberOfChannels, sr = buffer.sampleRate;
   var float = format === 'float32';
   var sampleBytes = float ? 4 : format === 'pcm24' ? 3 : 2;
@@ -2742,7 +2767,11 @@ function encodeWav(buffer, format = 'pcm16'){
   wstr(headerSize - 8, 'data');
   out.setUint32(headerSize - 4, len - headerSize, true);
   var chans = [];
-  for (var c = 0; c < numCh; c++) chans.push(buffer.getChannelData(c));
+  var seeds = format === 'pcm16' && dither ? new Uint32Array(numCh) : null;
+  for (var c = 0; c < numCh; c++){
+    chans.push(buffer.getChannelData(c));
+    if (seeds) seeds[c] = (0x6d2b79f5 + c * 0x9e3779b9) >>> 0;
+  }
   var off = headerSize;
   for (var i = 0; i < buffer.length; i++){
     for (var ch = 0; ch < numCh; ch++){
@@ -2755,6 +2784,15 @@ function encodeWav(buffer, format = 'pcm16'){
           out.setUint8(off, pcm & 0xff);
           out.setUint8(off + 1, (pcm >> 8) & 0xff);
           out.setUint8(off + 2, (pcm >> 16) & 0xff);
+        } else if (seeds){
+          var s = seeds[ch];
+          s ^= s << 13; s >>>= 0; s ^= s >>> 17; s >>>= 0; s ^= s << 5; s >>>= 0;
+          var u1 = s / 4294967296;
+          s ^= s << 13; s >>>= 0; s ^= s >>> 17; s >>>= 0; s ^= s << 5; s >>>= 0;
+          var u2 = s / 4294967296;
+          seeds[ch] = s;
+          var pcm16 = Math.max(-32768, Math.min(32767, Math.round(v * 32768 + (u1 - u2))));
+          out.setInt16(off, pcm16, true);
         } else out.setInt16(off, v < 0 ? v * 0x8000 : v * 0x7FFF, true);
       }
       off += sampleBytes;

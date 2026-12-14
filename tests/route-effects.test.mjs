@@ -155,3 +155,18 @@ test('group inserts preserve order through migration, reject invalid parameters 
   ] }), /aux/);
   assert.deepEqual(session.getProject(), before);
 });
+
+test('VCA mixPct blends compressed wet and dry signals linearly', () => {
+  const sampleRate = 48000;
+  const frames = sampleRate / 2;
+  const peak = 10 ** (-6 / 20);
+  const input = new Float32Array(frames).fill(peak);
+  const dry = new Float32Array(frames);
+  const half = new Float32Array(frames);
+  const full = new Float32Array(frames);
+  createCompressor(sampleRate, normalizeEffectParams('vca-compressor', { kneeDb: 0, mixPct: 0 }))([input], [dry]);
+  createCompressor(sampleRate, normalizeEffectParams('vca-compressor', { kneeDb: 0, mixPct: 50 }))([input], [half]);
+  createCompressor(sampleRate, normalizeEffectParams('vca-compressor', { kneeDb: 0, mixPct: 100 }))([input], [full]);
+  assert.ok(Math.abs(dry.at(-1) - peak) < 1e-6);
+  assert.ok(Math.abs(half.at(-1) - 0.5 * (peak + full.at(-1))) < 1e-6);
+});

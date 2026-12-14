@@ -247,7 +247,28 @@
         },
         "multiband": {
           "type": "object",
-          "additionalProperties": true
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "lowHz": { "type": "number", "minimum": 20, "maximum": 2000 },
+            "highHz": { "type": "number", "minimum": 200, "maximum": 16000 },
+            "bands": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "threshold": { "type": "number", "minimum": -60, "maximum": 0 },
+                  "ratio": { "type": "number", "minimum": 1, "maximum": 20 },
+                  "attack": { "type": "number", "minimum": 0, "maximum": 500 },
+                  "release": { "type": "number", "minimum": 10, "maximum": 1000 },
+                  "makeup": { "type": "number", "minimum": -12, "maximum": 24 }
+                }
+              }
+            }
+          }
         },
         "maximizer": {
           "type": "object",
@@ -269,6 +290,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "type": "string", "enum": ["highpass", "lowpass", "peaking", "lowshelf", "highshelf"] },
+        "channel": { "type": "string", "enum": ["stereo", "mid", "side"] },
         "freqHz": { "type": "number", "minimum": 20, "maximum": 20000 },
         "q": { "type": "number", "minimum": 0.1, "maximum": 24 },
         "gainDb": { "type": "number", "minimum": -24, "maximum": 24 }

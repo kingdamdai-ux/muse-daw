@@ -9,6 +9,7 @@ const effects = {
     releaseMs: [120, 10, 1000],
     makeupDb: [0, -12, 24],
     driveDb: [0, 0, 12],
+    mixPct: [100, 0, 100],
   },
   'transient-shaper': {
     attackDb: [0, -12, 12],
