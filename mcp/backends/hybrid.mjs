@@ -1,4 +1,5 @@
 import { AudioBackendAdapter, PatchResolver } from './backend-interface.mjs';
+import { ClapStemCache } from './stem-cache.mjs';
 import { ClapBackend } from './clap.mjs';
 import { WebHeadlessBackend } from './web-headless.mjs';
 import { randomUUID } from 'node:crypto';
@@ -38,13 +39,17 @@ export class HybridPatchResolver extends PatchResolver {
 
 export class HybridBackend extends AudioBackendAdapter {
   #clap;
+  #cache;
   #web = new WebHeadlessBackend();
 
   constructor(options = {}) {
     const clap = new ClapBackend({ timeoutMs: 180000, ...options });
     super(new HybridPatchResolver(clap.patchResolver));
     this.#clap = clap;
+    this.#cache = new ClapStemCache(options);
   }
+
+  cacheStats() { return this.#cache.stats(); }
 
   async withStems(project, consume, outputPath) {
     const registered = new Set((await this.patchResolver.registered()).map(s => s.patchId));
@@ -55,7 +60,7 @@ export class HybridBackend extends AudioBackendAdapter {
       throw new Error('Expected up to 32 unique CLAP tracks');
     }
     const groups = await this.patchResolver.native.groupTracks(tracks);
-    return this.#clap.withDryStems(project, groups, consume, outputPath);
+    return this.#clap.withDryStems(project, groups, consume, outputPath, this.#cache);
   }
 
   analyzeMix(options) {
@@ -96,6 +101,10 @@ export class HybridBackend extends AudioBackendAdapter {
   }
 
   async dispose() {
-    await Promise.all([this.#clap.dispose(), this.#web.dispose()]);
+    try {
+      await Promise.all([this.#clap.dispose(), this.#web.dispose()]);
+    } finally {
+      await this.#cache.dispose();
+    }
   }
 }
