@@ -533,3 +533,65 @@ test('hybrid splits by binary and recombines stems in project order', async t =>
     assert.equal(new Set(stems.map(s => s.path)).size, 10);
   });
 });
+
+test('hybrid reuses dry content for mixer edits and renders just the edited part', async t => {
+  const { mapPath, request: { project } } = await fixture(t);
+  const backend = new HybridBackend({ mapPath, command: [process.execPath, mockHost, 'success'] });
+  t.after(() => backend.dispose());
+  project.tracks = [60, 64, 67].map(pitch => {
+    const track = structuredClone(project.tracks[0]);
+    track.id = 's' + pitch;
+    track.clips[0].notes[0].pitch = pitch;
+    return track;
+  });
+  const render = () => backend.withStems(project, stems => Promise.all(stems.map(async s => sha256(await readFile(s.path)))));
+  const first = await render();
+  const track = project.tracks[1];
+  Object.assign(track.channel, { gainDb: -6, pan: 1, solo: true, eq: { enabled: true, bands: [] },
+    inserts: [{ id: 'comp', type: 'vca-compressor', enabled: true, params: { ratio: 4 } }] });
+  track.name = 'Renamed';
+  track.outputBusId = 'bus';
+  project.buses = [{ id: 'bus', name: 'Bus', kind: 'group', gainDb: -3, pan: 0 }];
+  project.master.gainDb = -4;
+  assert.deepEqual(await render(), first);
+  const bytes = 3 * (44 + 216000 * 6);
+  assert.deepEqual(backend.cacheStats(), { hostRuns: 1, hits: 3, misses: 3, bytes, entries: 3 });
+  track.clips[0].notes[0].pitch++;
+  const edited = await render();
+  assert.notEqual(edited[1], first[1]);
+  assert.equal(edited[0], first[0]);
+  assert.equal(edited[2], first[2]);
+  assert.equal(backend.cacheStats().hits, 5);
+  assert.equal(backend.cacheStats().misses, 4);
+  track.instrument.params = { macro1: 0.4 };
+  await render();
+  assert.equal(backend.cacheStats().hits, 7);
+  assert.equal(backend.cacheStats().misses, 5);
+  assert.equal(backend.cacheStats().hostRuns, 3);
+  project.transport.initialBpm = 113;
+  await render();
+  assert.equal(backend.cacheStats().misses, 8);
+});
+
+test('LRU eviction leaves acquired files readable and dispose removes the private cache', async t => {
+  const { ClapStemCache } = await import('../mcp/backends/stem-cache.mjs');
+  const { dir, request, backend } = await fixture(t);
+  const plan = prepareClapRender(request);
+  const { bytes } = await backend().renderExport(request);
+  const cache = new ClapStemCache({ maxBytes: bytes * 2 });
+  t.after(() => cache.dispose());
+  await assert.rejects(cache.put('bad', join(dir, 'test.clap'), plan), /Invalid CLAP/);
+  await cache.put('a', request.outputPath, plan);
+  await cache.put('b', request.outputPath, plan);
+  const active = join(dir, 'active.wav');
+  assert.ok(await cache.acquire('a', active, plan));
+  await cache.put('c', request.outputPath, plan);
+  assert.equal(await cache.acquire('b', join(dir, 'b.wav'), plan), false);
+  assert.equal(cache.stats().bytes, bytes * 2);
+  await cache.put('d', request.outputPath, plan);
+  assert.equal(await cache.acquire('a', join(dir, 'a.wav'), plan), false);
+  const root = cache.directory;
+  await cache.dispose();
+  await assert.rejects(readdir(root), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(active), await readFile(request.outputPath));
+});

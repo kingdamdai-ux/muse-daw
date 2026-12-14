@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, stat, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,8 @@ import { AudioBackendAdapter } from './backend-interface.mjs';
 import { analyzeClapRender } from './clap-analysis.mjs';
 import { prepareClapRender, prepareClapRenderV4, prepareClapRenderV5, selectClapTracks } from './clap-render.mjs';
 import { finishZip, zipEntry } from '../../src/audio/stem-zip.js';
+import { verifyWav } from './clap-wav.mjs';
+import { retainStem, stemKey } from './stem-cache.mjs';
 import { ClapPatchResolver } from './clap-catalog.mjs';
 
 export { ClapPatchResolver };
@@ -27,28 +29,6 @@ function exportPlan(request) {
     throw new Error('CLAP render requires wav24_48k and the full song');
   }
   return v5 ? prepareClapRenderV5(request) : prepareClapRenderV4(request);
-}
-
-// Protocol v1 uses a canonical 44-byte PCM header, with no optional chunks.
-async function verifyWav(path, { frames, sampleRate }) {
-  const file = await open(path, 'r');
-  try {
-    const header = Buffer.alloc(44);
-    const { bytesRead } = await file.read(header);
-    const bytes = 44 + frames * 6;
-    if (bytesRead !== 44 || (await file.stat()).size !== bytes ||
-        header.toString('latin1', 0, 4) !== 'RIFF' || header.readUInt32LE(4) !== bytes - 8 ||
-        header.toString('latin1', 8, 16) !== 'WAVEfmt ' || header.readUInt32LE(16) !== 16 ||
-        header.readUInt16LE(20) !== 1 || header.readUInt16LE(22) !== 2 ||
-        header.readUInt32LE(24) !== sampleRate || header.readUInt32LE(28) !== sampleRate * 6 ||
-        header.readUInt16LE(32) !== 6 || header.readUInt16LE(34) !== 24 ||
-        header.toString('latin1', 36, 40) !== 'data' || header.readUInt32LE(40) !== bytes - 44) {
-      throw new Error('Invalid CLAP host WAV');
-    }
-    return bytes;
-  } finally {
-    await file.close();
-  }
 }
 
 async function writeStemZip(path, stems) {
@@ -94,18 +74,45 @@ export class ClapBackend extends AudioBackendAdapter {
     return this.#runExclusive(() => this.#render(options));
   }
 
-  async withDryStems(project, groups, consume, outputPath) {
+  async withDryStems(project, groups, consume, outputPath, cache) {
     return this.#runExclusive(async () => {
       const dir = await mkdtemp(join(tmpdir(), 'muse-hybrid-'));
       try {
         const all = new Map();
+        const { mtimeMs, size } = await stat(this.#command[0]);
+        const host = { mtimeMs, size };
         for (const tracks of groups) {
           const batch = { ...project, tracks };
           const plan = prepareClapRenderV5({ project: batch, dryUnityStems: true });
           const plugin = await this.patchResolver.bindPlan(batch, plan, outputPath, this.#command[0]);
           const folder = await mkdtemp(join(dir, 'batch-'));
-          const { stems } = await this.#renderFiles(batch, plan, plugin, join(folder, 'unused.wav'), folder);
-          for (const stem of stems) all.set(stem.trackId, stem);
+          const missing = [], inputs = [], keys = [], aliases = [];
+          for (const [index, track] of tracks.entries()) {
+            const input = plan.tracks[index];
+            const key = stemKey(host, plugin, plan, input);
+            const path = join(folder, 'cached-' + index + '.wav');
+            if (await cache.acquire(key, path, plan)) {
+              all.set(track.id, { trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
+            } else if (keys.includes(key)) {
+              aliases.push({ index: keys.indexOf(key), track, path });
+            } else {
+              missing.push(track);
+              inputs.push(input);
+              keys.push(key);
+            }
+          }
+          if (!missing.length) continue;
+          cache.hostStarted();
+          const { stems } = await this.#renderFiles({ ...batch, tracks: missing }, { ...plan, tracks: inputs },
+            plugin, join(folder, 'unused.wav'), folder);
+          for (const [index, stem] of stems.entries()) {
+            await cache.put(keys[index], stem.path, plan);
+            all.set(stem.trackId, stem);
+          }
+          for (const { index, track, path } of aliases) {
+            await retainStem(stems[index].path, path);
+            all.set(track.id, { trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
+          }
         }
         return await consume(project.tracks.flatMap(t => all.has(t.id) ? [all.get(t.id)] : []));
       } finally {

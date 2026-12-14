@@ -606,6 +606,17 @@ test('hybrid Web Audio strip applies gain and pan once, with ducking, VCA and ER
   assert.ok(ducked.stems[0].integratedLufs < before.stems[0].integratedLufs - 0.3);
   channel.inserts = [{ id: 'vca', type: 'vca-compressor', enabled: true, params: { thresholdDb: -35, ratio: 8 } }];
   assert.ok((await analyze()).stems[0].integratedLufs < ducked.stems[0].integratedLufs - 2);
+  assert.equal(backend.cacheStats().hostRuns, 1);
+  assert.equal(backend.cacheStats().hits, 3);
+  const call = createToolHandler(new SessionStore(), backend);
+  const path = join(dir, 'ab.json');
+  await fs.writeFile(path, JSON.stringify(project));
+  await call('project_manage', { action: 'load', path });
+  const { snapshotId } = await call('project_manage', { action: 'snapshot' });
+  await call('master_set_chain', { gainDb: -4 });
+  await call('audio_ab_compare', { baselineSnapshotId: snapshotId });
+  assert.equal(backend.cacheStats().hostRuns, 1);
+  assert.equal(backend.cacheStats().hits, 5);
 });
 
 test('hybrid preview skips idle clients, streams dry PCM, keeps mixer edits and drops edited notes', async t => {
@@ -665,6 +676,11 @@ test('hybrid preview skips idle clients, streams dry PCM, keeps mixer edits and 
   await page.locator('.cell[data-midi="60"][data-tick="3"]').first().click();
   await page.waitForFunction(() => !window.__MUSE_DAW__.getState().tracks[0].externalStemBuffer);
   assert.ok(Number.isFinite(await level()));
+  await call('master_set_chain', { gainDb: -1 });
+  await call('browser_preview_sync', {});
+  await page.waitForFunction(() => window.__MUSE_DAW__.getState().tracks[0].externalStemBuffer?.length === 216000);
+  assert.equal(backend.cacheStats().hostRuns, 1);
+  assert.equal(backend.cacheStats().hits, 1);
   await call('arrangement_set_structure', { totalBars: 32, initialBpm: 120 });
   const incoming = page.waitForResponse(r => r.url().includes('/__muse_sync/stems/'));
   await call('browser_preview_sync', { seekBar: 2 });
