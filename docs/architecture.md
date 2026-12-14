@@ -94,11 +94,20 @@ muse-daw/
 |---|---|
 | **Route A (M1〜M2)** | 内蔵倍音シンセ / ドラム合成 / 既存サンプラーキーマップ |
 | **Route A (M3〜M4)** | `assets/instruments/` 内の SFZ マルチサンプル（ベロシティレイヤー＋ラウンドロビン）または AudioWorklet + WASM シンセ |
-| **Route B (M5)** | ローカル設定ファイル（`native-patch-map.json`）に基づき CLAP / VST3 プラグインプリセットや DAW トラックテンプレートへ解決 |
+| **Route B (M5)** | ローカル設定ファイル（`native-patch-map.json`）に基づき CLAP 音源とプリセットへ解決 |
+| **Hybrid (M6)** | 登録済みの楽器は CLAP、それ以外は Route A。重複するIDは登録音源を優先 |
+
+### Hybrid の音声経路
+
+`MUSE_AUDIO_BACKEND=hybrid` では、[HybridBackend](../mcp/backends/hybrid.mjs) が非ミュートの登録楽器を1回のホスト起動で48 kHzにレンダリングします。ゲイン0 dB、パン中央、マスター加算なしのドライステムだけを使います。該当トラックがなければホストを起動しません。ネイティブ側で音源パスとハッシュを使用するのはホストとの通信時だけです。
+
+ヘッドレス Chromium は一時WAVをループバック限定のURLから取得し、元のトラック入力に接続します。ノートはサイドチェインのトリガー用に保持します。録音済みのMIDI制御は再適用せず、フェーダー・パン・EQ・インサート・センド等は Route A で処理します。ミックス、個別ステム、マスキング用レンダリングは同一のバッファを使います。処理後は失敗時もURLと一時ファイルを破棄します。
+
+[デモと実機テスト](../README.md#hybrid-で実録楽器と-surge-xt-をミックスする) は `npm run demo:hybrid` と `npm run test:hybrid` で実行できます。
 
 ---
 
-## 4. 段階的ロードマップ（Milestone 1〜5）
+## 4. 段階的ロードマップ（Milestone 1〜6）
 
 - **Milestone 1（現在）**: ヘッドレス音響回帰テスト基盤構築 ＋ CSS / `src/core` / `src/audio`（解析・マスタリングDSP・波形生成）の第一段階 ES Modules 分離
 - **Milestone 2**: `MuseProject IR v2`（960 PPQN）マイグレータ実装 ＋ `src/audio` グラフ完全分離 ＋ `muse-daw-mcp` サーバー MVP（作曲・ミックス・レンダリング・客観音響解析ループ）
@@ -106,3 +115,4 @@ muse-daw/
 - **Milestone 4**: AudioWorklet / WASM による商用クラス DSP（アナログモデリング系コンプ、トランジェントシェイパー、FDN アルゴリズムリバーブ、ダイナミック EQ、時間窓ベースの精密マスキング解析）
 - **Milestone 5**: Route B ネイティブレンダリングバックエンド（CLAP / VST3 ホストまたは DAW ブリッジ）の接続
   - [M5B の設計案](codex/milestone-5b-design.md) では、Windows で CLAP 音源1個を使い、IR v2 から 24-bit WAV を書き出す手順と合格条件を定める。
+- **[Milestone 6](codex/milestone-6-hybrid.md)** で CLAP 通信v4、16音色と代替音源、ハイブリッドミックス、実音プレビュー、実曲デモを追加。

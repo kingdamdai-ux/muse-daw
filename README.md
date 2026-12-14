@@ -34,12 +34,32 @@ Codex CLI では `codex mcp add muse-daw -- node /path/to/muse-daw/mcp/server.mj
 
 ### Windows x64 で CLAP 書き出しと音響解析を試す
 
-[ビルドと音源登録の手順](tools/native/README.md)に従い、MCP サーバーの環境変数に `MUSE_AUDIO_BACKEND=clap` を指定します。試験音源 `basic-sine` または [Surge XT 1.3.4 の4音色](docs/codex/milestone-5e-surge.md)を使い、最大8トラック、固定120 BPM・4/4拍子・最大8小節の曲を 48 kHz・24-bit WAV に書き出せます。旧ホストを使っている場合は再ビルドしてください。
+[ビルドと音源登録の手順](tools/native/README.md)に従い、MCP サーバーの環境変数に `MUSE_AUDIO_BACKEND=clap` を指定します。試験音源 `basic-sine` または [Surge XT 1.3.4 の16音色](docs/codex/milestone-5e-surge.md)を使い、最大8トラック、128小節、余韻を含めて600秒までの曲を 48 kHz・24-bit WAV に書き出せます。旧ホストを使っている場合は再ビルドしてください。
 
 - `mixer_set_channel` で音量・パン・ミュート・ソロを調整し、`audio_ab_compare` でスナップショットからの変化を比較できます。
 - `audio_export` の `stems: true` でステムZIPを書き出し、`audio_analyze_mix` の `includeStems: true` でトラック別に解析できます。どちらもソロに関係なくミュート以外のトラックを対象とし、マスターゲインは適用しません。
 - ブラウザの再生は引き続き Route A です。マスキング解析を使う場合は環境変数を外すか `web` に設定してサーバーを再起動してください。
 - Surge XT の専用設定を用意すると、`npm run demo:surge` で8小節の「Neon Horizon」を作成し、音量調整前後の比較・解析結果・プロジェクト・WAV・ステムZIPを保存できます。
+
+### Hybrid で実録楽器と Surge XT をミックスする
+
+| MCP の `MUSE_AUDIO_BACKEND` | 用途 | 必要なもの |
+|---|---|---|
+| `web`（既定） | SFZ、WASM FM、内蔵音源、シンセの代替試聴、全DSP | Chromium |
+| `clap` | 登録した音源の直接計測、24-bit WAV とステム | Windows x64、Release ホスト、登録音源 |
+| `hybrid` | CLAP と Web 音源の混在、全DSP、マスキング解析、ブラウザ実音同期 | 上記両方 |
+
+[Windows x64 の Release ホスト](tools/native/README.md) と [Surge XT ポータブル版の専用設定](docs/codex/milestone-5e-surge.md) を用意します。MCP クライアントではサーバーの `env` に `MUSE_AUDIO_BACKEND=hybrid` と、専用の `local` ディレクトリを指す `LOCALAPPDATA` を指定してください。通常のユーザー設定の変更は不要です。
+
+```powershell
+# Surge Synth Team フォルダが入った展開先に合わせる
+$env:MUSE_SURGE_ROOT = Join-Path $env:TEMP 'muse-m6-134'
+node tools/native/register-surge.mjs --check
+npm run test:hybrid
+npm run demo:hybrid
+```
+
+「Midnight Circuit」は126 BPM、16小節の6トラック曲です。ドラム・ピアノ・弦にベース・プラック・リードを重ね、ステム解析とERBマスキング候補を使ってミックスを調整します。デモは `.tmp/Midnight-Circuit/` にプロジェクト、比較と解析のJSON、マスターWAV、FLAC、ステムZIPを作ります。別テイクには `npm run demo:hybrid -- .tmp/Midnight-Circuit-02` のように新しい出力先を指定してください。実機テストは一時ディレクトリで独立した音源登録を作り、MCPの標準入出力経由で全工程を検証します。
 
 ### ブラウザでMCPの編集を試聴
 
