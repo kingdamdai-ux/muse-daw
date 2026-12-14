@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
@@ -65,12 +66,48 @@ async function previewFile(req, res, pathname, cache) {
   }
 }
 
+const audioUrl = /^\/__muse_sync\/assets\/([a-f0-9]{64})\.(wav|flac)$/;
+
+async function previewAudio(req, res, pathname, cache) {
+  const match = audioUrl.exec(pathname);
+  if (!match) return json(res, 404, {});
+  if (req.method === 'HEAD' || req.method === 'GET') {
+    const data = cache.assets.get(pathname);
+    if (!data) return json(res, 404, {});
+    res.writeHead(200, { 'Content-Type': 'audio/' + match[2], 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+    return res.end(req.method === 'GET' ? data : undefined);
+  }
+  const size = Number(req.headers['content-length']);
+  if (req.method !== 'PUT' || req.headers['content-type'] !== 'audio/' + match[2]) return json(res, 415, {});
+  if (!Number.isSafeInteger(size) || size < 12 || size > 128 * 1024 ** 2) return json(res, 413, {});
+  if (cache.busy) return json(res, 409, {});
+  if (cache.assets.has(pathname)) return json(res, 200, {});
+  if (cache.assetBytes + size > MAX_PREVIEW_BYTES) return json(res, 413, {});
+  cache.busy = true;
+  try {
+    const bytes = Buffer.alloc(size);
+    const hash = createHash('sha256');
+    let offset = 0;
+    for await (const chunk of req) {
+      hash.update(chunk);
+      offset += chunk.copy(bytes, offset);
+    }
+    if (offset !== size || hash.digest('hex') !== match[1]) return json(res, 400, {});
+    cache.assets.set(pathname, bytes);
+    cache.assetBytes += size;
+    return json(res, 201, {});
+  } finally {
+    cache.busy = false;
+  }
+}
+
 function handleSync(req, res, pathname, clients, cache) {
   if (!allowedSyncRequest(req)) {
     json(res, 403, { error: 'Loopback requests only' });
     return;
   }
   if (pathname === SYNC_PATH + 'status' && req.method === 'GET') return json(res, 200, { clientCount: clients.size });
+  if (pathname.startsWith(SYNC_PATH + 'assets/')) return previewAudio(req, res, pathname, cache);
   if (pathname.startsWith(SYNC_PATH + 'stems/')) return previewFile(req, res, pathname, cache);
   if (pathname === SYNC_PATH + 'events' && req.method === 'GET') {
     res.writeHead(200, {
@@ -166,17 +203,18 @@ const MIME_TYPES = {
   '.png': 'image/png',
 };
 
-export function createDevServer(rootDir = ROOT_DIR, { stemFiles = new Map() } = {}) {
+export function createDevServer(rootDir = ROOT_DIR, { stemFiles = new Map(), assetFiles = new Map() } = {}) {
   const clients = new Set();
-  const cache = { sessions: new Map(), bytes: 0, busy: false };
+  const cache = { assets: new Map(), assetBytes: 0, sessions: new Map(), bytes: 0, busy: false };
   return http.createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', 'http://localhost');
-      if (reqUrl.pathname.startsWith('/__muse_stems/')) {
-        const file = stemFiles.get(reqUrl.pathname);
+      const asset = reqUrl.pathname.startsWith('/__muse_assets/');
+      if (asset || reqUrl.pathname.startsWith('/__muse_stems/')) {
+        const file = (asset ? assetFiles : stemFiles).get(reqUrl.pathname);
         if (!allowedSyncRequest(req) || req.method !== 'GET' || !file) return json(res, 404, {});
         const { size } = await fs.stat(file);
-        res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': size, 'Cache-Control': 'no-store' });
+        res.writeHead(200, { 'Content-Type': reqUrl.pathname.endsWith('.flac') ? 'audio/flac' : 'audio/wav', 'Content-Length': size, 'Cache-Control': 'no-store' });
         await pipeline(createReadStream(file), res);
         return;
       }

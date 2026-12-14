@@ -8418,10 +8418,30 @@ function validatePitchedTrack(track, type, storedPositions, tickFormat){
     throw new Error(TRACK_NAMES[type] + 'トラックの形式が不正です。');
   }
 }
-function exportProject(){
+async function exportProject(){
   finishTakeRecording();
-  downloadProjectJson(serializeProject(), '.json');
-  $('projectFileStatus').textContent = 'JSONをエクスポートしました。';
+  const snapshot = serializeProject();
+  try {
+    // Only the explicit V1 download embeds compatible one-shots for older readers.
+    if (snapshot.routeProject?.source.tracks.some(t => t.kind === 'audio')){
+      const doc = exportBrowserProjectV2(snapshot);
+      const legacy = await toLegacyProject(doc, { embedOneShots: true });
+      for (const [index, track] of snapshot.tracks.entries()){
+        const { type, sample, hits } = legacy.tracks[index];
+        if (track.type !== 'sample' && type === 'sample'){
+          Object.assign(track, { type, sample, hits });
+          for (const field of ['midiEffects', 'notes', 'velocities', 'waveform', 'octave', 'velocityAttack', 'velocityCutoff']){
+            delete track[field];
+          }
+        }
+      }
+      snapshot.routeProject = { source: doc, baseline: projectV2Projection(snapshot) };
+    }
+    downloadProjectJson(snapshot, '.json');
+    $('projectFileStatus').textContent = 'JSONをエクスポートしました。';
+  } catch (error){
+    $('projectFileStatus').textContent = 'JSONのエクスポートに失敗しました。' + error.message;
+  }
 }
 
 function exportProjectV2(){
@@ -8518,11 +8538,11 @@ function schedulePreviewStems(tick, time, end, tracks){
     }
   }
   for (const track of tracks){
-    if (!track.externalStemBuffer || track.frozen) continue;
+    if ((!track.externalStemBuffer && !graph.timelineClips(track)) || track.frozen) continue;
     let playback = previewPlayback.get(track);
     if (!playback) {
       const source = startExternalStem(ctx, graph, track, state, tick, time, end);
-      source.onended = () => source.disconnect();
+      if (source.disconnect) source.onended = () => source.disconnect();
       playback = { source, end };
       previewPlayback.set(track, playback);
     }

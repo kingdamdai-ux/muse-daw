@@ -1,3 +1,5 @@
+import { cachedDecode } from './decoded-cache.js';
+import { hasTimelineAudio } from './timeline-audio.js';
 import { DEFAULT_STEPS, TICKS_PER_STEP } from '../core/constants.js';
 import { isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
@@ -10,11 +12,21 @@ import {
   restoreProjectMix, restoreProjectTracks, stemTracks, wavDuration, wavSampleRate,
 } from './render-engine.js';
 
-export async function toLegacyProject(project){
+function isLegacyOneShot(project, track){
+  const [clip] = track.clips;
+  return track.clips.length === 1 && clip.gainDb === undefined && clip.fadeInSec === undefined &&
+    clip.fadeOutSec === undefined && !clip.audioOffsetSec && !project.assets?.[clip.audioAssetId]?.uri.startsWith('muse-asset://');
+}
+
+export async function toLegacyProject(project, { embedOneShots = false } = {}){
   if (!isProjectV2(project)) return project;
   validateProjectV2(project);
+  // The legacy mixer needs a channel strip, but timeline clips bypass V1 sample/hits.
+  const tracks = project.tracks.map(track => (hasTimelineAudio(track) && !(embedOneShots && isLegacyOneShot(project, track))) ||
+    (track.kind === 'audio' && !track.clips.length && !track.instrument.assetId)
+    ? { ...track, kind: 'instrument', instrument: { patchId: 'basic-sine' }, clips: [] } : track);
   const externalAudio = new Map();
-  for (const track of project.tracks){
+  for (const track of tracks){
     if (track.kind !== 'audio') continue;
     const id = track.clips.find(clip => clip.audioAssetId !== undefined)?.audioAssetId ?? track.instrument.assetId;
     const uri = project.assets?.[id]?.uri;
@@ -30,42 +42,13 @@ export async function toLegacyProject(project){
     }
     externalAudio.set(id, btoa(binary));
   }
-  return migrateV2ToV1(project, null, {
+  return migrateV2ToV1({ ...project, tracks }, null, {
     clampToLegacyMaxSteps: false,
     resolveAudioAsset: (_, id) => externalAudio.get(id),
   });
 }
 
 const stemUrl = /^\/__muse_stems\/[a-f0-9]{64}\.wav$/;
-const decoded = new Map();
-const pending = new Map();
-let decodedBytes = 0;
-const sizeOf = buffer => buffer.length * buffer.numberOfChannels * 4;
-
-async function cachedDecode(url, load){
-  const hit = decoded.get(url);
-  if (hit){
-    decoded.delete(url);
-    decoded.set(url, hit);
-    return hit;
-  }
-  if (pending.has(url)) return pending.get(url);
-  const job = load();
-  pending.set(url, job);
-  try {
-    const buffer = await job;
-    decoded.set(url, buffer);
-    decodedBytes += sizeOf(buffer);
-    while (decodedBytes > 256 * 1024 * 1024){
-      const [key, oldest] = decoded.entries().next().value;
-      decoded.delete(key);
-      decodedBytes -= sizeOf(oldest);
-    }
-    return buffer;
-  } finally {
-    pending.delete(url);
-  }
-}
 
 export async function loadExternalStems(project, tracks, externalStems){
   if (!externalStems) return;
@@ -113,7 +96,7 @@ async function renderRange({ project, externalStems, startBar = 1, endBar, inclu
   if (isProjectV2(project)) {
     await loadExternalStems(project, audioProject.tracks, externalStems);
     const sampleRate = wavSampleRate(audioProject);
-    Object.assign(audioProject, await prepareProjectRouteAudio(project, audioProject.tracks, sampleRate, audioProject.folders));
+    Object.assign(audioProject, await prepareProjectRouteAudio(project, audioProject.tracks, sampleRate, audioProject.folders, '/__muse_assets/'));
   }
   await prepareProjectAudio(audioProject);
   const firstStep = (startBar - 1) * DEFAULT_STEPS;

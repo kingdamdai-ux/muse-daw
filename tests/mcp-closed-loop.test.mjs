@@ -2,7 +2,8 @@ import { readStemArchive } from './stem-archive.mjs';
 import test from 'node:test';
 import { startClient } from './mcp-client.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { validateProjectV2 } from '../src/core/schema-v2.js';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserUnavailableError, launchChromium } from '../tools/chromium.mjs';
@@ -424,7 +425,7 @@ test('MCP stdio composes, measures, revises, compares and exports an eight-bar m
   assert.deepEqual(await request('ping'), {});
   const { tools } = await request('tools/list');
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_export',
+    'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_clip_write', 'audio_export',
     'automation_write', 'browser_preview_sync', 'bus_configure', 'catalog_search_sounds',
     'clip_read', 'clip_write', 'master_set_chain', 'mixer_set_channel', 'project_batch_edit',
     'project_get_overview', 'project_manage', 'track_configure',
@@ -852,4 +853,98 @@ test('M8-3: MCP renders six acoustic patches, repeatable guitar takes and sustai
   const brightness = x => energy(x.map((v, i) => v - (x[i - 1] ?? v))) / energy(x);
   assert.ok(brightness(samples(brass, 2.4)) > brightness(samples(brass, 0.4)));
   for (const time of [2.2, 3.9, 5.1, 6.4, 7.2]) assert.ok(energy(samples(brass, time)) > 1e-6);
+});
+
+test('audio_clip_write streams WAV and FLAC, measures overlap and syncs portable timeline clips', { timeout: 90000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-clips-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = createDevServer();
+  let uploads = 0;
+  server.on('request', req => { if (req.method === 'PUT' && req.url.startsWith('/__muse_sync/assets/')) uploads++; });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  t.after(() => server.close());
+  const { call } = startClient(t, { MUSE_DEV_SERVER_URL: base });
+  await call('project_manage', { action: 'create' });
+  await call('arrangement_set_structure', { totalBars: 4, initialBpm: 120 });
+  const { trackId } = await call('track_configure', { action: 'add', kind: 'audio', name: 'Vocal' });
+  const path = join(dir, 'voice.wav');
+  const projectPath = join(dir, 'song.muse.json');
+  const write = { trackId, startBar: 3, beat: 2, path, audioOffsetSec: 0.25, gainDb: -6, fadeInSec: 0.2, fadeOutSec: 0.2 };
+  await writeFile(path, Buffer.alloc(80));
+  await assert.rejects(call('audio_clip_write', write), /Invalid/);
+  const bytes = Buffer.alloc(44 + 48000 * 4 * 2);
+  bytes.write('RIFF'); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(2, 22);
+  bytes.writeUInt32LE(48000, 24); bytes.writeUInt32LE(192000, 28); bytes.writeUInt16LE(4, 32);
+  bytes.writeUInt16LE(16, 34); bytes.write('data', 36); bytes.writeUInt32LE(bytes.length - 44, 40);
+  for (let i = 12000; i < 96000; i++) {
+    const v = Math.round(12000 * Math.sin(2 * Math.PI * i / 48));
+    bytes.writeInt16LE(v, 44 + i * 4); bytes.writeInt16LE(v, 46 + i * 4);
+  }
+  await writeFile(path, bytes);
+  const clip = await call('audio_clip_write', write);
+  assert.equal(clip.startTick, 8640);
+  assert.equal(clip.durationTicks, 3360);
+  const { tracks } = await call('project_get_overview', { includeBarSummary: true });
+  assert.deepEqual(tracks[0].barSummary.map(s => s.audioClipCount ?? 0), [0, 0, 1, 1]);
+  const { trackId: synth } = await call('track_configure', { action: 'add', name: 'Tone',
+    instrument: { patchId: 'wasm-fm-keys', params: { modulationIndex: 0, releaseMs: 15 } } });
+  await call('clip_write', { trackId: synth, startBar: 3, endBar: 3,
+    notes: [{ tick: 8640, duration: 2300, pitch: 83, velocity: 115 }] });
+  await call('project_manage', { action: 'save', path: projectPath });
+  const json = await readFile(projectPath, 'utf8');
+  const project = validateProjectV2(JSON.parse(json));
+  assert.match(project.assets[clip.assetId].uri, /^muse-asset:\/\/[a-f0-9]{64}\.wav$/);
+  assert.ok(!json.includes('voice.wav') && !json.includes('base64') && !json.includes('muse-clips-'));
+  await call('project_manage', { action: 'load', path: projectPath });
+  let browser;
+  try { browser = await launchChromium(); } catch (error) {
+    if (!(error instanceof BrowserUnavailableError) || process.env.CI_REQUIRE_BROWSER === '1') throw error;
+    return t.skip(error.message);
+  }
+  t.after(() => browser.close());
+  const report = await call('audio_analyze_mix', { includeMasking: true, includeStems: true });
+  assert.ok(report.masking.findings.some(f => f.lowHz <= 1000 && f.highHz > 1000 &&
+    f.tracks.some(t => t.trackId === trackId) && f.tracks.some(t => t.trackId === synth)));
+  const outputPath = join(dir, 'clips.zip');
+  await call('audio_export', { outputPath, format: 'wav24_48k', stems: true });
+  const [wav] = readStemArchive(await readFile(outputPath)).values();
+  const peak = time => Math.max(...Array.from({ length: 480 }, (_, i) =>
+    Math.abs(wav.readIntLE(44 + 6 * (Math.round(time * 48000) + i), 3) / 8388608)));
+  assert.equal(peak(4.4), 0);
+  assert.ok(peak(4.55) > 0 && peak(4.55) < peak(5) / 2);
+  assert.ok(peak(6.2) < peak(5) / 2 && peak(6.2) > 0);
+  assert.equal(peak(6.4), 0);
+  await call('mixer_set_channel', { trackId: synth, sidechain: {
+    enabled: true, sourceTrackId: trackId, depthPct: 95, releaseMs: 800,
+  } });
+  const ducked = await call('audio_analyze_mix', { includeStems: true });
+  assert.ok(ducked.stems[1].integratedLufs < report.stems[1].integratedLufs - 0.5);
+  const flac = join(dir, 'mix.flac');
+  await call('audio_export', { outputPath: flac, format: 'flac24' });
+  await call('audio_clip_write', { ...write, path: flac, mode: 'merge', audioOffsetSec: 4.5, durationBeats: 2 });
+  assert.ok(Number.isFinite((await call('audio_analyze_mix', { startBar: 3, endBar: 3 })).master.integratedLufs));
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    const start = AudioBufferSourceNode.prototype.start;
+    window.starts = [];
+    AudioBufferSourceNode.prototype.start = function(...args){
+      if (this.context instanceof AudioContext) window.starts.push(args[1]);
+      return start.apply(this, args);
+    };
+  });
+  await Promise.all([page.waitForResponse(base + '/__muse_sync/events'), page.goto(base + '/index.html')]);
+  await call('browser_preview_sync', { seekBar: 3 });
+  await page.waitForFunction(() => window.__MUSE_DAW__.getState().tracks.some(t => t.name === 'Vocal'));
+  await page.click('#btnPlay');
+  await page.waitForFunction(() => window.starts.includes(0.25) && window.starts.includes(4.5));
+  await page.click('#btnPlay');
+  await call('browser_preview_sync', { play: false });
+  assert.equal(uploads, 2);
+  await page.click('#btnExport');
+  await page.click('#btnConfirmAudioExport');
+  await page.waitForFunction(() => !document.getElementById('btnConfirmAudioExport').disabled);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btnConfirmAudioExport')]);
+  assertWav(await readFile(await download.path()), { bits: 16, rate: 44100 });
 });

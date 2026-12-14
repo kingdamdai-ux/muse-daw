@@ -9,8 +9,16 @@ export class WebHeadlessBackend extends AudioBackendAdapter {
   #server;
   #browser;
   #page;
+  #assetFiles = new Map();
   #stemFiles = new Map();
   #owners = new Map();
+
+  #setAssets(paths) {
+    this.#assetFiles.clear();
+    for (const [uri, path] of paths ?? []) {
+      this.#assetFiles.set('/__muse_assets/' + uri.slice('muse-asset://'.length), path);
+    }
+  }
 
   async withStems(stems, consume) {
     const urls = [];
@@ -43,7 +51,7 @@ export class WebHeadlessBackend extends AudioBackendAdapter {
     await this.dispose();
     try {
       this.#browser = await launchChromium();
-      this.#server = createDevServer(undefined, { stemFiles: this.#stemFiles });
+      this.#server = createDevServer(undefined, { stemFiles: this.#stemFiles, assetFiles: this.#assetFiles });
       const listening = once(this.#server, 'listening');
       this.#server.listen(0, '127.0.0.1');
       await listening;
@@ -66,13 +74,15 @@ export class WebHeadlessBackend extends AudioBackendAdapter {
     return project;
   }
 
-  async analyzeMix({ project, ...options }) {
+  async analyzeMix({ project, assetPaths, ...options }) {
+    this.#setAssets(assetPaths);
     const page = await this.#getPage();
     return page.evaluate(args => window.__MUSE_HEADLESS__.analyzeProject(args),
       { ...options, project: this.#resolveProject(project) });
   }
 
-  async renderExport({ outputPath, project, ...options }) {
+  async renderExport({ outputPath, project, assetPaths, ...options }) {
+    this.#setAssets(assetPaths);
     const page = await this.#getPage();
     const temporaryPath = outputPath + '.' + randomUUID() + '.tmp';
     try {

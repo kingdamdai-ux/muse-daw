@@ -381,6 +381,9 @@ export const projectV2Rules = {
         },
         audioAssetId: { type: "string" },
         audioOffsetSec: { type: "number", minimum: 0 },
+        gainDb: { type: "number", minimum: -60, maximum: 24 },
+        fadeInSec: { type: "number", minimum: 0, maximum: 30 },
+        fadeOutSec: { type: "number", minimum: 0, maximum: 30 },
         controllers: {
           type: "object",
           additionalProperties: { $ref: "#/$defs/automationLane" },

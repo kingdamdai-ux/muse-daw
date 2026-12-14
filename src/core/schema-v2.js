@@ -97,6 +97,13 @@ export function validateSchema(value, rule, path){
 
 export function validateProjectV2(doc){
   validateSchema(doc, projectV2Rules, 'project');
+  for (const { uri } of Object.values(doc.assets ?? {})){
+    if (/^data:audio\//i.test(uri) || /^muse-asset:\/\/[a-f0-9]{64}\.(wav|flac)$/.test(uri)) continue;
+    if (uri.trim() !== uri || /[\\:\x00-\x1f?#]/.test(uri) || /%(?:2f|5c|3a|2e)/i.test(uri) ||
+        uri.split('/').some(part => !part || part === '..')){
+      throw new Error('Expected a portable asset URI');
+    }
+  }
   for (const track of doc.tracks){
     const check = (key, value) => {
       if (!/^macro[1-8]$/.test(key) || !Number.isFinite(value) || value < 0 || value > 1){

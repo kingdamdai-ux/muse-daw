@@ -1,12 +1,14 @@
+import { hasTimelineAudio, prepareTimelineAudio } from './timeline-audio.js';
 import { DRUM_PITCH } from '../core/constants.js';
 import { findRouteAPatch } from '../core/patch-catalog.js';
 import { prepareBusEffects, prepareTrackEffects } from './dsp/route-effects.js';
 import { prepareRouteAPatches, prepareRouteAReverb } from './instruments/route-a-patches.js';
 
-export async function prepareProjectRouteAudio(project, tracks, sampleRate, folders = []) {
-  const [instrumentPatches, reverb] = await Promise.all([
+export async function prepareProjectRouteAudio(project, tracks, sampleRate, folders = [], assetBase = '/__muse_sync/assets/') {
+  const [instrumentPatches, reverb, timelineAudio] = await Promise.all([
     prepareRouteAPatches(project, tracks, sampleRate),
     prepareRouteAReverb(project, sampleRate),
+    prepareTimelineAudio(project, tracks, assetBase),
   ]);
   const busEffects = prepareBusEffects(project, folders);
   const trackEffects = prepareTrackEffects(project, tracks);
@@ -17,7 +19,7 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate, fold
     const triggerIndex = project.tracks.findIndex(item => item.id === sidechain.sourceTrackId);
     if (triggerIndex < 0 || triggerIndex === index) continue;
     const source = project.tracks[triggerIndex];
-    if (source.kind !== 'instrument') continue;
+    if (source.kind !== 'instrument' && !hasTimelineAudio(source)) continue;
     routeSidechains.set(tracks[index], {
       enabled: sidechain.enabled ?? false,
       trigger: triggerIndex,
@@ -26,7 +28,7 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate, fold
       triggerPitch: findRouteAPatch(source.instrument.patchId)?.kind === 'drum' ? DRUM_PITCH.kick : null,
     });
   }
-  return { instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
+  return { timelineAudio, instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
 }
 
 export function browserRouteProject(project) {
@@ -35,6 +37,7 @@ export function browserRouteProject(project) {
   const tracks = project.tracks.map((track, index) => ({
     id: track.routeId ?? 'browser-track:' + index,
     kind: track.routeKind ?? ({ drum: 'drum', sample: 'audio' }[track.type] ?? 'instrument'),
+    ...(track.routeKind === 'audio' && { clips: original.get(track.routeId)?.clips }),
     instrument: track.routePatch ?? { patchId: '' },
     channel: { inserts: track.routeEffects, sidechain: original.get(track.routeId)?.channel.sidechain },
   }));
@@ -45,6 +48,6 @@ export function browserRouteProject(project) {
 
 export function hasRouteAudio(project) {
   return project.buses.length > 0 || project.tracks.some(track =>
-    track.instrument.assetId !== undefined || findRouteAPatch(track.instrument.patchId)?.asset ||
+    hasTimelineAudio(track) || track.instrument.assetId !== undefined || findRouteAPatch(track.instrument.patchId)?.asset ||
     track.channel.inserts?.length || track.channel.sidechain);
 }

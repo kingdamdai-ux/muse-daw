@@ -90,6 +90,10 @@ export const toolSchemas = [
     object({ includeBarSummary: boolean })],
   ['catalog_search_sounds', 'Search the Route A built-in patches and their available parameters.',
     object({ query: { type: 'string' }, category: string, kind: choice('instrument', 'drum', 'ir') })],
+  ['audio_clip_write', 'Place a local WAV or FLAC on an audio track. The default duration is the remaining source length.',
+    object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
+      durationBeats: positive, mode: choice('merge', 'replace_range'),
+      ...fields(defs.clip, 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec') }, ['trackId', 'path', 'startBar'])],
   ['clip_read', 'Read notes and controller points in a one-based inclusive bar range.',
     object(clip, ['trackId', 'startBar', 'endBar'])],
   ['project_batch_edit', 'Apply operations atomically as one command history entry.',
@@ -107,7 +111,7 @@ export const toolSchemas = [
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => tool.name !== 'audio_clip_write').map(tool => {
   switch (tool.name) {
     case 'catalog_search_sounds':
       return { ...tool, description: 'Search locally registered CLAP instruments by patch ID, name or category.' };

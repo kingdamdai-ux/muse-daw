@@ -877,3 +877,32 @@ test('Route A preserves per-note tuning on synth, FM and SFZ without changing th
     assert.ok(ratio > 1.5 && ratio < 2.5, patchId + ' ' + ratio);
   }
 });
+
+test('timeline clips retain source offset, gain and fade phase when rendering from a later bar', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2({ totalBars: 2 });
+  project.assets = { hit: { kind: 'audio', uri: 'assets/instruments/sfz-demo/soft.wav' } };
+  project.tracks.push({ id: 'audio', name: 'Audio', kind: 'audio', instrument: { patchId: 'audio-sample' },
+    channel: { mute: false, solo: false, pan: 0, gainDb: 0 },
+    clips: [{ id: 'hit', audioAssetId: 'hit', startTick: 3600, durationTicks: 720, audioOffsetSec: 0.04,
+      fadeInSec: 0.2, fadeOutSec: 0.1, gainDb: -6 }] });
+  const result = await page.evaluate(async project => {
+    async function pcm(startBar) {
+      const { stems } = await window.__MUSE_HEADLESS__.renderProject({ project, startBar, stems: true });
+      return stems[0].buffer.getChannelData(0);
+    }
+    const full = await pcm(1);
+    const part = await pcm(2);
+    project.tracks[0].clips[0].gainDb = 0;
+    const loud = await pcm(2);
+    const delta = (x, gain) => Math.max(...part.slice(0, 12000).map((v, i) => Math.abs(v - x[i] * gain)));
+    return [Math.max(...part.slice(0, 12000)), delta(full.subarray(96000), 1), delta(loud, 10 ** (-6 / 20))];
+  }, project);
+  assert.ok(result[0] > 0.001 && result[1] < 0.0001 && result[2] < 0.0001, JSON.stringify(result));
+});
