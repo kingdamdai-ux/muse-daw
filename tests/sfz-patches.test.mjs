@@ -195,3 +195,50 @@ test('bundled melodic SFZ packs cover their advertised ranges with recorded laye
   }
   assert.ok(size <= 12 * 1024 * 1024);
 });
+
+test('GM kit covers 11 pitches and every velocity with alternate takes under 8 MiB', async () => {
+  const resolver = new PatchResolver();
+  const [kit] = resolver.search({ kind: 'drum', query: 'sfz-acoustic-kit' });
+  const file = new URL('../' + kit.asset.uri, import.meta.url);
+  const regions = parseSfz(await readFile(file, 'utf8'));
+  assert.equal(regions.length, 46);
+  assert.deepEqual(kit.notes.map(n => n.pitch), [36, 37, 38, 42, 44, 45, 46, 47, 49, 50, 51]);
+  let bytes = 0;
+  for (const { pitch } of kit.notes) {
+    const pieces = regions.filter(r => r.lokey === pitch && r.hikey === pitch);
+    assert.equal(pieces.length, pitch === 38 ? 6 : 4);
+    for (let velocity = 1; velocity <= 127; velocity++) {
+      const pair = pieces.filter(r => r.lovel <= velocity && r.hivel >= velocity);
+      assert.deepEqual(pair.map(r => r.seq_position), [1, 2]);
+      assert.ok(pair.every(r => r.seq_length === 2));
+      assert.notEqual(pair[0].sample, pair[1].sample);
+    }
+    for (const r of pieces) {
+      const data = await readFile(new URL(r.defaultPath + r.sample, file));
+      assert.equal(data.toString('ascii', 0, 4), 'fLaC');
+      bytes += data.length;
+      if (pitch === 42 || pitch === 44) assert.equal(r.group, 1);
+      if (pitch === 46) assert.equal(r.off_by, 1);
+    }
+  }
+  assert.ok(bytes < 8 * 1024 * 1024);
+});
+
+test('Rymer stereo IR measures a short broadband decay', async () => {
+  const [room] = new PatchResolver().search({ kind: 'ir', query: 'openair-rymer' });
+  const wav = await readFile(new URL('../' + room.asset.uri, import.meta.url));
+  assert.ok(wav.length < 2 * 1024 * 1024);
+  assert.equal(wav.readUInt16LE(22), 2);
+  const rate = wav.readUInt32LE(24);
+  const start = wav.indexOf('data') + 8;
+  const energy = new Float64Array((wav.length - start) / 6);
+  let sum = 0;
+  for (let i = energy.length - 1; i >= 0; i--) {
+    const offset = start + i * 6;
+    sum += wav.readIntLE(offset, 3) ** 2 + wav.readIntLE(offset + 3, 3) ** 2;
+    energy[i] = sum;
+  }
+  const at = db => energy.findIndex(e => e <= sum * 10 ** (db / 10)) / rate;
+  const rt60 = 2 * (at(-35) - at(-5));
+  assert.ok(rt60 > 0.38 && rt60 < 0.42, String(rt60));
+});

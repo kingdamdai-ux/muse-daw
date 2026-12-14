@@ -330,6 +330,12 @@ test('MCP renders SFZ velocity layers to master and stems', { timeout: 60000 }, 
     const report = await call('audio_analyze_mix', { includeStems: false });
     assert.equal(report.range.sampleRate, 48000);
     assert.ok(report.range.durationSec >= 7.9);
+    const { sounds: [rymer] } = await call('catalog_search_sounds', { query: 'openair-rymer', kind: 'ir' });
+    await call('bus_configure', { busId, inserts: [{ id: 'room', type: 'reverb', enabled: true, preset: rymer.patchId }] });
+    const shortPath = join(directory, 'rymer.wav');
+    await call('audio_export', { outputPath: shortPath, format: 'wav16' });
+    const short = await readFile(shortPath);
+    assert.ok(short.length < wet.length && short.subarray(44 + 2 * 44100 * 4).some(byte => byte !== 0));
     assert.ok(Number.isFinite(report.master.integratedLufs));
   });
   await t.test('FDN aux reverb extends the WAV and obeys bus mute', async () => {

@@ -25,6 +25,8 @@ export const synthFallbacks = {
   'synth-brass': ['brass', 'Synth Brass', 'orchestral-brass'],
 };
 export const routeAPatches = [
+  { patchId: 'openair-rymer', kind: 'ir', category: 'reverb', name: 'Arthur Sykes Rymer Auditorium',
+    asset: { kind: 'audio-ir', uri: 'assets/ir/openair-rymer/s1r7-stereo.wav' } },
   { patchId: 'openair-patrington', kind: 'ir', category: 'reverb', name: "St Patrick’s Church, Patrington",
     asset: { kind: 'audio-ir', uri: 'assets/ir/openair-patrington/ortf_s1r1.wav' } },
   { patchId: 'sfz-demo', kind: 'instrument', category: 'sampler', name: 'SFZ Velocity Demo',
@@ -47,9 +49,17 @@ export const routeAPatches = [
   { patchId: 'sfz-acoustic-kit', kind: 'drum', category: 'drums', name: 'Acoustic Drum Kit',
     trackKind: 'instrument',
     notes: [
-      { id: 'kick', label: 'Kick', pitch: 36 }, { id: 'snare', label: 'Snare', pitch: 38 },
-      { id: 'closed-hihat', label: 'Closed Hi-Hat', pitch: 42 }, { id: 'tom', label: 'Low Tom', pitch: 45 },
+      { id: 'kick', label: 'Kick', pitch: 36 },
+      { id: 'sidestick', label: 'Sidestick', pitch: 37 },
+      { id: 'snare', label: 'Snare', pitch: 38 },
+      { id: 'closed-hihat', label: 'Closed Hi-Hat', pitch: 42 },
+      { id: 'pedal-hihat', label: 'Pedal Hi-Hat', pitch: 44 },
+      { id: 'low-tom', label: 'Low Tom', pitch: 45 },
       { id: 'open-hihat', label: 'Open Hi-Hat', pitch: 46 },
+      { id: 'mid-tom', label: 'Mid Tom', pitch: 47 },
+      { id: 'crash', label: 'Crash', pitch: 49 },
+      { id: 'high-tom', label: 'High Tom', pitch: 50 },
+      { id: 'ride', label: 'Ride', pitch: 51 },
     ],
     asset: { kind: 'sfz', uri: 'assets/instruments/sfz-acoustic-kit/instrument.sfz' } },
   ...Object.entries(synthFallbacks).map(([patchId, [category, name]]) => ({

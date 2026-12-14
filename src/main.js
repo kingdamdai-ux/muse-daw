@@ -11160,7 +11160,7 @@ function browserReverbEffect(){
 
 function setBrowserReverbPreset(preset){
   if (preset === 'custom-ir') return;
-  const route = preset === FDN_ROOM || preset === 'openair-patrington';
+  const route = preset === FDN_ROOM || findRouteAPatch(preset)?.asset?.kind === 'audio-ir';
   if (!route) state.reverbPreset = preset;
   if (!route && !state.routeReverb) return;
   const old = browserReverbEffect();
