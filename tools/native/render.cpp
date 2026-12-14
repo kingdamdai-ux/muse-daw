@@ -164,14 +164,64 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, const RenderPla
     }
     return audio;
 }
+// Presets may rename macros and invalidate cookies. Only IDs survive the load.
+using MacroIds = std::array<clap_id, 8>;
+MacroIds initialMacros(Plugin p, const clap_plugin_params_t *params) {
+    MacroIds ids;
+    ids.fill(CLAP_INVALID_ID);
+    const auto count = params->count(p);
+    for (uint32_t i = 0; i < count; ++i) {
+        clap_param_info_t info{};
+        if (!params->get_info(p, i, &info)) continue;
+        for (size_t k = 0; k < ids.size(); ++k) {
+            const auto n = std::to_string(k + 1);
+            // Surge XT 1.3.4 exposes "M1: -" ... "M8: -" on the init patch.
+            if (info.name == "Macro " + n || (std::string(info.module) == "/Macros/" &&
+                std::string(info.name).rfind("M" + n + ":", 0) == 0)) {
+                require(ids[k] == CLAP_INVALID_ID, "Ambiguous CLAP macro");
+                ids[k] = info.id;
+            }
+        }
+    }
+    return ids;
+}
+
+void bindMacros(Plugin p, const clap_plugin_params_t *params, const MacroIds &ids, Events &events) {
+    std::array<clap_param_info_t, 8> bindings{};
+    const auto count = params->count(p);
+    for (uint32_t i = 0; i < count; ++i) {
+        clap_param_info_t info{};
+        if (!params->get_info(p, i, &info) || info.id == CLAP_INVALID_ID) continue;
+        const auto slot = std::find(ids.begin(), ids.end(), info.id);
+        if (slot == ids.end()) continue;
+        bindings[slot - ids.begin()] = info;
+        std::cerr << "Macro " << (slot - ids.begin() + 1) << "=" << info.name << '\n';
+    }
+    for (auto &event : events) {
+        auto *e = std::get_if<clap_event_param_value_t>(&event.data);
+        if (!e) continue;
+        const auto &info = bindings.at(e->param_id);
+        require(!(info.flags & CLAP_PARAM_IS_READONLY) && info.max_value > info.min_value &&
+                std::isfinite(info.max_value - info.min_value), "Unresolved or read-only CLAP macro");
+        e->param_id = info.id;
+        e->cookie = info.cookie;
+        e->value = info.min_value + e->value * (info.max_value - info.min_value);
+    }
+}
+
 std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::string &pluginId,
-                               const TrackPlan &track, const RenderPlan &song) {
+                               TrackPlan track, const RenderPlan &song) {
     Host host;
     Plugin p = factory->create_plugin(factory, &host.api, pluginId.c_str());
     require(p, "Unknown CLAP plugin ID");
     std::unique_ptr<const clap_plugin_t, decltype(p->destroy)> destroy(p, p->destroy);
     require(p->desc && p->desc->id && pluginId == p->desc->id &&
             clap_version_is_compatible(p->desc->clap_version) && p->init(p), "Invalid CLAP plugin");
+    const bool macros = std::any_of(track.events.begin(), track.events.end(),
+        [](const Event &e) { return e.header().type == CLAP_EVENT_PARAM_VALUE; });
+    const auto *params = macros ? static_cast<const clap_plugin_params_t *>(p->get_extension(p, CLAP_EXT_PARAMS)) : nullptr;
+    require(!macros || params, "Macro events require CLAP_EXT_PARAMS");
+    const auto ids = params ? initialMacros(p, params) : MacroIds{};
     const bool surge = !track.preset.empty();
     if (surge) {
         auto *loader = static_cast<const clap_plugin_preset_load_t *>(p->get_extension(p, CLAP_EXT_PRESET_LOAD));
@@ -181,6 +231,7 @@ std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::
         require(loader && loader->from_location(p, CLAP_PRESET_DISCOVERY_LOCATION_FILE, track.preset.c_str(), nullptr),
                 "Preset load failed");
     }
+    if (params) bindMacros(p, params, ids, track.events);
     const auto ports = checkPorts(p, surge, std::any_of(track.events.begin(), track.events.end(),
         [](const Event &e) { return e.header().type == CLAP_EVENT_MIDI; }));
     const auto *mode = static_cast<const clap_plugin_render_t *>(p->get_extension(p, CLAP_EXT_RENDER));

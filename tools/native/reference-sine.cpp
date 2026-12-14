@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstring>
 #include <new>
+#include <cstdio>
+#include <cstdlib>
 
 namespace {
 const char *const features[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, nullptr};
@@ -40,6 +42,13 @@ struct Sine {
     std::array<Voice, 256> voices{};
     size_t count = 0;
     double rate = 0;
+    std::array<double, 2> macros{};
+
+    void parameter(const clap_event_header_t *e) {
+        if (e->size < sizeof(clap_event_param_value_t)) return;
+        const auto &param = *reinterpret_cast<const clap_event_param_value_t *>(e);
+        if (param.param_id < macros.size()) macros[param.param_id] = param.value;
+    }
     bool offline = false;
 
     static Sine &get(const clap_plugin_t *p) { return *static_cast<Sine *>(p->plugin_data); }
@@ -72,6 +81,7 @@ struct Sine {
                 const auto *e = events->get(events, next);
                 if (e->time > frame) break;
                 ++next;
+                if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE) s.parameter(e);
                 if (e->space_id != CLAP_CORE_EVENT_SPACE_ID ||
                     (e->type != CLAP_EVENT_NOTE_ON && e->type != CLAP_EVENT_NOTE_OFF &&
                      e->type != CLAP_EVENT_NOTE_CHOKE)) continue;
@@ -81,7 +91,11 @@ struct Sine {
             double sample = 0;
             for (size_t i = 0; i < s.count; ++i) {
                 auto &v = s.voices[i];
-                sample += v.level * std::cos(v.step * static_cast<double>(v.age++));
+                const auto phase = v.step * static_cast<double>(v.age++);
+                double wave = std::cos(phase);
+                if (s.macros[0]) wave += s.macros[0] * 0.5 * std::cos(3 * phase);
+                if (s.macros[1]) wave *= 1 - 0.5 * s.macros[1] * (1 - std::cos(phase / 64));
+                sample += v.level * wave;
             }
             out[0][frame] = out[1][frame] = static_cast<float>(sample);
         }
@@ -96,6 +110,39 @@ struct Sine {
                 return get(p).offline;
             }
         };
+        static const clap_plugin_params_t params = {
+            [](const clap_plugin_t *) -> uint32_t { return 2; },
+            [](const clap_plugin_t *, uint32_t i, clap_param_info_t *info) {
+                if (i >= 2) return false;
+                *info = {};
+                info->id = i;
+                info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info->max_value = 1;
+                std::strcpy(info->name, i ? "Macro 2" : "Macro 1");
+                return true;
+            },
+            [](const clap_plugin_t *p, clap_id i, double *value) {
+                if (i >= 2) return false;
+                *value = get(p).macros[i];
+                return true;
+            },
+            [](const clap_plugin_t *, clap_id i, double value, char *text, uint32_t size) {
+                return i < 2 && std::snprintf(text, size, "%.4f", value) < static_cast<int>(size);
+            },
+            [](const clap_plugin_t *, clap_id i, const char *text, double *value) {
+                char *end;
+                *value = std::strtod(text, &end);
+                return i < 2 && end != text && !*end && *value >= 0 && *value <= 1;
+            },
+            [](const clap_plugin_t *p, const clap_input_events_t *in, const clap_output_events_t *) {
+                for (uint32_t i = 0; i < in->size(in); ++i) {
+                    const auto *e = in->get(in, i);
+                    if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE)
+                        get(p).parameter(e);
+                }
+            }
+        };
+        if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &params;
         if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &audio;
         if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &notes;
         if (!std::strcmp(id, CLAP_EXT_RENDER)) return &mode;

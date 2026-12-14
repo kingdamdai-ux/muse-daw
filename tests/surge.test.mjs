@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { surgePatches } from '../tools/native/surge.mjs';
 import { createNeonHorizon } from '../tools/native/neon-horizon.mjs';
-import { prepareClapRenderV4 } from '../mcp/backends/clap-render.mjs';
+import { HybridBackend } from '../mcp/backends/hybrid.mjs';
+import { prepareClapRenderV4, prepareClapRenderV5 } from '../mcp/backends/clap-render.mjs';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 import { registerSurge, checkCatalog } from '../tools/native/register-surge.mjs';
 import { startClient } from './mcp-client.mjs';
@@ -307,4 +308,45 @@ test('hybrid stdio mixes SFZ kit and piano with Surge bass and lead, FDN and sid
     await call('audio_export', { outputPath, format });
     assert.equal((await readFile(outputPath)).toString('ascii', 0, 4), header);
   }
+});
+
+test('v5 binds Bell Pad Cutoff by initial macro ID and mixes two CLAP binaries', { timeout: 90000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-v5-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const patch = (await surgePatches())['synth-pad'];
+  const { path, pluginId, sha256, preset } = patch;
+  const project = createEmptyProjectV2();
+  const track = { id: 'pad', name: 'Pad', kind: 'instrument', instrument: { patchId: 'synth-pad' },
+    channel: { gainDb: -6, pan: 0, mute: false, solo: false }, clips: [{ id: 'a', startTick: 0, durationTicks: 3840,
+      notes: [0, 1920].map(tick => ({ tick, duration: 1860, pitch: 57, velocity: 114 })) }] };
+  project.tracks.push(track);
+  async function presence(macro1, sweep = false) {
+    track.instrument.params = { macro1 };
+    if (sweep) track.automation = { macro1: { points: [
+      { tick: 0, value: 0, interp: 'linear' }, { tick: 1920, value: 1 },
+    ] } };
+    const plan = prepareClapRenderV5({ project, tailSeconds: 0 });
+    plan.tracks[0].preset = preset;
+    const outputPath = join(dir, macro1 + '-' + sweep + '.wav');
+    const result = spawnSync(host, [], { input: JSON.stringify({ ...plan, outputPath, plugin: { path, pluginId, sha256 } }),
+      windowsHide: true, encoding: 'utf8', timeout: 30000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /Macro 1=M1: Cutoff/);
+    const channels = decodeWav(await readFile(outputPath), 2);
+    return measure7BandRmsDbfs(channels, rate).presence_2k_6k;
+  }
+  const closed = await presence(0);
+  assert.ok(await presence(1) > closed + 8);
+  assert.ok(await presence(0, true) > closed + 5);
+  const sine = fileURLToPath(new URL('../tools/native/build/Release/reference-sine.clap', import.meta.url));
+  const mapPath = join(dir, 'map.json');
+  await writeFile(mapPath, JSON.stringify({ version: 2, patches: [{ ...patch, patchId: 'synth-pad' },
+    { patchId: 'basic-sine', path: sine, pluginId: 'org.muse-daw.test.sine',
+      sha256: createHash('sha256').update(await readFile(sine)).digest('hex') }] }));
+  project.tracks.push({ ...structuredClone(track), id: 'ref', instrument: { patchId: 'basic-sine' } });
+  const backend = new HybridBackend({ mapPath });
+  t.after(() => backend.dispose());
+  const report = await backend.analyzeMix({ project, includeStems: true });
+  assert.equal(report.stems.length, 2);
+  assert.ok(report.stems.every(s => Number.isFinite(s.integratedLufs) && s.integratedLufs > -70));
 });

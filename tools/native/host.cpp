@@ -30,7 +30,7 @@ double number(const Json &value, double low, double high) {
 
 std::string textField(const Json &value);
 
-TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = false) {
+TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = false, bool v5 = false) {
     TrackPlan plan{number(j.at("trackGainDb"), -120, 24), 0, true, {}, {}, {}};
     if (!legacy) {
         plan.pan = number(j.at("pan"), -1, 1);
@@ -48,12 +48,25 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = fals
         const bool on = item.at("type") == "on";
         const bool cc = v4 && item.at("type") == "cc";
         const bool midi = cc || (v4 && item.at("type") == "pitch");
-        require(on || item.at("type") == "off" || midi, "Unknown note event");
+        const bool param = v5 && item.at("type") == "param";
+        require(on || item.at("type") == "off" || midi || param, "Unknown note event");
         if (!plan.events.empty()) {
             const auto &last = plan.events.back().header();
             require(frame > last.time || (frame == last.time && (on || last.type == CLAP_EVENT_NOTE_OFF ||
-                    (midi && last.type == CLAP_EVENT_MIDI))),
+                    ((midi || param) && (last.type == CLAP_EVENT_MIDI || last.type == CLAP_EVENT_PARAM_VALUE)))),
                     "Invalid event order");
+        }
+        if (param) {
+            const auto key = textField(item.at("key"));
+            require(key.size() == 6 && key.compare(0, 5, "macro") == 0 && key[5] >= '1' && key[5] <= '8',
+                    "Expected macro1 through macro8");
+            clap_event_param_value_t msg{};
+            msg.header = {sizeof(msg), frame, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+            msg.param_id = key[5] - '1'; // Local slot until the instance has loaded its preset.
+            msg.note_id = msg.port_index = msg.channel = msg.key = -1;
+            msg.value = number(item.at("value"), 0, 1);
+            plan.events.push_back({msg});
+            continue;
         }
         if (midi) {
             clap_event_midi_t msg{};
@@ -87,7 +100,8 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = fals
 
 RenderPlan parsePlan(const Json &j) {
     const auto &version = j.at("version");
-    const bool v4 = version == 4;
+    const bool v5 = version == 5;
+    const bool v4 = version == 4 || v5;
     require((version == 1 || version == 2 || version == 3 || v4) && j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
             "Unsupported CLAP render protocol");
     const auto frames = integer(j.at("frames"), v4 ? sampleRate * 600 : 8 * 96000);
@@ -98,8 +112,9 @@ RenderPlan parsePlan(const Json &j) {
     } else {
         require(j.contains("tracks"), "Invalid CLAP render protocol");
         const auto &tracks = j.at("tracks");
-        require(tracks.is_array() && !tracks.empty() && tracks.size() <= 8, "Expected 1 to 8 tracks");
-        for (const auto &track : tracks) plan.tracks.push_back(parseTrack(track, frames, false, v4));
+        require(tracks.is_array() && !tracks.empty() && tracks.size() <= (v5 ? 32u : 8u),
+                v5 ? "Expected 1 to 32 tracks" : "Expected 1 to 8 tracks");
+        for (const auto &track : tracks) plan.tracks.push_back(parseTrack(track, frames, false, v4, v5));
     }
     if (v4) {
         const auto &segments = j.at("tempoSegments");
@@ -205,7 +220,7 @@ int main(int argc, char **argv) {
         if (argc == 2 && std::string(argv[1]) == "--probe-surge") {
             require(id == "org.surge-synth-team.surge-xt" && request.at("version") == 1, "Expected Surge XT probe");
             presets.push_back(openPreset(request.at("preset"), plan.tracks.front()));
-        } else if (request.at("version") == 4) {
+        } else if (request.at("version") == 4 || request.at("version") == 5) {
             for (size_t i = 0; i < plan.tracks.size(); ++i) {
                 const auto &track = request.at("tracks").at(i);
                 if (!track.contains("preset")) continue;

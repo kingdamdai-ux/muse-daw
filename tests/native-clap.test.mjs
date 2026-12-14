@@ -378,3 +378,26 @@ test('v4 renders long reference songs, variable meter ranges and non-block-align
   assert.equal(analysis.range.durationSec, Math.round(4 * 60 / 140 * 48000) / 48000);
   assert.ok(Number.isFinite(analysis.master.integratedLufs));
 });
+
+test('v5 reference renders nine instances and changes the third harmonic during a note', async t => {
+  const { request, clip, dir } = await fixture(t);
+  const backend = new ClapBackend({ mapPath: join(dir, 'muse-daw', 'native-patch-map.json') });
+  t.after(() => backend.dispose());
+  clip.notes[0].tick = 0;
+  clip.notes[0].duration = 1920;
+  const [track] = request.project.tracks;
+  track.instrument.params = { macro1: 0, macro2: 0 };
+  track.automation = { macro1: { points: [{ tick: 960, value: 1 }] } };
+  for (let i = 1; i < 9; i++) request.project.tracks.push({ ...track, id: 't' + i, clips: [] });
+  await backend.renderExport(request);
+  const pcm = (await readFile(request.outputPath)).subarray(44);
+  function harmonic(offset) {
+    let sum = 0;
+    for (let i = 0; i < 24000; i++) sum += sample(pcm, offset + i) / 8388608 * Math.cos(2 * Math.PI * 1320 * i / 48000);
+    return sum / 12000;
+  }
+  assert.ok(Math.abs(harmonic(0)) < 1e-6);
+  assert.ok(Math.abs(harmonic(24000) - 0.125) < 1e-6);
+  track.instrument.params.macro8 = 0.5;
+  await assert.rejects(backend.renderExport(request), /macro|host/i);
+});

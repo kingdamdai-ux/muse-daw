@@ -97,6 +97,19 @@ export function validateSchema(value, rule, path){
 
 export function validateProjectV2(doc){
   validateSchema(doc, projectV2Rules, 'project');
+  for (const track of doc.tracks){
+    const check = (key, value) => {
+      if (!/^macro[1-8]$/.test(key) || !Number.isFinite(value) || value < 0 || value > 1){
+        throw new RangeError('Expected macro1..macro8 in range 0..1');
+      }
+    };
+    for (const [key, value] of Object.entries(track.instrument.params ?? {})){
+      if (/^macro\d+$/.test(key)) check(key, value);
+    }
+    for (const [key, lane] of Object.entries(track.automation ?? {})){
+      if (/^macro\d+$/.test(key)) for (const point of lane.points) check(key, point.value);
+    }
+  }
   validateEffectSettings(doc);
   return doc;
 }

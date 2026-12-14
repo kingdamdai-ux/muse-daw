@@ -429,6 +429,16 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
     instrument.patchId = patchId;
     instrument.params = { ...params, ...instrument.params };
   }
+  const macros = {};
+  if (Object.hasOwn(synthFallbacks, track.instrument.patchId)){
+    const { macro1, macro2 } = track.instrument.params ?? {};
+    if (macro1 !== undefined) macros.synthCutoff = 300 * 40 ** macro1;
+    if (macro2 !== undefined) macros.synthReleaseMs = 10 * 100 ** macro2;
+    if (type === 'synth'){
+      if (macro1 !== undefined) instrument.params.cutoff = macros.synthCutoff;
+      if (macro2 !== undefined) instrument.params.release = macros.synthReleaseMs;
+    }
+  }
   const lastTick = steps * STEP;
   const notes = fromNotes(track.clips, lastTick);
   if (type === 'sample'){
@@ -454,7 +464,7 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   if (type === 'sample') return { ...result, ...legacySample(track, notes, doc.assets ?? {}, resolveAudioAsset) };
   const events = Object.fromEntries(notes.map(note => [`${note.pitch}:${note.tick}`, note]));
   return {
-    ...result, ...legacyInstrument(instrument, type), notes: Object.keys(events),
+    ...result, ...macros, ...legacyInstrument(instrument, type), notes: Object.keys(events),
     velocities: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, note.velocity])),
     noteLengths: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, Math.min(note.duration, steps * TICKS_PER_STEP)])),
     midiAutomation: fromControllers(track.clips, lastTick),

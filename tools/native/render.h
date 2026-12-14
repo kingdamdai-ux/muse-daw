@@ -14,7 +14,7 @@ inline void require(bool ok, const char *message) {
 }
 
 struct Event {
-    std::variant<clap_event_note_t, clap_event_midi_t> data;
+    std::variant<clap_event_note_t, clap_event_midi_t, clap_event_param_value_t> data;
     clap_event_header_t &header() {
         return std::visit([](auto &event) -> auto & { return event.header; }, data);
     }

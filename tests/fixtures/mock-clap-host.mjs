@@ -6,8 +6,8 @@ let input = '';
 process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) input += chunk;
 const { version, plugin, outputPath, sampleRate, blockSize, frames, tracks, events, trackGainDb, masterGainDb } = JSON.parse(input);
-assert.ok(version === 1 || version === 2 || version === 4);
-if (version === 4) {
+assert.ok(version === 1 || version === 2 || version === 4 || version === 5);
+if (version >= 4) {
   assert.equal(masterGainDb, 0);
   for (const track of tracks) {
     assert.equal(track.trackGainDb, 0);
@@ -60,7 +60,7 @@ function render({ events, trackGainDb, pan }) {
       while (events[next]?.frame === frame) {
         const event = events[next++];
         if (event.type === 'off') assert.ok(active.delete(event.noteId));
-        else active.set(event.noteId, event);
+        else if (event.type === 'on') active.set(event.noteId, event);
       }
       let sample = 0;
       for (const note of active.values()) {
@@ -83,7 +83,7 @@ function render({ events, trackGainDb, pan }) {
 
 const mix = stereo();
 const channels = version === 1 ? [{ events, trackGainDb, pan: 0, inMix: true }] : tracks;
-assert.ok(channels.length >= 1 && channels.length <= 8);
+assert.ok(channels.length >= 1 && channels.length <= (version === 5 ? 32 : 8));
 for (const channel of channels) {
   const samples = render(channel);
   if (channel.stemPath) {

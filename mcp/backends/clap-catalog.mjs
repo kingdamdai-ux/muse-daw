@@ -94,6 +94,19 @@ export class ClapPatchResolver extends PatchResolver {
     return plugin;
   }
 
+  async groupTracks(tracks) {
+    const entries = await this.#entries();
+    const groups = new Map();
+    for (const track of tracks) {
+      const entry = entries.get(track.instrument.patchId);
+      if (!entry) throw new Error('Unregistered CLAP patch');
+      const key = JSON.stringify([entry.pluginId, entry.path, entry.sha256.toLowerCase()]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(track);
+    }
+    return [...groups.values()];
+  }
+
   // Resolve the entire plan from one map snapshot. Never accept paths in the IR.
   async bindPlan(project, plan, outputPath, executable) {
     const entries = await this.#entries();

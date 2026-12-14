@@ -16,7 +16,7 @@ import { analyzeClapRender } from '../mcp/backends/clap-analysis.mjs';
 import { SessionStore } from '../mcp/session-store.mjs';
 import { createToolHandler } from '../mcp/tools/index.mjs';
 import { clapToolSchemas } from '../mcp/tools/schemas.mjs';
-import { prepareClapRender, prepareClapRenderV4, selectClapTracks } from '../mcp/backends/clap-render.mjs';
+import { prepareClapRender, prepareClapRenderV4, prepareClapRenderV5, selectClapTracks } from '../mcp/backends/clap-render.mjs';
 import { secondsBetweenTicks } from '../src/core/timeline.js';
 
 const mockHost = fileURLToPath(new URL('./fixtures/mock-clap-host.mjs', import.meta.url));
@@ -485,4 +485,51 @@ test('hybrid prefers registered IDs, batches dry unity stems and cleans up on fa
   await assert.rejects(readFile(path), { code: 'ENOENT' });
   await rm(mapPath);
   assert.equal(await backend.withStems(project, stems => stems.length), 0);
+});
+
+test('v5 schedules eight normalized macros and 20 ms ramps on up to 32 tracks', async () => {
+  const project = arrangement();
+  const [track] = project.tracks;
+  track.instrument = { patchId: 'synth-pad', params: Object.fromEntries(
+    Array.from({ length: 8 }, (_, i) => ['macro' + (i + 1), i / 8])) };
+  track.automation = Object.fromEntries(['linear', 'bezier', 'step'].map((interp, i) =>
+    ['macro' + (i + 1), { points: [{ tick: 0, value: 0, interp }, { tick: 768, value: 1 }] }]));
+  project.tracks = Array.from({ length: 32 }, (_, i) => ({ ...structuredClone(track), id: 't' + i }));
+  const copy = structuredClone(project);
+  const plan = prepareClapRenderV5({ project });
+  assert.equal(plan.version, 5);
+  assert.equal(plan.tracks.length, 32);
+  const { events } = plan.tracks[0];
+  assert.deepEqual(events.slice(0, 8), Object.entries(track.instrument.params).map(([key, value]) =>
+    ({ frame: 0, type: 'param', key, value })));
+  assert.deepEqual(events.filter(e => e.frame === 4800).map(e => e.value), [0.25, 0.15625]);
+  assert.deepEqual(project, copy);
+  const { migrateV2ToV1 } = await import('../src/core/migrate-v1.js');
+  const legacy = migrateV2ToV1(project);
+  assert.equal(legacy.tracks[0].instrumentTone.cutoff, 300);
+  assert.ok(legacy.tracks[0].instrumentTone.release < 20);
+  project.tracks.push(track);
+  assert.throws(() => prepareClapRenderV5({ project }), /32/);
+  project.tracks.pop();
+  project.tracks[0].automation.macro1.points[0].value = 2;
+  assert.throws(() => prepareClapRenderV5({ project }), /macro/);
+});
+
+test('hybrid splits by binary and recombines stems in project order', async t => {
+  const { dir, mapPath, plugin, request: { project } } = await fixture(t);
+  const path = join(dir, 'other.clap');
+  await writeFile(path, 'other');
+  await writeFile(mapPath, JSON.stringify({ version: 2, patches: [
+    { ...plugin, patchId: 'basic-sine' },
+    { ...plugin, path, sha256: sha256('other'), patchId: 'other', category: 'test', name: 'Other' },
+  ] }));
+  const backend = new HybridBackend({ mapPath, command: [process.execPath, mockHost, 'success'] });
+  t.after(() => backend.dispose());
+  project.tracks = Array.from({ length: 10 }, (_, i) => ({
+    ...structuredClone(project.tracks[0]), id: 't' + i, instrument: { patchId: i === 1 ? 'other' : 'basic-sine' },
+  }));
+  await backend.withStems(project, stems => {
+    assert.deepEqual(stems.map(s => s.trackId), project.tracks.map(t => t.id));
+    assert.equal(new Set(stems.map(s => s.path)).size, 10);
+  });
 });

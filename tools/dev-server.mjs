@@ -23,7 +23,7 @@ function allowedSyncRequest(req) {
     && (!site || site === 'same-origin' || site === 'none');
 }
 
-const stemUrl = /^\/__muse_sync\/stems\/([a-f0-9-]{36})\/[0-7]\.wav$/;
+const stemUrl = /^\/__muse_sync\/stems\/([a-f0-9-]{36})\/(?:[0-9]|[12][0-9]|3[01])\.wav$/;
 const MAX_PREVIEW_BYTES = 512 * 1024 * 1024;
 
 // Only server-issued URL shapes are accepted. Never interpret a track ID as a path.

@@ -434,7 +434,7 @@ function playDrum(c, dest, voice, tone, t, velocity){
  * @param {typeof QUALITY_DEFAULTS & typeof UNISON_DEFAULTS} quality
  * @param {WindTone} [tone]
  */
-function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality, tone, midiControls, instrumentTone){
+function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality, tone, midiControls, instrumentTone, synthReleaseMs){
   var instrument = instrumentTone && INSTRUMENT_PRESETS[instrumentTone.preset];
   var level = velocity / DEFAULT_VELOCITY;
   var f = c.createBiquadFilter(), g = c.createGain();
@@ -532,7 +532,7 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
   if (tone && dur !== null) d = Math.min(d, (dur - attack) * 0.9);
   else if (dur !== null && attack > 0.008) d = Math.min(d, Math.max(0, dur - 0.03 - attack));
   var sustain = peak * (tone ? 0.78 : 0.45) * level;
-  var release = instrument ? instrumentTone.release / 1000 : tone ? 0.075 : 0.05;
+  var release = (synthReleaseMs ?? (instrument ? instrumentTone.release : tone ? 75 : 50)) / 1000;
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(peak * level, t + attack);
   if (instrument){
@@ -563,7 +563,7 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
     return function(){
       var now = c.currentTime;
       g.gain.cancelAndHoldAtTime(now);
-      var fade = instrument || tone ? release : 0.04;
+      var fade = instrument || tone || synthReleaseMs ? release : 0.04;
       g.gain.linearRampToValueAtTime(0, now + fade);
       stopVoices(now + fade + 0.005);
     };
@@ -625,7 +625,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   var tone = instrumentTone
     ? { ...WIND_DEFAULTS, filterAttack: 0, vibratoDelay: 60, ...instrumentTone }
     : track.windTone;
-  var cutoff = (tone?.cutoff ?? (bass ? 320 : 3200)) * 2 ** (-2 * softness * track.velocityCutoff);
+  var cutoff = (track.synthCutoff ?? tone?.cutoff ?? (bass ? 320 : 3200)) * 2 ** (-2 * softness * track.velocityCutoff);
   var extraAttack = 0.04 * softness * track.velocityAttack;
   // 短いノートでは、伸ばしたアタックがリリースに重ならないようにする。
   if (duration !== null) extraAttack = Math.min(extraAttack, Math.max(0, duration - 0.048));
@@ -633,7 +633,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   if (duration !== null) attack = Math.min(attack, duration * 0.8);
   return playSynth(c, dest, midi, time, duration,
                    bass ? 'triangle' : track.waveform, cutoff, tone?.resonance ?? (bass ? 0.7 : 4),
-                   velocity, attack, track.quality, tone, g.midiControls(track), instrumentTone);
+                   velocity, attack, track.quality, tone, g.midiControls(track), instrumentTone, track.synthReleaseMs);
 }
 
 function stereoMeter(c, source){
@@ -1430,6 +1430,8 @@ function restoreProjectTracks(p, steps){
       track.velocityCutoff = saved.velocityCutoff ?? 0;
       track.velocityAttack = saved.velocityAttack ?? 0;
       if (track.type === 'synth'){
+        track.synthCutoff = saved.synthCutoff;
+        track.synthReleaseMs = saved.synthReleaseMs;
         if (saved.instrumentTone) track.instrumentTone = { ...saved.instrumentTone };
         if (saved.windTone) Object.assign(track, { windTone: { ...saved.windTone } });
         track.waveform = saved.waveform ?? track.waveform;

@@ -51,7 +51,11 @@ export class HybridBackend extends AudioBackendAdapter {
     const tracks = project.tracks.filter(t => !t.channel.mute && t.kind === 'instrument' &&
       registered.has(t.instrument.patchId));
     if (!tracks.length) return consume([]);
-    return this.#clap.withDryStems({ ...project, tracks }, consume, outputPath);
+    if (tracks.length > 32 || new Set(tracks.map(t => t.id)).size !== tracks.length) {
+      throw new Error('Expected up to 32 unique CLAP tracks');
+    }
+    const groups = await this.patchResolver.native.groupTracks(tracks);
+    return this.#clap.withDryStems(project, groups, consume, outputPath);
   }
 
   analyzeMix(options) {

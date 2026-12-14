@@ -1,7 +1,7 @@
 import { V2_PPQN } from '../../src/core/constants.js';
 import { validateProjectV2 } from '../../src/core/schema-v2.js';
 import { secondsBetweenTicks, tempoAtTick, tempoSegment } from '../../src/core/timeline.js';
-import { synthFallbacks } from '../../src/core/patch-catalog.js';
+import { macroParameters, synthFallbacks } from '../../src/core/patch-catalog.js';
 
 const sampleRate = 48000;
 const bpm = 120;
@@ -17,10 +17,11 @@ function hasAutomation(lanes) {
   return Object.values(lanes ?? {}).some(lane => lane.points.length);
 }
 
-function checkMix({ buses, master }, { channel, outputBusId, automation }) {
+function checkMix({ buses, master }, { channel, outputBusId, automation }, macros) {
   requireSupport(!buses?.length && !channel.sends?.length && (outputBusId ?? 'master') === 'master',
     'direct output to master without sends or buses');
-  requireSupport(!hasAutomation(automation) && !hasAutomation(master.automation), 'no automation');
+  requireSupport(!Object.entries(automation ?? {}).some(([key, lane]) => lane.points.length &&
+    !(macros && Object.hasOwn(macroParameters, key))) && !hasAutomation(master.automation), 'no automation');
   requireSupport(!channel.eq?.enabled && !channel.sidechain?.enabled &&
     !channel.inserts?.some(insert => insert.enabled), 'no track DSP');
   const quality = master.quality;
@@ -29,9 +30,8 @@ function checkMix({ buses, master }, { channel, outputBusId, automation }) {
     (!Object.keys(master.multiband ?? {}).length || master.multiband.enabled === false), 'no master DSP');
 }
 
-function noteEvents(clips, totalTicks, clock) {
+function noteEvents(clips, totalTicks, clock, events = []) {
   let noteId = 0;
-  const events = [];
   for (const clip of clips) {
     requireSupport(clip.audioAssetId === undefined && !clip.audioOffsetSec && (clock || !hasAutomation(clip.controllers)),
       'note clips without audio or controllers');
@@ -53,7 +53,7 @@ function noteEvents(clips, totalTicks, clock) {
   }
   // Absolute frames keep boundary events (including the final off) unambiguous
   // even when the host processes a short last block. Stable sort preserves ties.
-  const order = { off: 0, cc: 1, pitch: 1, on: 2 };
+  const order = { off: 0, cc: 1, pitch: 1, param: 1, on: 2 };
   return events.sort((a, b) => a.frame - b.frame || order[a.type] - order[b.type]);
 }
 
@@ -68,15 +68,31 @@ export function selectClapTracks(tracks) {
 
 function prepareTrack(project, track, totalTicks, inMix, clock, dry = false) {
   const { patchId, params, assetId, articulation } = track.instrument;
+  const macros = clock?.version === 5;
   const reference = patchId === referencePatch;
   requireSupport(validPatchId(patchId) && assetId === undefined && articulation === undefined &&
-    Object.entries(params ?? {}).every(([name, value]) => reference &&
+    Object.entries(params ?? {}).every(([name, value]) =>
+      (macros && Object.hasOwn(macroParameters, name)) || reference &&
       ((name === 'waveform' && value === 'sine') || (name === 'octave' && value === 0))),
     'basic-sine or a registered Surge patch with default settings');
-  if (!dry) checkMix(project, track);
+  if (!dry) checkMix(project, track, macros);
+  const events = [];
+  if (macros) {
+    for (const key of Object.keys(macroParameters)) {
+      if (params?.[key] !== undefined) events.push({ frame: 0, type: 'param', key, value: params[key] });
+    }
+    for (const key of Object.keys(macroParameters)) {
+      const emit = (frame, value) => events.push({ frame, type: 'param', key, value });
+      const lane = track.automation?.[key];
+      if (lane) interpolate(lane, point => {
+        requireSupport(point.tick <= totalTicks, 'macro points within the song');
+        return clock.frame(point.tick);
+      }, emit);
+    }
+  }
   return {
     trackGainDb: dry ? 0 : track.channel.gainDb, pan: dry ? 0 : track.channel.pan, inMix: !dry && inMix,
-    events: noteEvents(track.clips, totalTicks, clock),
+    events: noteEvents(track.clips, totalTicks, clock, events),
   };
 }
 
@@ -114,30 +130,40 @@ function controllerEvents(clip, events, frame, end) {
     requireSupport(pitch || /^cc(?:\d|[1-9]\d|1[01]\d|12[0-7])$/.test(key), 'MIDI CC or pitch');
     const emit = (frame, value) => events.push({ frame, value: Math.round(value),
       ...pitch ? { type: 'pitch' } : { type: 'cc', controller: Number(key.slice(2)) } });
-    let previous;
-    for (const point of [...lane.points].sort((a, b) => a.tick - b.tick)) {
+    interpolate(lane, point => {
       const tick = clip.startTick + point.tick;
       requireSupport(tick <= end && point.value >= 0 && point.value <= (pitch ? 16383 : 127), 'valid MIDI data');
-      const at = frame(tick);
-      if (previous && ['linear', 'bezier'].includes(previous.interp)) {
-        for (let f = previous.at + 960; f < at; f += 960) {
-          let t = (f - previous.at) / (at - previous.at);
-          if (previous.interp === 'bezier') t *= t * (3 - 2 * t);
-          emit(f, previous.value + (point.value - previous.value) * t);
-        }
-      }
-      emit(at, point.value);
-      previous = { ...point, at };
-    }
+      return frame(tick);
+    }, emit);
   }
 }
 
-export function prepareClapRenderV4({ project, tailSeconds = 2.5, dryUnityStems = false }) {
+function interpolate(lane, frame, emit) {
+  let previous;
+  for (const point of [...lane.points].sort((a, b) => a.tick - b.tick)) {
+    const at = frame(point);
+    if (previous && ['linear', 'bezier'].includes(previous.interp)) {
+      for (let f = previous.at + 960; f < at; f += 960) {
+        let t = (f - previous.at) / (at - previous.at);
+        if (previous.interp === 'bezier') t *= t * (3 - 2 * t);
+        emit(f, previous.value + (point.value - previous.value) * t);
+      }
+    }
+    emit(at, point.value);
+    previous = { ...point, at };
+  }
+}
+
+export const prepareClapRenderV4 = options => prepareExtended(options, 4);
+export const prepareClapRenderV5 = options => prepareExtended(options, 5);
+
+function prepareExtended({ project, tailSeconds = 2.5, dryUnityStems = false }, version) {
+  const limit = version === 5 ? 32 : 8;
   const { transport, master, tracks } = validateProjectV2(project);
   const { totalBars, timeSignatures = [], tempoMap = [], swing = 0 } = transport;
   requireSupport(totalBars <= 128 && Number.isFinite(tailSeconds) && tailSeconds >= 0, '1–128 bars and a finite tail');
-  requireSupport(tracks.length && tracks.length <= 8 && tracks.every(t => t.kind === 'instrument') &&
-    new Set(tracks.map(t => t.id)).size === tracks.length, '1–8 unique instrument tracks');
+  requireSupport(tracks.length && tracks.length <= limit && tracks.every(t => t.kind === 'instrument') &&
+    new Set(tracks.map(t => t.id)).size === tracks.length, '1–' + limit + ' unique instrument tracks');
   requireSupport(tempoMap.every((p, i) => !i || p.tick > tempoMap[i - 1].tick), 'ordered tempo map');
   const meters = new Map(timeSignatures.map(m => [m.bar, m]));
   let [numerator, denominator] = transport.initialTimeSignature;
@@ -162,7 +188,7 @@ export function prepareClapRenderV4({ project, tailSeconds = 2.5, dryUnityStems 
   tempoSegments.push({ frame: frame(tick), bpm: tempoAtTick(project, tick), slope: 0, beatPos: tick / V2_PPQN,
     barStartBeat: tick / V2_PPQN, barNumber: totalBars, numerator, denominator });
   const selection = selectClapTracks(tracks);
-  return { version: 4, sampleRate, blockSize: 512, frames, tempoSegments, barFrames,
+  return { version, sampleRate, blockSize: 512, frames, tempoSegments, barFrames,
     masterGainDb: dryUnityStems ? 0 : master.gainDb,
-    tracks: tracks.map((t, i) => prepareTrack(project, t, tick, selection[i].inMix, { frame, swing }, dryUnityStems)) };
+    tracks: tracks.map((t, i) => prepareTrack(project, t, tick, selection[i].inMix, { frame, swing, version }, dryUnityStems)) };
 }

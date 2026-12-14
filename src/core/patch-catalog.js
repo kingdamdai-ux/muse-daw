@@ -4,6 +4,8 @@ import {
 
 const waveforms = ['sine', 'triangle', 'square', 'sawtooth'];
 // Browser voicings only. Native instruments are resolved by the local backend.
+export const macroParameters = Object.fromEntries(Array.from({ length: 8 },
+  (_, i) => ['macro' + (i + 1), { min: 0, max: 1 }]));
 export const synthFallbacks = {
   'synth-bass': ['bass', 'Synth Bass'],
   'synth-sub-bass': ['bass', 'Sub Bass', 'basic-sine'],
@@ -51,7 +53,7 @@ export const routeAPatches = [
     ],
     asset: { kind: 'sfz', uri: 'assets/instruments/sfz-acoustic-kit/instrument.sfz' } },
   ...Object.entries(synthFallbacks).map(([patchId, [category, name]]) => ({
-    patchId, kind: 'instrument', category, name,
+    patchId, kind: 'instrument', category, name, parameters: macroParameters,
   })),
   ...waveforms.map(waveform => ({
     patchId: `basic-${waveform}`, kind: 'instrument', category: 'synth', name: `${waveform} Synth`,

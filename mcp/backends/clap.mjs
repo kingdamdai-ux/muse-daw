@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AudioBackendAdapter } from './backend-interface.mjs';
 import { analyzeClapRender } from './clap-analysis.mjs';
-import { prepareClapRender, prepareClapRenderV4, selectClapTracks } from './clap-render.mjs';
+import { prepareClapRender, prepareClapRenderV4, prepareClapRenderV5, selectClapTracks } from './clap-render.mjs';
 import { finishZip, zipEntry } from '../../src/audio/stem-zip.js';
 import { ClapPatchResolver } from './clap-catalog.mjs';
 
@@ -20,11 +20,13 @@ function exportPlan(request) {
   const extended = t.totalBars > 8 || t.initialBpm !== 120 || t.initialTimeSignature.join('/') !== '4/4' ||
     t.swing || t.tempoMap?.some(p => p.bpm !== 120) || t.timeSignatures?.some(m => m.numerator !== 4 || m.denominator !== 4) ||
     project.tracks.some(track => track.clips.some(clip => Object.values(clip.controllers ?? {}).some(l => l.points.length)));
-  if (!extended) return prepareClapRender({ ...request, bindCatalog: true });
+  const v5 = project.tracks.length > 8 || project.tracks.some(track =>
+    [track.instrument.params, track.automation].some(fields => Object.keys(fields ?? {}).some(k => /^macro[1-8]$/.test(k))));
+  if (!extended && !v5) return prepareClapRender({ ...request, bindCatalog: true });
   if (format !== 'wav24_48k' || startBar !== 1 || (endBar !== undefined && endBar !== t.totalBars)) {
     throw new Error('CLAP render requires wav24_48k and the full song');
   }
-  return prepareClapRenderV4(request);
+  return v5 ? prepareClapRenderV5(request) : prepareClapRenderV4(request);
 }
 
 // Protocol v1 uses a canonical 44-byte PCM header, with no optional chunks.
@@ -92,14 +94,20 @@ export class ClapBackend extends AudioBackendAdapter {
     return this.#runExclusive(() => this.#render(options));
   }
 
-  async withDryStems(project, consume, outputPath) {
+  async withDryStems(project, groups, consume, outputPath) {
     return this.#runExclusive(async () => {
-      const plan = prepareClapRenderV4({ project, dryUnityStems: true });
-      const plugin = await this.patchResolver.bindPlan(project, plan, outputPath, this.#command[0]);
       const dir = await mkdtemp(join(tmpdir(), 'muse-hybrid-'));
       try {
-        const { stems } = await this.#renderFiles(project, plan, plugin, join(dir, 'unused.wav'), dir);
-        return await consume(stems);
+        const all = new Map();
+        for (const tracks of groups) {
+          const batch = { ...project, tracks };
+          const plan = prepareClapRenderV5({ project: batch, dryUnityStems: true });
+          const plugin = await this.patchResolver.bindPlan(batch, plan, outputPath, this.#command[0]);
+          const folder = await mkdtemp(join(dir, 'batch-'));
+          const { stems } = await this.#renderFiles(batch, plan, plugin, join(folder, 'unused.wav'), folder);
+          for (const stem of stems) all.set(stem.trackId, stem);
+        }
+        return await consume(project.tracks.flatMap(t => all.has(t.id) ? [all.get(t.id)] : []));
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
