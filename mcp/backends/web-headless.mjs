@@ -9,13 +9,28 @@ export class WebHeadlessBackend extends AudioBackendAdapter {
   #server;
   #browser;
   #page;
+  #stemFiles = new Map();
+
+  async withStems(stems, consume) {
+    const urls = [];
+    try {
+      for (const { trackId, path } of stems) {
+        const url = '/__muse_stems/' + randomUUID() + '.wav';
+        this.#stemFiles.set(url, path);
+        urls.push([trackId, url]);
+      }
+      return await consume(Object.fromEntries(urls));
+    } finally {
+      for (const [, url] of urls) this.#stemFiles.delete(url);
+    }
+  }
 
   async #getPage() {
     if (this.#browser?.isConnected() && this.#page && !this.#page.isClosed()) return this.#page;
     await this.dispose();
     try {
       this.#browser = await launchChromium();
-      this.#server = createDevServer();
+      this.#server = createDevServer(undefined, { stemFiles: this.#stemFiles });
       const listening = once(this.#server, 'listening');
       this.#server.listen(0, '127.0.0.1');
       await listening;
@@ -30,6 +45,7 @@ export class WebHeadlessBackend extends AudioBackendAdapter {
   }
 
   #resolveProject(project) {
+    project = structuredClone(project);
     for (const track of project.tracks) {
       const patch = this.patchResolver.resolve(track.instrument);
       if (patch) track.instrument.params = patch.settings;

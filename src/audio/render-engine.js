@@ -1045,7 +1045,8 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
 
     }
     sources.forEach(function(source){
-      inputs.set(source, trackInput(source, midi?.expression ?? eqInput));
+      // The native buffer already contains CC7/10/11, pitch and modulation.
+      inputs.set(source, trackInput(source, track.externalStemBuffer ? eqInput : midi?.expression ?? eqInput));
     });
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
                           output: output, duck: duck, quality: quality, dynamics: dynamics,
@@ -1734,7 +1735,7 @@ function scheduleTick(c, g, tick, time, project, tracks = audibleTracks(project)
   function elapsed(first, end){ return secondsBetweenTicks(project, first + tempoOffset, end + tempoOffset); }
   var duration = elapsed(tick, tick + TICKS_PER_STEP);
   tracks.forEach(function(track){
-    if (track.frozen) return;
+    if (track.frozen || track.externalStemBuffer) return;
     var take = !clipPlayback && compTakeAt(track, tick);
     var takePattern = take ? clipPattern(track, take) : null;
     function destination(source){
@@ -2595,6 +2596,15 @@ function decodeFrozenAudio(frozen){
   });
 }
 
+export function startExternalStem(c, g, track, project, tick, time, end){
+  const source = c.createBufferSource();
+  source.buffer = track.externalStemBuffer;
+  source.connect(sequenceInput(g, track));
+  source.start(time, secondsBetweenTicks(project, 0, tick));
+  if (end !== undefined) source.stop(time + secondsBetweenTicks(project, tick, end));
+  return source;
+}
+
 function startFrozenSource(c, g, track, project, tick, time, end, useLoop = false){
   var frozen = track.frozen;
   var buffers = frozenBuffers.get(frozen);
@@ -2773,6 +2783,10 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
   var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
   tracks.forEach(function(track){
+    if (track.externalStemBuffer && !track.frozen) {
+      startExternalStem(off, g, track, project, firstTick, 0, end < project.stepCount * TICKS_PER_STEP ? end : undefined);
+      return;
+    }
     if (!track.frozen) return;
     var frozenLoop = track.frozen.loop;
     var useLoop = loop && frozenLoop && loop.start === frozenLoop.start && loop.end === frozenLoop.end;

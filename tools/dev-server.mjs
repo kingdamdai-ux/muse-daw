@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,11 +116,19 @@ const MIME_TYPES = {
   '.png': 'image/png',
 };
 
-export function createDevServer(rootDir = ROOT_DIR) {
+export function createDevServer(rootDir = ROOT_DIR, { stemFiles = new Map() } = {}) {
   const clients = new Set();
   return http.createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+      if (reqUrl.pathname.startsWith('/__muse_stems/')) {
+        const file = stemFiles.get(reqUrl.pathname);
+        if (!allowedSyncRequest(req) || req.method !== 'GET' || !file) return json(res, 404, {});
+        const { size } = await fs.stat(file);
+        res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': size, 'Cache-Control': 'no-store' });
+        await pipeline(createReadStream(file), res);
+        return;
+      }
       if (reqUrl.pathname.startsWith(SYNC_PATH)) {
         handleSync(req, res, reqUrl.pathname, clients);
         return;
@@ -148,6 +158,7 @@ export function createDevServer(rootDir = ROOT_DIR) {
       });
       res.end(body);
     } catch (err) {
+      if (res.headersSent) return res.destroy();
       const status = err?.code === 'ENOENT' ? 404 : 500;
       res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end(status === 404 ? 'Not Found' : 'Internal Server Error');

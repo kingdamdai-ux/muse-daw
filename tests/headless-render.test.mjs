@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { HybridBackend } from '../mcp/backends/hybrid.mjs';
+import { readStemArchive } from './stem-archive.mjs';
 import { BrowserUnavailableError, launchChromium } from '../tools/chromium.mjs';
 
 import { createDevServer } from '../tools/dev-server.mjs';
@@ -551,4 +557,51 @@ test('all sixteen synth IDs have audible browser fallbacks without a native map'
   assert.equal(levels.length, 16);
   assert.ok(levels.every(Number.isFinite));
   assert.ok(new Set(levels).size >= 10);
+});
+
+async function mockHybrid(t) {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'hybrid '));
+  const path = join(dir, 'test.clap'), mapPath = join(dir, 'map.json');
+  await fs.writeFile(path, 'fixture');
+  await fs.writeFile(mapPath, JSON.stringify({ 'basic-sine': { path, pluginId: 'org.muse-daw.test.sine',
+    sha256: createHash('sha256').update('fixture').digest('hex') } }));
+  const host = fileURLToPath(new URL('./fixtures/mock-clap-host.mjs', import.meta.url));
+  const backend = new HybridBackend({ mapPath, command: [process.execPath, host, 'success'] });
+  t.after(async () => { await backend.dispose(); await fs.rm(dir, { recursive: true, force: true }); });
+  const project = createEmptyProjectV2({ totalBars: 1 });
+  project.master.gainDb = 0;
+  for (const [patchId, pitch] of [['basic-sine', 69], ['sfz-acoustic-kit', 36]]) project.tracks.push({
+    id: patchId, name: patchId, kind: 'instrument', instrument: { patchId },
+    channel: { gainDb: -6, pan: 0, mute: false, solo: false },
+    clips: [{ id: 'c-' + patchId, startTick: 0, durationTicks: 3840,
+      notes: [{ tick: 0, duration: 3840, pitch, velocity: 127 }] }],
+  });
+  return { backend, dir, project };
+}
+
+test('hybrid Web Audio strip applies gain and pan once, with ducking, VCA and ERB analysis', async t => {
+  const { backend, project, dir } = await mockHybrid(t);
+  const { channel } = project.tracks[0];
+  channel.pan = -0.5;
+  const outputPath = join(dir, 'stems.zip');
+  try {
+    await backend.renderExport({ project, outputPath, format: 'wav24_48k', stems: true });
+  } catch (error) {
+    if (error instanceof BrowserUnavailableError && !process.env.CI_REQUIRE_BROWSER) return t.skip(error.message);
+    throw error;
+  }
+  const wav = readStemArchive(await fs.readFile(outputPath)).get('1_basic-sine.wav');
+  const gain = 0.25 * 10 ** (-6 / 20);
+  // StereoPanner with stereo input folds the right channel towards the left.
+  for (const [offset, factor] of [[0, 1 + Math.SQRT1_2], [3, Math.SQRT1_2]]) {
+    assert.ok(Math.abs(wav.readIntLE(44 + offset, 3) / 8388608 - gain * factor) < 1e-5);
+  }
+  const analyze = () => backend.analyzeMix({ project, includeStems: true, includeMasking: true });
+  const before = await analyze();
+  assert.ok(Array.isArray(before.masking.findings));
+  channel.sidechain = { enabled: true, sourceTrackId: 'sfz-acoustic-kit', depthPct: 95, releaseMs: 490 };
+  const ducked = await analyze();
+  assert.ok(ducked.stems[0].integratedLufs < before.stems[0].integratedLufs - 0.3);
+  channel.inserts = [{ id: 'vca', type: 'vca-compressor', enabled: true, params: { thresholdDb: -35, ratio: 8 } }];
+  assert.ok((await analyze()).stems[0].integratedLufs < ducked.stems[0].integratedLufs - 2);
 });

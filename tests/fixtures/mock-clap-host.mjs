@@ -6,7 +6,16 @@ let input = '';
 process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) input += chunk;
 const { version, plugin, outputPath, sampleRate, blockSize, frames, tracks, events, trackGainDb, masterGainDb } = JSON.parse(input);
-assert.ok(version === 1 || version === 2);
+assert.ok(version === 1 || version === 2 || version === 4);
+if (version === 4) {
+  assert.equal(masterGainDb, 0);
+  for (const track of tracks) {
+    assert.equal(track.trackGainDb, 0);
+    assert.equal(track.pan, 0);
+    assert.equal(track.inMix, false);
+    assert.ok(track.stemPath);
+  }
+}
 assert.equal(plugin.pluginId, 'org.muse-daw.test.sine');
 assert.equal(sampleRate, 48000);
 assert.equal(blockSize, 512);

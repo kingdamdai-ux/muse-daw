@@ -273,3 +273,38 @@ test('local custom ID can be searched and rendered while unsafe IDs are rejected
     await assert.rejects(call('catalog_search_sounds', {}), /patch map/);
   }
 });
+
+test('hybrid stdio mixes SFZ kit and piano with Surge bass and lead, FDN and sidechain', { timeout: 120000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'Muse Hybrid '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await registerSurge(dir);
+  const { call } = startClient(t, { LOCALAPPDATA: dir, MUSE_AUDIO_BACKEND: 'hybrid' });
+  await call('project_manage', { action: 'create' });
+  await call('arrangement_set_structure', { totalBars: 1, initialBpm: 126 });
+  const ids = [];
+  for (const [patchId, pitch] of [['sfz-acoustic-kit', 36], ['sfz-grand-piano', 60], ['synth-bass', 36], ['synth-lead', 72]]) {
+    const { trackId } = await call('track_configure', { action: 'add', name: patchId, instrument: { patchId } });
+    ids.push(trackId);
+    await call('mixer_set_channel', { trackId, gainDb: -10 });
+    const notes = patchId === 'sfz-acoustic-kit'
+      ? [0, 960, 1920, 2880].map(tick => ({ tick, duration: 120, pitch, velocity: 112 }))
+      : [{ tick: 0, duration: 3840, pitch, velocity: 100 }];
+    await call('clip_write', { trackId, startBar: 1, endBar: 1, notes });
+  }
+  const before = await call('audio_analyze_mix', { includeStems: true });
+  const { busId } = await call('bus_configure', { kind: 'aux', gainDb: -4,
+    inserts: [{ id: 'room', type: 'reverb', enabled: true, preset: 'fdn-room', params: { decaySec: 3 } }] });
+  await call('mixer_set_channel', { trackId: ids[3], sends: [{ busId, gainDb: -6 }] });
+  await call('mixer_set_channel', { trackId: ids[2],
+    sidechain: { enabled: true, sourceTrackId: ids[0], depthPct: 95, releaseMs: 450 } });
+  const after = await call('audio_analyze_mix', { includeStems: true, includeMasking: true });
+  assert.ok(after.range.durationSec > before.range.durationSec);
+  assert.ok(after.stems[2].integratedLufs < before.stems[2].integratedLufs - 2);
+  assert.ok(after.stems.every(s => Number.isFinite(s.integratedLufs)));
+  assert.ok(Array.isArray(after.masking.findings));
+  for (const [format, header] of [['wav24_48k', 'RIFF'], ['flac24', 'fLaC']]) {
+    const outputPath = join(dir, format);
+    await call('audio_export', { outputPath, format });
+    assert.equal((await readFile(outputPath)).toString('ascii', 0, 4), header);
+  }
+});

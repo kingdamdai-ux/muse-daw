@@ -36,7 +36,24 @@ export async function toLegacyProject(project){
   });
 }
 
-async function renderRange({ project, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
+export async function loadExternalStems(project, tracks, externalStems){
+  if (!externalStems) return;
+  let decoder;
+  await Promise.all(project.tracks.map(async ({ id }, index) => {
+    if (!Object.hasOwn(externalStems, id)) return;
+    const source = externalStems[id];
+    if (typeof source !== 'string') {
+      tracks[index].externalStemBuffer = source;
+      return;
+    }
+    const response = await fetch(source, { redirect: 'error' });
+    if (!response.ok) throw new Error('Cannot load external stem: ' + id);
+    decoder ??= new OfflineAudioContext(2, 1, 48000);
+    tracks[index].externalStemBuffer = await decoder.decodeAudioData(await response.arrayBuffer());
+  }));
+}
+
+async function renderRange({ project, externalStems, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
   const source = await toLegacyProject(project);
   const stepCount = source?.stepCount ?? DEFAULT_STEPS;
   if (!Number.isInteger(stepCount) || stepCount < 1 || !Number.isFinite(source?.bpm) || source.bpm <= 0){
@@ -57,6 +74,7 @@ async function renderRange({ project, startBar = 1, endBar, includeStems, includ
     tracks: restoreProjectTracks(source, stepCount),
   };
   if (isProjectV2(project)) {
+    await loadExternalStems(project, audioProject.tracks, externalStems);
     const sampleRate = wavSampleRate(audioProject);
     Object.assign(audioProject, await prepareProjectRouteAudio(project, audioProject.tracks, sampleRate));
   }
@@ -103,11 +121,11 @@ async function renderRange({ project, startBar = 1, endBar, includeStems, includ
 }
 
 /** Return the master and optional stems as AudioBuffers and WAV Blobs. Bars are one-based and inclusive. */
-export async function renderProject({ project, startBar, endBar, stems = false, wavFormat = 'pcm24' }){
+export async function renderProject({ project, externalStems, startBar, endBar, stems = false, wavFormat = 'pcm24' }){
   if (!['pcm16', 'pcm24', 'float32'].includes(wavFormat)) throw new RangeError('Unknown WAV format');
   const renderedStems = [];
   const { buffer } = await renderRange({
-    project, startBar, endBar, includeStems: stems, wavFormat,
+    project, externalStems, startBar, endBar, includeStems: stems, wavFormat,
     onStem(stem){ renderedStems.push({ ...stem, wav: encodeWav(stem.buffer, wavFormat) }); },
   });
   return { master: { buffer, wav: encodeWav(buffer, wavFormat) }, stems: renderedStems };
@@ -118,10 +136,10 @@ function channels(buffer){
 }
 
 /** Render the requested bars and return the M2-2 analysis report. */
-export async function analyzeProject({ project, startBar, endBar, includeStems = true, includeMasking = false }){
+export async function analyzeProject({ project, externalStems, startBar, endBar, includeStems = true, includeMasking = false }){
   const stems = [];
   const result = await renderRange({
-    project, startBar, endBar, includeStems, includeMasking,
+    project, externalStems, startBar, endBar, includeStems, includeMasking,
     wavFormat: 'pcm24',
     onStem({ buffer, ...stem }){ stems.push({ ...stem, channels: channels(buffer) }); },
   });

@@ -11,6 +11,7 @@ import { readStemArchive } from './stem-archive.mjs';
 import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
 import { measure7BandRmsDbfs } from '../src/audio/analysis/spectrum.js';
 import { ClapBackend } from '../mcp/backends/clap.mjs';
+import { HybridBackend } from '../mcp/backends/hybrid.mjs';
 import { analyzeClapRender } from '../mcp/backends/clap-analysis.mjs';
 import { SessionStore } from '../mcp/session-store.mjs';
 import { createToolHandler } from '../mcp/tools/index.mjs';
@@ -460,4 +461,28 @@ test('v4 maps tempo ramps, meter changes and ordered, interpolated controllers t
   assert.equal(prepareClapRenderV4({ project }).frames, 242.5 * 48000);
   project.transport.initialBpm = 4;
   assert.throws(() => prepareClapRenderV4({ project }), /600 seconds/);
+});
+
+test('hybrid prefers registered IDs, batches dry unity stems and cleans up on failure', async t => {
+  const { mapPath, request } = await fixture(t);
+  const backend = new HybridBackend({ mapPath, command: [process.execPath, mockHost, 'success'] });
+  t.after(() => backend.dispose());
+  const catalog = await backend.patchResolver.search();
+  assert.deepEqual(catalog.filter(s => s.patchId === 'basic-sine').map(s => s.engine), ['clap']);
+  assert.equal(catalog.find(s => s.patchId === 'sfz-grand-piano').engine, 'web');
+  const { project } = request;
+  project.tracks[0].channel.gainDb = -12;
+  project.tracks[0].channel.pan = 1;
+  project.tracks.push({ ...structuredClone(project.tracks[0]), id: 'other' });
+  let path;
+  await assert.rejects(backend.withStems(project, async stems => {
+    assert.equal(stems.length, 2);
+    path = stems[0].path;
+    const wav = await readFile(path);
+    for (const offset of [0, 3]) assert.equal(wav.readIntLE(44 + 2525 * 6 + offset, 3), 2097152);
+    throw new Error('consumer failed');
+  }), /consumer failed/);
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+  await rm(mapPath);
+  assert.equal(await backend.withStems(project, stems => stems.length), 0);
 });
