@@ -1,0 +1,44 @@
+// Source takes and processing are documented in SOURCES.md.
+<control> default_path=samples/
+<global> seq_length=2 amp_veltrack=62 ampeg_release=0.14
+
+<region> sample=40-1-1.flac lokey=40 hikey=42 pitch_keycenter=40 hivel=75 seq_position=1
+<region> sample=40-1-2.flac lokey=40 hikey=42 pitch_keycenter=40 hivel=75 seq_position=2
+<region> sample=40-3-1.flac lokey=40 hikey=42 pitch_keycenter=40 lovel=76 seq_position=1
+<region> sample=40-3-2.flac lokey=40 hikey=42 pitch_keycenter=40 lovel=76 seq_position=2
+<region> sample=45-1-1.flac lokey=43 hikey=47 pitch_keycenter=45 hivel=75 seq_position=1
+<region> sample=45-1-2.flac lokey=43 hikey=47 pitch_keycenter=45 hivel=75 seq_position=2
+<region> sample=45-3-1.flac lokey=43 hikey=47 pitch_keycenter=45 lovel=76 seq_position=1
+<region> sample=45-3-2.flac lokey=43 hikey=47 pitch_keycenter=45 lovel=76 seq_position=2
+<region> sample=49-1-1.flac lokey=48 hikey=51 pitch_keycenter=49 hivel=75 seq_position=1
+<region> sample=49-1-2.flac lokey=48 hikey=51 pitch_keycenter=49 hivel=75 seq_position=2
+<region> sample=49-3-1.flac lokey=48 hikey=51 pitch_keycenter=49 lovel=76 seq_position=1
+<region> sample=49-3-2.flac lokey=48 hikey=51 pitch_keycenter=49 lovel=76 seq_position=2
+<region> sample=53-1-1.flac lokey=52 hikey=55 pitch_keycenter=53 hivel=75 seq_position=1
+<region> sample=53-1-2.flac lokey=52 hikey=55 pitch_keycenter=53 hivel=75 seq_position=2
+<region> sample=53-3-1.flac lokey=52 hikey=55 pitch_keycenter=53 lovel=76 seq_position=1
+<region> sample=53-3-2.flac lokey=52 hikey=55 pitch_keycenter=53 lovel=76 seq_position=2
+<region> sample=57-1-1.flac lokey=56 hikey=59 pitch_keycenter=57 hivel=75 seq_position=1
+<region> sample=57-1-2.flac lokey=56 hikey=59 pitch_keycenter=57 hivel=75 seq_position=2
+<region> sample=57-3-1.flac lokey=56 hikey=59 pitch_keycenter=57 lovel=76 seq_position=1
+<region> sample=57-3-2.flac lokey=56 hikey=59 pitch_keycenter=57 lovel=76 seq_position=2
+<region> sample=61-1-1.flac lokey=60 hikey=63 pitch_keycenter=61 hivel=75 seq_position=1
+<region> sample=61-1-2.flac lokey=60 hikey=63 pitch_keycenter=61 hivel=75 seq_position=2
+<region> sample=61-3-1.flac lokey=60 hikey=63 pitch_keycenter=61 lovel=76 seq_position=1
+<region> sample=61-3-2.flac lokey=60 hikey=63 pitch_keycenter=61 lovel=76 seq_position=2
+<region> sample=65-1-1.flac lokey=64 hikey=67 pitch_keycenter=65 hivel=75 seq_position=1
+<region> sample=65-1-2.flac lokey=64 hikey=67 pitch_keycenter=65 hivel=75 seq_position=2
+<region> sample=65-3-1.flac lokey=64 hikey=67 pitch_keycenter=65 lovel=76 seq_position=1
+<region> sample=65-3-2.flac lokey=64 hikey=67 pitch_keycenter=65 lovel=76 seq_position=2
+<region> sample=69-1-1.flac lokey=68 hikey=71 pitch_keycenter=69 hivel=75 seq_position=1
+<region> sample=69-1-2.flac lokey=68 hikey=71 pitch_keycenter=69 hivel=75 seq_position=2
+<region> sample=69-3-1.flac lokey=68 hikey=71 pitch_keycenter=69 lovel=76 seq_position=1
+<region> sample=69-3-2.flac lokey=68 hikey=71 pitch_keycenter=69 lovel=76 seq_position=2
+<region> sample=73-1-1.flac lokey=72 hikey=74 pitch_keycenter=73 hivel=75 seq_position=1
+<region> sample=73-1-2.flac lokey=72 hikey=74 pitch_keycenter=73 hivel=75 seq_position=2
+<region> sample=73-3-1.flac lokey=72 hikey=74 pitch_keycenter=73 lovel=76 seq_position=1
+<region> sample=73-3-2.flac lokey=72 hikey=74 pitch_keycenter=73 lovel=76 seq_position=2
+<region> sample=76-1-1.flac lokey=75 hikey=79 pitch_keycenter=76 hivel=75 seq_position=1
+<region> sample=76-1-2.flac lokey=75 hikey=79 pitch_keycenter=76 hivel=75 seq_position=2
+<region> sample=76-3-1.flac lokey=75 hikey=79 pitch_keycenter=76 lovel=76 seq_position=1
+<region> sample=76-3-2.flac lokey=75 hikey=79 pitch_keycenter=76 lovel=76 seq_position=2

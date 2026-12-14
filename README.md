@@ -84,6 +84,8 @@ IR v2の `assets` に `kind: "sfz"` の素材を置き、トラックの `instru
 
 - `sfz-grand-piano` は Steinway B の打鍵を2段階の強さで収録しています。[VCSL の出典](assets/instruments/sfz-grand-piano/SOURCES.md)
 - `sfz-electric-bass` は Squier Jazz Bass のクリーンDI録音です。強さ2段階で、それぞれ2テイクを交互に鳴らします。[Karoryfer Samples の出典](assets/instruments/sfz-electric-bass/SOURCES.md)
+- `sfz-acoustic-guitar` はスチール弦の実録ギターです。弱奏と強奏でそれぞれ2テイクを交互に再生します。[Meta Steel Guitar の出典](assets/instruments/sfz-acoustic-guitar/SOURCES.md)
+- `sfz-brass-ensemble` は金管の実録を重ねた2段階の音色です。持続部をクロスフェードしてループします。[VSCO 2 CE の出典](assets/instruments/sfz-brass-ensemble/SOURCES.md)
 - `sfz-strings-ensemble` はチェロ、ヴィオラ、バイオリンのセクション録音を音域ごとに割り当て、長い音符をループで保持します。[VSCO 2 CE の出典](assets/instruments/sfz-strings-ensemble/SOURCES.md)
 
 ブラウザではシンセ／ベーストラックの「楽器プリセット」からSFZやWASM FMを選び、ピアノロールの鍵盤、Web MIDI、または再生ボタンで試聴できます。WASM FMを選ぶと、比率、変調量、アタック、リリースの入力欄が表示されます。「トラックインサート」ではVCAコンプレッサー、トランジェントシェイパー、ダイナミックEQを設定できます。
