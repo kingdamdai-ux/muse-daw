@@ -20,7 +20,7 @@ function exportPlan(request) {
   const extended = t.totalBars > 8 || t.initialBpm !== 120 || t.initialTimeSignature.join('/') !== '4/4' ||
     t.swing || t.tempoMap?.some(p => p.bpm !== 120) || t.timeSignatures?.some(m => m.numerator !== 4 || m.denominator !== 4) ||
     project.tracks.some(track => track.clips.some(clip => Object.values(clip.controllers ?? {}).some(l => l.points.length)));
-  if (!extended) return prepareClapRender(request);
+  if (!extended) return prepareClapRender({ ...request, bindCatalog: true });
   if (format !== 'wav24_48k' || startBar !== 1 || (endBar !== undefined && endBar !== t.totalBars)) {
     throw new Error('CLAP render requires wav24_48k and the full song');
   }

@@ -3,6 +3,25 @@ import {
 } from './constants.js';
 
 const waveforms = ['sine', 'triangle', 'square', 'sawtooth'];
+// Browser voicings only. Native instruments are resolved by the local backend.
+export const synthFallbacks = {
+  'synth-bass': ['bass', 'Synth Bass'],
+  'synth-sub-bass': ['bass', 'Sub Bass', 'basic-sine'],
+  'synth-pluck-bass': ['bass', 'Pluck Bass', 'clean-electric-guitar', { cutoff: 1600, release: 55 }],
+  'synth-chords': ['chords', 'Saw Chords', 'basic-sawtooth', { unison: true, detune: 10 }],
+  'synth-poly': ['polysynth', 'FM Poly', 'electric-piano', { unison: true, cutoff: 6500 }],
+  'synth-stab': ['polysynth', 'Fast Stab', 'acoustic-guitar', { release: 45 }],
+  'synth-lead': ['lead', 'Soft Lead', 'basic-triangle', { unison: true }],
+  'synth-bright-lead': ['lead', 'Bright Lead', 'basic-square', { unison: true, detune: 8 }],
+  'synth-mono-lead': ['lead', 'Mono Lead', 'basic-square'],
+  'synth-pad': ['pad', 'Bell Pad', 'strings-ensemble', { attack: 90, unison: true }],
+  'synth-warm-pad': ['pad', 'Warm Pad', 'strings-ensemble', { attack: 180, cutoff: 2300, unison: true }],
+  'synth-choir': ['pad', 'Choir', 'strings-ensemble', { attack: 140, vibratoDepth: 14, unison: true }],
+  'synth-pluck': ['pluck', 'Bell Pluck', 'electric-piano', { attack: 2, release: 70 }],
+  'synth-arp': ['seq', 'Short Pluck', 'clean-electric-guitar', { attack: 1, release: 35 }],
+  'synth-epiano': ['keys', 'Electric Keys', 'electric-piano'],
+  'synth-brass': ['brass', 'Synth Brass', 'orchestral-brass'],
+};
 export const routeAPatches = [
   { patchId: 'openair-patrington', kind: 'ir', category: 'reverb', name: "St Patrick’s Church, Patrington",
     asset: { kind: 'audio-ir', uri: 'assets/ir/openair-patrington/ortf_s1r1.wav' } },
@@ -31,7 +50,9 @@ export const routeAPatches = [
       { id: 'open-hihat', label: 'Open Hi-Hat', pitch: 46 },
     ],
     asset: { kind: 'sfz', uri: 'assets/instruments/sfz-acoustic-kit/instrument.sfz' } },
-  { patchId: 'synth-bass', kind: 'instrument', category: 'bass', name: 'Synth Bass' },
+  ...Object.entries(synthFallbacks).map(([patchId, [category, name]]) => ({
+    patchId, kind: 'instrument', category, name,
+  })),
   ...waveforms.map(waveform => ({
     patchId: `basic-${waveform}`, kind: 'instrument', category: 'synth', name: `${waveform} Synth`,
     parameters: { waveform: { enum: waveforms }, octave: { enum: [-1, 0, 1] } },

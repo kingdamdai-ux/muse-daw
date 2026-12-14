@@ -4,6 +4,7 @@ import {
   WIND_CONTROLS, WIND_DEFAULTS, WIND_PRESETS, emptyDrums, normalizeEq,
 } from './constants.js';
 import { v1TickToV2, v2TickToV1 } from './timeline.js';
+import { synthFallbacks } from './patch-catalog.js';
 import { PROJECT_V2_SCHEMA, createEmptyProjectV2, dbToLinear, linearToDb, validateProjectV2 } from './schema-v2.js';
 
 const BAR = v1TickToV2(TICKS_PER_BAR);
@@ -422,6 +423,12 @@ function legacyInstrument(instrument, type){
 
 function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset){
   const type = legacyType(track);
+  const instrument = { ...track.instrument };
+  if (type === 'synth' && Object.hasOwn(synthFallbacks, instrument.patchId)){
+    const [, , patchId, params] = synthFallbacks[instrument.patchId];
+    instrument.patchId = patchId;
+    instrument.params = { ...params, ...instrument.params };
+  }
   const lastTick = steps * STEP;
   const notes = fromNotes(track.clips, lastTick);
   if (type === 'sample'){
@@ -432,7 +439,7 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
     }
   }
   const result = { type, name: track.name.slice(0, 80).trim() || TRACK_NAMES[type],
-    quality: trackQuality(track.instrument.params ?? {}, type), ...legacyChannel(track.channel, busIds) };
+    quality: trackQuality(instrument.params ?? {}, type), ...legacyChannel(track.channel, busIds) };
   if (folders.has(track.outputBusId)) result.folderId = folders.get(track.outputBusId);
   if (track.automation) result.automation = fromAutomation(track.automation, lastTick);
   const sidechain = track.channel.sidechain;
@@ -447,7 +454,7 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   if (type === 'sample') return { ...result, ...legacySample(track, notes, doc.assets ?? {}, resolveAudioAsset) };
   const events = Object.fromEntries(notes.map(note => [`${note.pitch}:${note.tick}`, note]));
   return {
-    ...result, ...legacyInstrument(track.instrument, type), notes: Object.keys(events),
+    ...result, ...legacyInstrument(instrument, type), notes: Object.keys(events),
     velocities: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, note.velocity])),
     noteLengths: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, Math.min(note.duration, steps * TICKS_PER_STEP)])),
     midiAutomation: fromControllers(track.clips, lastTick),

@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { PatchResolver } from './backend-interface.mjs';
-import { referencePatch, surgeIds } from './clap-render.mjs';
+import { referencePatch, validPatchId } from './clap-render.mjs';
 
 export const surgeId = 'org.surge-synth-team.surge-xt';
 
@@ -59,7 +59,7 @@ export class ClapPatchResolver extends PatchResolver {
     for (const entry of entries) {
       const { patchId, pluginId, name, category, preset } = entry ?? {};
       const validPatch = patchId === referencePatch ? preset === undefined && pluginId !== surgeId :
-        surgeIds.includes(patchId) && pluginId === surgeId && validFile(preset, '.fxp') &&
+        validPatchId(patchId) && (pluginId === surgeId ? validFile(preset, '.fxp') : preset === undefined) &&
         [name, category].every(value => typeof value === 'string' && value.trim() && !/[\\/:\x00-\x1f]/.test(value));
       if (!validPatch || !validFile(entry, '.clap') || typeof pluginId !== 'string' || !pluginId.trim() ||
           pluginId.includes('\0')) throw new Error('Invalid CLAP patch map entry');
@@ -106,6 +106,7 @@ export class ClapPatchResolver extends PatchResolver {
     }
     if (outputPath !== undefined) await this.checkOutputPath(outputPath, first.path, executable, entries);
     const plugin = { ...await verify(first, 'plugin'), pluginId: first.pluginId };
+    if (plan.version === 3 && !first.preset) plan.version = 2;
     if (plan.version >= 3 && first.preset) {
       const presets = new Map();
       for (const [index, entry] of tracks.entries()) {

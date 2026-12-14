@@ -526,3 +526,29 @@ test('the UI-free runner renders a 20-bar IR v2 and analyzes its final bar', asy
   assert.deepEqual(result.noStems, []);
   assert.deepEqual(runtimeErrors, []);
 });
+
+test('all sixteen synth IDs have audible browser fallbacks without a native map', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const levels = await page.evaluate(async () => {
+    const { synthFallbacks } = await import('../src/core/patch-catalog.js');
+    const { createEmptyProjectV2 } = await import('../src/core/schema-v2.js');
+    const project = createEmptyProjectV2({ initialBpm: 240, totalBars: 1 });
+    for (const patchId of Object.keys(synthFallbacks)) project.tracks.push({
+      id: patchId, name: patchId, kind: 'instrument', instrument: { patchId },
+      channel: { gainDb: -24, pan: 0, mute: false, solo: false },
+      clips: [{ id: 'c-' + patchId, startTick: 0, durationTicks: 3840,
+        notes: [{ tick: 0, duration: 1920, pitch: 60, velocity: 96 }] }],
+    });
+    const report = await window.__MUSE_HEADLESS__.analyzeProject({ project, includeStems: true });
+    return report.stems.map(s => s.integratedLufs);
+  });
+  assert.equal(levels.length, 16);
+  assert.ok(levels.every(Number.isFinite));
+  assert.ok(new Set(levels).size >= 10);
+});
