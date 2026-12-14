@@ -10,18 +10,31 @@ export class WebHeadlessBackend extends AudioBackendAdapter {
   #browser;
   #page;
   #stemFiles = new Map();
+  #owners = new Map();
 
   async withStems(stems, consume) {
     const urls = [];
     try {
-      for (const { trackId, path } of stems) {
-        const url = '/__muse_stems/' + randomUUID() + '.wav';
+      for (const { trackId, path, key } of stems) {
+        const url = '/__muse_stems/' + (typeof key === 'string' && /^[a-f0-9]{64}$/.test(key) ? key : randomUUID()) + '.wav';
+        const owners = this.#owners.get(url) ?? new Set();
+        const owner = { path };
+        owners.add(owner);
+        this.#owners.set(url, owners);
         this.#stemFiles.set(url, path);
-        urls.push([trackId, url]);
+        urls.push([trackId, url, owner]);
       }
       return await consume(Object.fromEntries(urls));
     } finally {
-      for (const [, url] of urls) this.#stemFiles.delete(url);
+      for (const [, url, owner] of urls) {
+        const owners = this.#owners.get(url);
+        owners.delete(owner);
+        if (owners.size) this.#stemFiles.set(url, owners.values().next().value.path);
+        else {
+          this.#owners.delete(url);
+          this.#stemFiles.delete(url);
+        }
+      }
     }
   }
 

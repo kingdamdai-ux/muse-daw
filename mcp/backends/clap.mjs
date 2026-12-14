@@ -92,7 +92,7 @@ export class ClapBackend extends AudioBackendAdapter {
             const key = stemKey(host, plugin, plan, input);
             const path = join(folder, 'cached-' + index + '.wav');
             if (await cache.acquire(key, path, plan)) {
-              all.set(track.id, { trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
+              all.set(track.id, { key, trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
             } else if (keys.includes(key)) {
               aliases.push({ index: keys.indexOf(key), track, path });
             } else {
@@ -107,11 +107,11 @@ export class ClapBackend extends AudioBackendAdapter {
             plugin, join(folder, 'unused.wav'), folder);
           for (const [index, stem] of stems.entries()) {
             await cache.put(keys[index], stem.path, plan);
-            all.set(stem.trackId, stem);
+            all.set(stem.trackId, { ...stem, key: keys[index] });
           }
           for (const { index, track, path } of aliases) {
             await retainStem(stems[index].path, path);
-            all.set(track.id, { trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
+            all.set(track.id, { key: keys[index], trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
           }
         }
         return await consume(project.tracks.flatMap(t => all.has(t.id) ? [all.get(t.id)] : []));

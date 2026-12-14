@@ -531,6 +531,7 @@ test('hybrid splits by binary and recombines stems in project order', async t =>
   await backend.withStems(project, stems => {
     assert.deepEqual(stems.map(s => s.trackId), project.tracks.map(t => t.id));
     assert.equal(new Set(stems.map(s => s.path)).size, 10);
+    for (const stem of stems) assert.match(stem.key, /^[a-f0-9]{64}$/);
   });
 });
 

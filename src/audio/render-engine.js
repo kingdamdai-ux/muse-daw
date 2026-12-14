@@ -760,6 +760,11 @@ function usesMasterBus(project, routing){
   return routing === 'mix' || (routing === 'stem' && project.mastering?.applyToStems === true);
 }
 
+function needsSend(tracks, key){
+  return tracks.some(track => track[key] > 0 || track.automation?.[key]?.some(point =>
+    point.value > 0 || point.handles?.some(handle => handle.value > 0)));
+}
+
 function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = false, renderPlugins = null, hooks = {}){
   const masking = routing === 'masking';
   const instrumentPlayers = new Map();
@@ -844,12 +849,15 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   damp.Q.value = -3.0103;
   var delayWet = c.createGain();
   var legacyDelayWet = c.createGain();
-  delayInput.connect(delay);
-  delay.connect(damp); damp.connect(fb); fb.connect(delay);
-  damp.connect(delayWet); delayWet.connect(mix);
-  delay.connect(legacyDelayWet); legacyDelayWet.connect(mix);
+  if (withMeters || (!masking && needsSend(project.tracks, 'delaySend'))){
+    delayInput.connect(delay);
+    delay.connect(damp); damp.connect(fb); fb.connect(delay);
+    damp.connect(delayWet); delayWet.connect(mix);
+    delay.connect(legacyDelayWet); legacyDelayWet.connect(mix);
+  }
 
-  var verb = project.fdnReverb && !masking
+  const useVerb = withMeters || (!masking && needsSend(project.tracks, 'reverbSend'));
+  var verb = useVerb && project.fdnReverb
     ? createRouteEffectNode(c, project.fdnReverb, reportRouteEffectError)
     : c.createConvolver();
   var reverbPreset;
@@ -1240,7 +1248,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       reverbPreset = undefined;
       loadedFdn = fdn;
     }
-    if (!fdn && (reverbPreset !== project.reverbPreset || loadedImpulse !== routeAudio.reverbImpulse)){
+    if (useVerb && !fdn && (reverbPreset !== project.reverbPreset || loadedImpulse !== routeAudio.reverbImpulse)){
       reverbPreset = project.reverbPreset;
       loadedImpulse = routeAudio.reverbImpulse;
       verb.buffer = loadedImpulse ?? impulseResponse(c, reverbPreset);
@@ -2785,7 +2793,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
-  const routeEffectsReady = (routing === 'mix' && audioProject.busEffects?.size > 0) || (routing !== 'masking' && !!audioProject.fdnReverb) ||
+  const routeEffectsReady = (routing === 'mix' && audioProject.busEffects?.size > 0) || (routing !== 'masking' && audioProject.fdnReverb && needsSend(audioProject.tracks, 'reverbSend')) ||
     audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
   if (routeEffectsReady) await loadRouteEffects(off);
   for (const track of audioProject.tracks) {

@@ -10,7 +10,7 @@ export const EXPORT_DIAGNOSIS = {
   minimumGapSeconds: 0.5,
 };
 
-export async function inspectExportAudio(buffer, arrangementSeconds, track = null){
+export async function inspectExportAudio(buffer, arrangementSeconds, track = null, { yieldToUi = false } = {}){
   var isMix = track === null;
   var rate = buffer.sampleRate;
   var arrangementEnd = Math.min(buffer.length, Math.round(arrangementSeconds * rate));
@@ -63,7 +63,7 @@ export async function inspectExportAudio(buffer, arrangementSeconds, track = nul
     }
     hasSignal ||= peak > EXPORT_DIAGNOSIS.silence;
     first = end;
-    if (windowIndex % 10 === 9) await new Promise(resolve => setTimeout(resolve, 0));
+    if (yieldToUi && windowIndex % 10 === 9) await new Promise(resolve => setTimeout(resolve, 0));
   }
   var dc = Math.max(...totals.map(sum => Math.abs(sum / buffer.length)));
   if (dc >= EXPORT_DIAGNOSIS.dc) record('dc', 0, buffer.length, dc);

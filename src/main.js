@@ -10373,13 +10373,13 @@ function openAudioExport(stems, section = null){
       var mixDuration = wavDuration(project, mixTracks, range);
       report.textContent = 'マスター出力を診断しています…';
       var mix = await renderWav(project, mixTracks, mixDuration, 'mix', range, mixTracks, renderPlugins, true);
-      var findings = await inspectExportAudio(mix, arrangement);
+      var findings = await inspectExportAudio(mix, arrangement, null, { yieldToUi: true });
       if (stems) mix = null;
       var stemDuration = stems ? wavDuration(project, tracks) : mixDuration;
       for (var track of tracks){
         report.textContent = '診断中（' + track.name + '）…';
         var trackAudio = await renderWav(project, [track], stemDuration, 'stem', range, tracks, renderPlugins, true);
-        var trackFindings = await inspectExportAudio(trackAudio, arrangement, track.name);
+        var trackFindings = await inspectExportAudio(trackAudio, arrangement, track.name, { yieldToUi: true });
         findings.push(...trackFindings);
         trackAudio = null;
       }

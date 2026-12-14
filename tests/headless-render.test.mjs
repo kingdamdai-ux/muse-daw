@@ -800,3 +800,53 @@ test('acoustic GM kit plays all keys, alternates snare takes, tunes toms and cho
   assert.ok(result.takes.every(r => r > 0.1));
   assert.ok(result.snare[0] < result.snare[1] && result.snare[1] < result.snare[2]);
 });
+
+test('content-addressed stems decode once, share length and reuse master only at matching rates', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const url = '/__muse_stems/' + 'a'.repeat(64) + '.wav';
+  const server = createDevServer(undefined, { stemFiles: new Map([[url, 'assets/instruments/sfz-demo/soft.wav']]) });
+  let gets = 0;
+  server.on('request', req => { if (req.url === url) gets++; });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2({ totalBars: 1 });
+  project.buses = [{ id: 'reverb', name: 'Room', kind: 'aux', gainDb: -3, pan: 0,
+    inserts: [{ id: 'ir', type: 'reverb', preset: 'openair-patrington', enabled: true }] }];
+  for (const id of ['wet', 'dry']) project.tracks.push({
+    id, name: id, kind: 'instrument', instrument: { patchId: 'synth-pad' }, clips: [],
+    channel: { gainDb: -6, pan: 0, mute: false, solo: false,
+      sends: id === 'wet' ? [{ busId: 'reverb', gainDb: -3 }] : [] },
+  });
+  const options = { project, externalStems: { wet: url, dry: url }, includeStems: false };
+  const analyze = () => page.evaluate(args => window.__MUSE_HEADLESS__.analyzeProject(args), options);
+  const first = await analyze();
+  assert.equal(gets, 1);
+  assert.deepEqual(await analyze(), first);
+  assert.equal(gets, 1);
+  const result = await page.evaluate(async args => {
+    const { renderProject } = window.__MUSE_HEADLESS__;
+    const { stems } = await renderProject({ ...args, stems: true });
+    let renders = 0;
+    const proto = OfflineAudioContext.prototype;
+    const start = proto.startRendering;
+    proto.startRendering = function(){ renders++; return start.call(this); };
+    const master = async wavFormat => (await renderProject({ ...args, wavFormat })).master.buffer;
+    const a = await master('pcm24'), b = await master('pcm24');
+    const c = await master('pcm16'), d = await master('float32');
+    const same = (x, y) => [0, 1].every(i => x.getChannelData(i).every((v, j) => Object.is(v, y.getChannelData(i)[j])));
+    args.project.tracks[0].channel.gainDb = -18;
+    const changed = await master('pcm16');
+    return { renders, rates: [a.sampleRate, c.sampleRate], identical: same(a, b) && same(c, d) && !same(c, changed),
+      frames: stems.map(s => s.buffer.length),
+      tails: stems.map(s => s.buffer.getChannelData(0).subarray(48000).some(v => Math.abs(v) > 1e-7)) };
+  }, options);
+  assert.equal(result.frames[0], result.frames[1]);
+  assert.deepEqual(result.tails, [true, false]);
+  assert.equal(result.renders, 2);
+  assert.equal(result.identical, true);
+  assert.deepEqual(result.rates, [48000, 44100]);
+  assert.equal(gets, 1);
+});

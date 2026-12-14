@@ -36,6 +36,37 @@ export async function toLegacyProject(project){
   });
 }
 
+const stemUrl = /^\/__muse_stems\/[a-f0-9]{64}\.wav$/;
+const decoded = new Map();
+const pending = new Map();
+let decodedBytes = 0;
+const sizeOf = buffer => buffer.length * buffer.numberOfChannels * 4;
+
+async function cachedDecode(url, load){
+  const hit = decoded.get(url);
+  if (hit){
+    decoded.delete(url);
+    decoded.set(url, hit);
+    return hit;
+  }
+  if (pending.has(url)) return pending.get(url);
+  const job = load();
+  pending.set(url, job);
+  try {
+    const buffer = await job;
+    decoded.set(url, buffer);
+    decodedBytes += sizeOf(buffer);
+    while (decodedBytes > 256 * 1024 * 1024){
+      const [key, oldest] = decoded.entries().next().value;
+      decoded.delete(key);
+      decodedBytes -= sizeOf(oldest);
+    }
+    return buffer;
+  } finally {
+    pending.delete(url);
+  }
+}
+
 export async function loadExternalStems(project, tracks, externalStems){
   if (!externalStems) return;
   let decoder;
@@ -46,14 +77,20 @@ export async function loadExternalStems(project, tracks, externalStems){
       tracks[index].externalStemBuffer = source;
       return;
     }
-    const response = await fetch(source, { redirect: 'error' });
-    if (!response.ok) throw new Error('Cannot load external stem: ' + id);
-    decoder ??= new OfflineAudioContext(2, 1, 48000);
-    tracks[index].externalStemBuffer = await decoder.decodeAudioData(await response.arrayBuffer());
+    const load = async () => {
+      const response = await fetch(source, { redirect: 'error' });
+      if (!response.ok) throw new Error('Cannot load external stem: ' + id);
+      decoder ??= new OfflineAudioContext(2, 1, 48000);
+      return decoder.decodeAudioData(await response.arrayBuffer());
+    };
+    tracks[index].externalStemBuffer = await (stemUrl.test(source) ? cachedDecode(source, load) : load());
   }));
 }
 
 async function renderRange({ project, externalStems, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
+  const key = await masterKey(project, externalStems, startBar, endBar, wavFormat);
+  const hit = key && lastMaster?.key === key ? lastMaster : null;
+  if (hit && !includeStems && !includeMasking) return { ...hit, buffer: copyMaster(hit.buffer) };
   const source = await toLegacyProject(project);
   const stepCount = source?.stepCount ?? DEFAULT_STEPS;
   if (!Number.isInteger(stepCount) || stepCount < 1 || !Number.isFinite(source?.bpm) || source.bpm <= 0){
@@ -84,7 +121,9 @@ async function renderRange({ project, externalStems, startBar = 1, endBar, inclu
   const range = firstStep === 0 && endStep === stepCount ? null : { start: firstStep, end: endStep - 1 };
   const arrangementSeconds = secondsBetweenTicks(audioProject, firstStep * TICKS_PER_STEP, endStep * TICKS_PER_STEP);
   const tracks = audibleTracks(audioProject);
-  const buffer = await renderWav(audioProject, tracks, wavDuration(audioProject, tracks, range), 'mix', range);
+  const buffer = hit ? copyMaster(hit.buffer)
+    : await renderWav(audioProject, tracks, wavDuration(audioProject, tracks, range), 'mix', range);
+  if (!hit) lastMaster = key ? { key, buffer: copyMaster(buffer), startBar, endBar, arrangementSeconds } : null;
   if (includeStems){
     const selected = stemTracks(audioProject);
     const duration = wavDuration(audioProject, selected, range);
@@ -118,6 +157,25 @@ async function renderRange({ project, externalStems, startBar = 1, endBar, inclu
     masking = analysis.report();
   }
   return { buffer, startBar, endBar, arrangementSeconds, masking };
+}
+
+let lastMaster;
+
+async function masterKey(project, externalStems, startBar, endBar, wavFormat){
+  const sources = Object.entries(externalStems ?? {});
+  if (sources.some(([, url]) => typeof url !== 'string' || !stemUrl.test(url))) return null;
+  const json = JSON.stringify([project, sources, startBar, endBar, wavSampleRate({ wavFormat })]);
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(json));
+  return String.fromCharCode(...new Uint8Array(digest));
+}
+
+// Callers can edit the returned PCM. Keep the cached copy private.
+function copyMaster(source){
+  const { numberOfChannels, length, sampleRate } = source;
+  const result = new AudioBuffer({ numberOfChannels, length, sampleRate });
+  for (let i = 0; i < numberOfChannels; i++) result.copyToChannel(source.getChannelData(i), i);
+  return result;
 }
 
 /** Return the master and optional stems as AudioBuffers and WAV Blobs. Bars are one-based and inclusive. */
