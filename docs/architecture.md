@@ -111,13 +111,21 @@ muse-daw/
 
 ---
 
-## 4. 段階的ロードマップ（Milestone 1〜6）
+## 4. 段階的ロードマップ（Milestone 1〜8）
 
-- **Milestone 1（現在）**: ヘッドレス音響回帰テスト基盤構築 ＋ CSS / `src/core` / `src/audio`（解析・マスタリングDSP・波形生成）の第一段階 ES Modules 分離
+- **Milestone 1**: ヘッドレス音響回帰テスト基盤構築 ＋ CSS / `src/core` / `src/audio`（解析・マスタリングDSP・波形生成）の第一段階 ES Modules 分離
 - **Milestone 2**: `MuseProject IR v2`（960 PPQN）マイグレータ実装 ＋ `src/audio` グラフ完全分離 ＋ `muse-daw-mcp` サーバー MVP（作曲・ミックス・レンダリング・客観音響解析ループ）
 - **Milestone 3**: SFZ マルチサンプル音源エンジン（ベロシティレイヤー・ラウンドロビン・リリース・チョークグループ）・実録ドラム＆実録 IR パック・WASM シンセ統合
 - **Milestone 4**: AudioWorklet / WASM による商用クラス DSP（アナログモデリング系コンプ、トランジェントシェイパー、FDN アルゴリズムリバーブ、ダイナミック EQ、時間窓ベースの精密マスキング解析）
 - **Milestone 5**: Route B ネイティブレンダリングバックエンド（CLAP / VST3 ホストまたは DAW ブリッジ）の接続
   - [M5B の設計案](codex/milestone-5b-design.md) では、Windows で CLAP 音源1個を使い、IR v2 から 24-bit WAV を書き出す手順と合格条件を定める。
-- **[Milestone 7](codex/milestone-7-commercial.md)** でマクロ、複数CLAP、ステム再利用、グループDSP、10ピースキットとRymer実測IR、セクション解析を「Glass Skyline」に統合。
 - **[Milestone 6](codex/milestone-6-hybrid.md)** で CLAP 通信v4、16音色と代替音源、ハイブリッドミックス、実音プレビュー、実曲デモを追加。
+- **[Milestone 7](codex/milestone-7-commercial.md)** でマクロ、複数CLAP、ステム再利用、グループDSP、10ピースキットとRymer実測IR、セクション解析を「Glass Skyline」に統合。
+- **[Milestone 8](codex/milestone-8-studio.md)** で Web Audio 高速化、CLAP 検査・汎用登録とマクロラベル公開、`detuneCents`、実録アコギ＆ブラス SFZ、`audio_clip_write`、マスター8バンドEQ、小節/拍診断を「Velvet Meridian」に統合。
+
+## Milestone 8 の経路
+
+- `npm run clap:register` は別プロセスのホストで音源を検査します。初期化時のIDとプリセット読込後の名前を対応付け、ローカルマップから割当済みマクロのラベルと初期値を公開します。`detuneCents` はCLAP v5のノート表現、SFZの再生速度、FMとシンセの周波数に反映します。
+- 外部ステムと録音は内容に対応するURLで配信し、デコード済みPCMを256 MiBのLRUで共有します。直近のマスターは入力、区間、サンプルレートが同じときに再利用します。無送信のオフライン経路では空間処理を省き、ステムの長さは全体で決めます。
+- `audio_clip_write` の実パスはMCPセッションで保持します。IR v2には相対パスまたは論理URIを保存します。Web Audio側で区間とフェードを計算し、通常のトラック入力からDSPとバスへ送ります。
+- マスターEQは音質処理の後、コンプレッサーとリミッターの前に置きます。解析ではテンポの積分を逆算し、`findings` に小節・拍を付けます。[M8の仕様](codex/milestone-8-studio.md)に沿った `npm run demo:meridian` はアコギとブラスを含む6種類の実録SFZを使います。

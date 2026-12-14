@@ -7,6 +7,7 @@ import { registerSurge } from '../tools/native/register-surge.mjs';
 import { HybridBackend } from '../mcp/backends/hybrid.mjs';
 import { SessionStore } from '../mcp/session-store.mjs';
 import { createToolHandler } from '../mcp/tools/index.mjs';
+import { createVelvetMeridian } from '../tools/native/velvet-meridian.mjs';
 import { createGlassSkyline } from '../tools/native/glass-skyline.mjs';
 import { createMidnightCircuit } from '../tools/native/midnight-circuit.mjs';
 import { validateProjectV2 } from '../src/core/schema-v2.js';
@@ -147,4 +148,51 @@ test('Glass Skyline: ten portable parts, section lift and one native batch throu
     for (const [i, stem] of report.stems.entries()) {
       measure(stems.get((i + 1) + '_' + stem.name + '.wav'), frames, stem);
     }
+  });
+
+test('Velvet Meridian: 24 bars of acoustic, CLAP and recorded audio through one hybrid session',
+  { timeout: 1200000 }, async t => {
+    const local = await mkdtemp(join(tmpdir(), 'Muse M8 '));
+    const backend = new HybridBackend({ mapPath: await registerSurge(local) });
+    t.after(async () => {
+      await backend.dispose();
+      await rm(local, { recursive: true, force: true });
+    });
+    const dir = process.env.MUSE_MERIDIAN_TEST_OUTPUT || join(local, 'mix');
+    const call = createToolHandler(new SessionStore(), backend);
+    const report = await createVelvetMeridian(call, dir);
+    const read = suffix => readFile(join(dir, 'Velvet-Meridian' + suffix));
+    const doc = validateProjectV2(JSON.parse(await read('.muse.json')));
+    const { master, sections, stems } = report;
+    const lift = sections.find(s => s.id === 'chorus').integratedLufs - sections.find(s => s.id === 'verse').integratedLufs;
+    const stats = backend.cacheStats();
+    t.diagnostic(JSON.stringify({ lift, lufs: master.integratedLufs, peak: master.truePeakDbtp, stats }));
+    assert.equal(doc.transport.initialBpm, 118);
+    assert.equal(doc.transport.totalBars, 24);
+    assert.deepEqual(sections.map(s => s.startBar), [1, 5, 13, 17]);
+    assert.ok(doc.master.eq.enabled && doc.master.maximizer.enabled);
+    assert.equal(doc.tracks.filter(t => t.instrument.patchId.startsWith('sfz-')).length, 6);
+    assert.ok(doc.tracks.some(t => t.automation?.macro1));
+    assert.ok(doc.tracks.some(t => t.clips.some(c => c.notes?.some(n => n.detuneCents))));
+    const [fx] = doc.tracks.find(t => t.kind === 'audio').clips;
+    assert.equal(fx.startTick, 14 * 3840);
+    assert.match(doc.assets[fx.audioAssetId].uri, /^muse-asset:\/\/[a-f0-9]{64}\.wav$/);
+    assert.doesNotMatch(JSON.stringify(doc), /bindings|sha256|pluginId|__muse_|file:|[a-z]:[\\\/](?!\/)|\/tmp\/|base64/i);
+    assert.ok(lift > 2 && Math.abs(master.integratedLufs + 13) <= 1 && master.truePeakDbtp <= -0.95);
+    assert.equal(stems.length, doc.tracks.length);
+    assert.ok(stems.every(s => Number.isFinite(s.integratedLufs)));
+    assert.equal(stats.hostRuns, 1);
+    assert.equal(stats.misses, 2);
+    assert.ok(stats.hits >= 12);
+    assert.ok(backend.masterReuseCount >= 2);
+    assert.equal((await read('.flac')).toString('ascii', 0, 4), 'fLaC');
+    const wav = await read('.wav');
+    assert.equal(wav.readUInt16LE(34), 24);
+    const archive = readStemArchive(await read('-stems.zip'));
+    assert.equal(archive.size, stems.length);
+    for (const stem of archive.values()) {
+      assert.equal(stem.length, wav.length);
+      assert.ok(stem.subarray(44).some(v => v));
+    }
+    assert.ok(Number.isFinite(JSON.parse(await read('-comparison.json')).delta.integratedLufs));
   });

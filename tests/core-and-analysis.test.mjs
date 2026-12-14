@@ -17,6 +17,8 @@ import {
   tempoAtTick,
   secondsBetweenTicks,
 } from '../src/core/timeline.js';
+import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
+import { buildMixAnalysisReport } from '../src/audio/analysis/report.js';
 import { LoudnessMeter } from '../src/audio/analysis/loudness.js';
 import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
 
@@ -147,4 +149,28 @@ test('LRA uses gated 3 s windows with 100 ms hops and a separate relative thresh
   // Fewer than 10% of retained windows straddle the level change.
   const gated = range(70, -55);
   assert.ok(Number.isFinite(gated) && gated < 0.01);
+});
+
+test('locates master and stem peaks on beat four after a meter change and a linear tempo ramp', async () => {
+  const project = createEmptyProjectV2({ totalBars: 4 });
+  const sampleRate = 48000;
+  project.transport.timeSignatures = [{ bar: 2, numerator: 3, denominator: 4 }, { bar: 3, numerator: 4, denominator: 4 }];
+  project.transport.tempoMap = [{ tick: 3840, bpm: 96, curve: 'linear' }, { tick: 10560, bpm: 140 }];
+  const frame = tick => Math.round(secondsBetweenTicks(project, 3840, tick) * sampleRate);
+  const signal = new Float32Array(frame(10560));
+  signal[frame(9600)] = 1.25;
+  const { master, stems } = await buildMixAnalysisReport({ project, sampleRate, startBar: 2, endBar: 3,
+    masterChannels: [signal], stems: [{ trackId: 'hit', name: 'Hit', channels: [signal] }] });
+  for (const { findings } of [master, stems[0]]) {
+    const peak = findings.find(f => f.kind === 'peak');
+    assert.equal(peak.peakFrame, frame(9600));
+    assert.equal(peak.peakBar, 3);
+    assert.equal(peak.peakBeat, 4);
+    assert.equal(peak.startBar, 3);
+    assert.equal(peak.endBar, 3);
+    assert.ok(peak.startBeat >= 3 && peak.startBeat <= 4);
+    assert.equal(peak.valueDb, 20 * Math.log10(1.25));
+  }
+  const silence = master.findings.find(f => f.kind === 'silence');
+  assert.deepEqual([silence.startBar, silence.startBeat], [2, 1]);
 });

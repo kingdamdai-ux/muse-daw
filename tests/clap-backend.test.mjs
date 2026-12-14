@@ -296,6 +296,7 @@ test('CLAP measures inclusive bars after rendering sustained notes from the prev
   assert.ok(Math.abs(master.rmsDbfs - 20 * Math.log10(0.25 / Math.sqrt(8))) < 1e-5);
   const silence = master.findings.find(f => f.kind === 'silence');
   assert.equal(silence.first, 24000);
+  assert.deepEqual([silence.startBar, silence.startBeat, silence.endBar], [2, 2, 2]);
   assert.equal(silence.end, 96000);
   const last = await adapter.analyzeMix({ project, startBar: 3 });
   assert.equal(last.master.rmsDbfs, -Infinity);
@@ -399,7 +400,7 @@ test('CLAP bar reports match the same PCM in each exported stem, including susta
     const { integratedLufs, truePeakDbtp, crestFactorDb } = measureObjectiveAudioMetrics(channels, 48000);
     assert.ok(Number.isFinite(integratedLufs));
     const { id, name, role } = project.tracks[i];
-    assert.deepEqual(stem, { trackId: id, name, role, integratedLufs, truePeakDbtp, crestFactorDb,
+    assert.deepEqual(stem, { trackId: id, name, role, integratedLufs, truePeakDbtp, crestFactorDb, findings: [],
       bandRmsDbfs: measure7BandRmsDbfs(channels, 48000) });
   }
   assert.deepEqual(project, original);

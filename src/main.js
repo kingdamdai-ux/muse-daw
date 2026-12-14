@@ -2,7 +2,8 @@ import { encodeFlac, encodeMp3 } from './audio/export-codecs.js';
 import { finishZip, zipEntry } from './audio/stem-zip.js';
 import { loadExternalStems, toLegacyProject } from './audio/project-render.js';
 import { isProjectV2 } from './core/migrate-v1.js';
-import { linearToDb, validateProjectV2 } from './core/schema-v2.js';
+import { projectV2Rules } from './core/schema-v2-rules.js';
+import { linearToDb, validateProjectV2, validateSchema } from './core/schema-v2.js';
 import { exportBrowserProjectV2, keepBrowserRouteSettings, projectV2Projection } from './ui/project-v2.js';
 import { connectBrowserPreview } from './ui/live-sync.js';
 import { browserRouteProject, hasRouteAudio, prepareProjectRouteAudio } from './audio/route-project.js';
@@ -6686,6 +6687,7 @@ function projectSnapshot(project = state, clone = structuredClone){
     reverbPreset: project.reverbPreset, reverbMix: project.reverbMix, reverbEnabled: project.reverbEnabled,
     compressor: Object.assign({}, project.compressor),
     mastering: clone(project.mastering),
+    ...(project.masterEq && { masterEq: clone(project.masterEq) }),
     limiter: Object.assign({}, project.limiter),
     chorus: Object.assign({}, project.chorus),
     tracks: project.tracks.map(function(track){
@@ -8060,6 +8062,7 @@ function validateMasterMix(project){
       (project.reverbEnabled !== undefined && typeof project.reverbEnabled !== 'boolean')){
     throw new Error('テンポ、スウィング、またはエフェクト設定が不正です。');
   }
+  if (project.masterEq !== undefined) validateSchema(project.masterEq, projectV2Rules.properties.master.properties.eq, 'masterEq');
   if (project.mastering !== undefined && !validMastering(project.mastering)){
     throw new Error('マスタリングチェーンの設定が不正です。');
   }

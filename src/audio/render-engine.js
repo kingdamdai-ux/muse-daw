@@ -811,6 +811,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var master = c.createGain();
     var compressor = c.createDynamicsCompressor();
     var multiband, firstStage, finalStage;
+    var masterFilters = [], previousEq;
     var output = c.createGain();
     var limiter = createLimiter(c, output);
     if (withMeters) masterMeter = stereoMeter(c, output);
@@ -1282,12 +1283,20 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     }
     var first = settings.multiband.enabled ? multiband.input : processing.compressor.enabled ? compressor : null;
     var last = useMaximizer ? maximizer : processing.limiter.enabled ? limiter.input : output;
-    if (first !== firstStage || last !== finalStage){
+    const bands = project.masterEq?.enabled ? project.masterEq.bands : [];
+    const signature = JSON.stringify(bands);
+    if (first !== firstStage || last !== finalStage || signature !== previousEq){
       master.disconnect();
       compressor.disconnect();
       multiband?.output.disconnect();
       maximizer?.disconnect();
-      master.connect(first ?? last);
+      masterFilters.forEach(filter => filter.disconnect());
+      masterFilters = bands.map(({ type, freqHz, q, gainDb }) =>
+        createEqFilter(c, { type, frequency: freqHz, q, gain: gainDb }));
+      let source = master;
+      for (const filter of masterFilters) source = source.connect(filter);
+      source.connect(first ?? last);
+      previousEq = signature;
       if (first) (first === compressor ? compressor : multiband.output).connect(last);
       if (useMaximizer) maximizer.connect(output);
       firstStage = first;
@@ -1370,6 +1379,7 @@ function restoreProjectMix(p){
   project.reverbMix = p.reverbMix ?? 0.25;
   project.reverbEnabled = p.reverbEnabled ?? false;
   project.compressor = Object.assign({}, DEFAULT_COMPRESSOR, p.compressor);
+  project.masterEq = p.masterEq && structuredClone(p.masterEq);
   project.mastering = structuredClone(p.mastering ?? DEFAULT_MASTERING);
   project.limiter = Object.assign({}, DEFAULT_LIMITER, p.limiter);
   project.chorus = Object.assign({}, DEFAULT_CHORUS, p.chorus);

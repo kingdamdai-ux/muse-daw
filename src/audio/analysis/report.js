@@ -37,6 +37,47 @@ function measureSections(project, channels, rate, first, last, renderedBarFrames
   return sections;
 }
 
+// Map the renderer's frame origin to the score. End frames are exclusive.
+function findingLocator(project, rate, first, last, barFrames){
+  const meters = new Map(project.transport?.timeSignatures?.map(m => [m.bar, m]));
+  let [numerator, denominator] = project.transport?.initialTimeSignature ?? [4, 4];
+  let tick = 0, origin = 0;
+  const bars = [];
+  for (let bar = 1; bar <= last; bar++){
+    if (meters.has(bar)) ({ numerator, denominator } = meters.get(bar));
+    if (bar === first) origin = tick;
+    const unit = projectPpqn(project) * 4 / denominator;
+    if (bar >= first){
+      const frame = barFrames ? barFrames[bar - 1] - barFrames[first - 1]
+        : Math.round(secondsBetweenTicks(project, origin, tick) * rate);
+      bars.push({ bar, tick, frame, unit, numerator });
+    }
+    tick += numerator * unit;
+  }
+  function locate(frame){
+    const m = bars.findLast(b => b.frame <= frame);
+    let lo = 0, hi = m.numerator;
+    // Invert the tempo integral, including ramps. Clamp post-roll to the last beat.
+    for (let i = 0; i < 24; i++){
+      const mid = (lo + hi) / 2;
+      if (secondsBetweenTicks(project, m.tick, m.tick + m.unit * mid) * rate < frame - m.frame) lo = mid;
+      else hi = mid;
+    }
+    return { bar: m.bar, beat: 1 + Math.min(m.numerator - 0.001, Math.round(hi * 1000) / 1000) };
+  }
+  return item => {
+    const start = locate(item.first);
+    const end = locate(Math.max(item.first, item.end - 1));
+    const result = { ...item, startBar: start.bar, startBeat: start.beat, endBar: end.bar };
+    if (item.kind === 'peak'){
+      const peak = locate(item.peakFrame);
+      Object.assign(result, { peakBar: peak.bar, peakBeat: peak.beat });
+    }
+    if (['peak', 'dc', 'quiet-track'].includes(item.kind)) result.valueDb = 20 * Math.log10(item.value);
+    return result;
+  };
+}
+
 /**
  * Build the objective mix report from rendered PCM, including any render tail.
  * Stems are { trackId, name, role, channels }. arrangementSeconds excludes the
@@ -55,12 +96,16 @@ export async function buildMixAnalysisReport({
   const durationSec = length / sampleRate;
   const { shortTermLufs, phaseCorrelation, ...metrics } =
     measureObjectiveAudioMetrics(masterChannels, sampleRate);
-  const findings = length ? await inspectExportAudio({
-    sampleRate,
-    length,
-    numberOfChannels: masterChannels.length,
-    getChannelData: channel => masterChannels[channel],
-  }, arrangementSeconds ?? durationSec) : [];
+  const locate = project && findingLocator(project, sampleRate, startBar, endBar, barFrames);
+  async function inspect(channels, track = null){
+    const frames = channels[0]?.length ?? 0;
+    if (!frames) return [];
+    const findings = await inspectExportAudio({
+      sampleRate, length: frames, numberOfChannels: channels.length,
+      getChannelData: channel => channels[channel],
+    }, arrangementSeconds ?? durationSec, track);
+    return locate ? findings.map(locate) : findings;
+  }
 
   return {
     range: { startBar, endBar, sampleRate, durationSec },
@@ -72,9 +117,9 @@ export async function buildMixAnalysisReport({
         lowBandSideDbfs: measureLowBandSideDbfs(masterChannels, sampleRate),
       },
       bandRmsDbfs: measure7BandRmsDbfs(masterChannels, sampleRate),
-      findings,
+      findings: await inspect(masterChannels),
     },
-    stems: stems.map(({ trackId, name, role, channels }) => {
+    stems: await Promise.all(stems.map(async ({ trackId, name, role, channels }) => {
       const { integratedLufs, truePeakDbtp, crestFactorDb } =
         measureObjectiveAudioMetrics(channels, sampleRate);
       return {
@@ -85,7 +130,8 @@ export async function buildMixAnalysisReport({
         truePeakDbtp,
         crestFactorDb,
         bandRmsDbfs: measure7BandRmsDbfs(channels, sampleRate),
+        ...(project && { findings: await inspect(channels, name) }),
       };
-    }),
+    })),
   };
 }

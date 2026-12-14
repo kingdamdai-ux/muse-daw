@@ -6,6 +6,7 @@ import { launchChromium } from '../../tools/chromium.mjs';
 import { AudioBackendAdapter } from './backend-interface.mjs';
 
 export class WebHeadlessBackend extends AudioBackendAdapter {
+  masterReuseCount = 0;
   #server;
   #browser;
   #page;
@@ -87,11 +88,12 @@ export class WebHeadlessBackend extends AudioBackendAdapter {
     const temporaryPath = outputPath + '.' + randomUUID() + '.tmp';
     try {
       // Register before rendering, then wait for the Blob download to finish.
-      const [metadata, download] = await Promise.all([
+      const [{ reused, ...metadata }, download] = await Promise.all([
         page.evaluate(args => window.__MUSE_HEADLESS__.downloadRender(args),
           { ...options, project: this.#resolveProject(project) }),
         page.waitForEvent('download', { timeout: 120000 }),
       ]);
+      if (reused) this.masterReuseCount++;
       await download.saveAs(temporaryPath);
       await download.delete();
       await rename(temporaryPath, outputPath);

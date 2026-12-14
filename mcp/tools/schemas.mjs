@@ -58,8 +58,8 @@ export const editingTools = {
     object({ ...fields(buses.items, 'kind', 'name', 'gainDb', 'pan', 'mute', 'solo', 'inserts'), busId: string })],
   mixer_set_channel: ['setChannelStrip', 'Set gain, pan, mute, solo, EQ, inserts, sends, or sidechain.',
     object({ trackId: string, ...defs.channelStrip.properties }, ['trackId'])],
-  master_set_chain: ['setMasterChain', 'Set master gain, quality, multiband compression, or maximizer.',
-    object(fields(master, 'gainDb', 'quality', 'multiband', 'maximizer'))],
+  master_set_chain: ['setMasterChain', 'Set master gain, quality, up to eight parametric EQ bands, multiband compression, or maximizer.',
+    object(fields(master, 'gainDb', 'eq', 'quality', 'multiband', 'maximizer'))],
 };
 
 const batchOperation = array({
@@ -75,7 +75,7 @@ const batchOperation = array({
 function inlineReferences(schema) {
   if (Array.isArray(schema)) return schema.map(inlineReferences);
   if (!schema || typeof schema !== 'object') return schema;
-  if (schema.$ref) return inlineReferences(defs[schema.$ref.split('/').at(-1)]);
+  if (schema.$ref) return inlineReferences(schema.$ref.split('/').slice(1).reduce((node, key) => node[key], projectV2Rules));
   return Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, inlineReferences(value)]));
 }
 

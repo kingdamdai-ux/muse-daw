@@ -49,6 +49,8 @@ export class HybridBackend extends AudioBackendAdapter {
     this.#cache = new ClapStemCache(options);
   }
 
+  get masterReuseCount() { return this.#web.masterReuseCount; }
+
   cacheStats() { return this.#cache.stats(); }
 
   async withStems(project, consume, outputPath) {

@@ -73,7 +73,7 @@ export async function loadExternalStems(project, tracks, externalStems){
 async function renderRange({ project, externalStems, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
   const key = await masterKey(project, externalStems, startBar, endBar, wavFormat);
   const hit = key && lastMaster?.key === key ? lastMaster : null;
-  if (hit && !includeStems && !includeMasking) return { ...hit, buffer: copyMaster(hit.buffer) };
+  if (hit && !includeStems && !includeMasking) return { ...hit, buffer: copyMaster(hit.buffer), reused: true };
   const source = await toLegacyProject(project);
   const stepCount = source?.stepCount ?? DEFAULT_STEPS;
   if (!Number.isInteger(stepCount) || stepCount < 1 || !Number.isFinite(source?.bpm) || source.bpm <= 0){
@@ -139,7 +139,7 @@ async function renderRange({ project, externalStems, startBar = 1, endBar, inclu
     }
     masking = analysis.report();
   }
-  return { buffer, startBar, endBar, arrangementSeconds, masking };
+  return { buffer, startBar, endBar, arrangementSeconds, masking, reused: Boolean(hit) };
 }
 
 let lastMaster;
@@ -165,11 +165,11 @@ function copyMaster(source){
 export async function renderProject({ project, externalStems, startBar, endBar, stems = false, wavFormat = 'pcm24' }){
   if (!['pcm16', 'pcm24', 'float32'].includes(wavFormat)) throw new RangeError('Unknown WAV format');
   const renderedStems = [];
-  const { buffer } = await renderRange({
+  const { buffer, reused } = await renderRange({
     project, externalStems, startBar, endBar, includeStems: stems, wavFormat,
     onStem(stem){ renderedStems.push({ ...stem, wav: encodeWav(stem.buffer, wavFormat) }); },
   });
-  return { master: { buffer, wav: encodeWav(buffer, wavFormat) }, stems: renderedStems };
+  return { master: { buffer, reused, wav: encodeWav(buffer, wavFormat) }, stems: renderedStems };
 }
 
 function channels(buffer){

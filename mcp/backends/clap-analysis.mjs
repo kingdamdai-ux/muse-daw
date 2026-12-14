@@ -31,18 +31,19 @@ export async function analyzeClapRender({ project, startBar = 1, endBar = projec
     }, includeStems ? dir : undefined);
     // v4 includes release time only when the selection ends at the last bar.
     const framesPerBar = (bytes - 44) / 6 / totalBars;
+    // Use the same absolute bar starts for the PCM slice and its diagnostic coordinates.
+    const starts = barFrames ?? Array.from({ length: totalBars }, (_, i) => i * framesPerBar);
     async function channels(path) {
       const wav = await readFile(path);
       if (wav.length !== bytes) throw new Error('Invalid CLAP host WAV');
-      return decodeStereo(wav, barFrames?.[startBar - 1] ?? (startBar - 1) * framesPerBar,
-        barFrames?.[endBar] ?? endBar * framesPerBar);
+      return decodeStereo(wav, starts[startBar - 1], starts[endBar] ?? (bytes - 44) / 6);
     }
     const masterChannels = await channels(outputPath);
     const measured = [];
     for (const { trackId, name, role, path } of stems) {
       measured.push({ trackId, name, role, channels: await channels(path) });
     }
-    return await buildMixAnalysisReport({ project, includeSections, barFrames,
+    return await buildMixAnalysisReport({ project, includeSections, barFrames: starts,
       masterChannels, sampleRate, startBar, endBar, stems: measured });
   } finally {
     await rm(dir, { recursive: true, force: true });

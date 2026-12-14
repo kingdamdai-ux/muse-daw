@@ -194,6 +194,7 @@ export const projectV2Rules = {
       required: ["gainDb"],
       additionalProperties: false,
       properties: {
+        eq: { $ref: "#/$defs/channelStrip/properties/eq" },
         gainDb: { type: "number", minimum: -120, maximum: 12 },
         automation: {
           type: "object",

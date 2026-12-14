@@ -51,7 +51,7 @@ function validDateTime(value){
 
 // Validate the JSON Schema keywords used by the project IR and MCP tools.
 export function validateSchema(value, rule, path){
-  if (rule.$ref) rule = projectV2Rules.$defs[rule.$ref.split('/').at(-1)];
+  if (rule.$ref) rule = rule.$ref.split('/').slice(1).reduce((node, key) => node[key], projectV2Rules);
   const fail = message => { throw new Error(`${path}: ${message}`); };
   const matches = schema => {
     try {

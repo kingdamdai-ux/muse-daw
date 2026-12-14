@@ -948,3 +948,36 @@ test('audio_clip_write streams WAV and FLAC, measures overlap and syncs portable
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btnConfirmAudioExport')]);
   assertWav(await readFile(await download.path()), { bits: 16, rate: 44100 });
 });
+
+test('master_set_chain bypass is bit-transparent and eight bands filter the master only', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-master-eq-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create' });
+  const { trackId } = await call('track_configure', { action: 'add', name: 'Bass',
+    instrument: { patchId: 'wasm-fm-keys', params: { modulationIndex: 0 } } });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1,
+    notes: [{ tick: 0, pitch: 40, duration: 3600, velocity: 100 }] });
+  const measure = () => call('audio_analyze_mix', { includeStems: true });
+  let dry;
+  try { dry = await measure(); } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+  const outputPath = join(dir, 'master.wav');
+  const render = async () => {
+    await call('audio_export', { outputPath, format: 'wav24_48k' });
+    return readFile(outputPath);
+  };
+  const original = await render();
+  const bands = Array.from({ length: 8 }, (_, i) => ({
+    type: i ? 'peaking' : 'highpass', freqHz: i ? i * 1000 : 150, gainDb: i ? 1 : 0, q: 0.707,
+  }));
+  await call('master_set_chain', { eq: { enabled: false, bands } });
+  assert.ok(original.equals(await render()));
+  await assert.rejects(call('master_set_chain', { eq: { enabled: true, bands: [...bands, bands[0]] } }));
+  await call('master_set_chain', { eq: { enabled: true, bands } });
+  const wet = await measure();
+  assert.ok(wet.master.bandRmsDbfs.bass_60_150 < dry.master.bandRmsDbfs.bass_60_150 - 8);
+  assert.deepEqual(wet.stems, dry.stems);
+});

@@ -24,7 +24,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 
 - `catalog_search_sounds` はローカルに登録された `basic-sine` や [Surge XT の16音色](codex/milestone-5e-surge.md)、独自の登録音色を返します。`track_configure` の `instrument.patchId` で選択します。音源とプリセットはレンダリングごとに照合し、パスやハッシュは IR v2 やツール引数に含めません。
 - 1曲で使える CLAP バイナリは1つです。Surge XT の場合はトラックごとに登録プリセットを選べます。未登録音色、試験音源との混在、追加パラメータはレンダリング時にエラーになります。外部音源では解析と書き出しで発音にばらつきが生じるため、A/B 比較では同じ登録のまま複数回測った変動幅も考慮してください。
-- `audio_export` の音声形式は `wav24_48k` のみです。従来の120 BPM、4/4、1〜8小節のノートだけの曲は通信v1〜v3で従来の長さを保ちます。拡張条件ではv4に切り替え、テンポ・拍子変更、スウィング、CCとベンド、最大128小節、末尾2.5秒の余韻を含め最大600秒まで対応します。9本以上またはマクロ指定時は通信v5を使用します。単一バイナリの1〜32本の楽器トラックの全曲出力と標準 MIDI を扱います。DSP、バス、ミキサーオートメーションは非対応です。
+- `audio_export` の音声形式は `wav24_48k` のみです。従来の120 BPM、4/4、1〜8小節のノートだけの曲は通信v1〜v3で従来の長さを保ちます。拡張条件ではv4に切り替え、テンポ・拍子変更、スウィング、CCとベンド、最大128小節、末尾2.5秒の余韻を含め最大600秒まで対応します。9本以上、マクロ指定時、またはゼロ以外のノート別調律指定時は通信v5を使用します。単一バイナリの1〜32本の楽器トラックの全曲出力と標準 MIDI を扱います。DSP、バス、ミキサーオートメーションは非対応です。
 - `mixer_set_channel` の固定ゲイン、パン（−1〜1）、ミュート、ソロを反映します。ソロ指定が1本でもあれば、マスターに含めるのはミュートされていないソロトラックだけです。該当トラックがなければ無音です。
 - `audio_export` に `stems: true` と `format: "wav24_48k"` を指定すると、マスターを除くステムの ZIP を作り、応答の `stems` に `trackId` と `name` の一覧を返します。全トラックがミュートの場合は ZIP を作らずエラーを返します。
 - `audio_analyze_mix` は上記の条件で全曲を一時 WAV に書き出し、24-bit 量子化後のマスターを第3節の形式で計測します。`startBar` と `endBar` は1始まりで両端を含み、省略時はそれぞれ先頭と末尾です。前小節からの持続音を含めて指定区間を切り出し、検出位置は区間先頭を基準に返します。一時 WAV は解析後に削除します。
@@ -66,7 +66,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 |---|---|---|
 | `bus_configure` | `busId?`, `kind: "group" \| "aux"`, `name`, `gainDb?`, `pan?`, `inserts?` | グループバス（Drum Bus 等）およびセンドエフェクトバス（リバーブ／ディレイ）の構成 |
 | `mixer_set_channel` | `trackId`, `gainDb?`, `pan?`, `mute?`, `solo?`, `eq?`, `inserts?`, `sends?`, `sidechain?` | チャンネルストリップ一式（8バンドEQ、コンプ、歪み/空間インサート、センド、サイドチェイン）の設定 |
-| `master_set_chain` | `gainDb?`, `quality?`, `multiband?`, `maximizer?` | マスターバス（オーバーサンプリング、サチュレーション、M/Sイメージャー、3バンドマルチバンド、True-Peakマキシマイザー）の設定 |
+| `master_set_chain` | `gainDb?`, `quality?`, `eq?`, `multiband?`, `maximizer?` | マスターバス（オーバーサンプリング、サチュレーション、M/Sイメージャー、最大8バンドEQ、3バンドマルチバンド、True-Peakマキシマイザー）の設定 |
 
 `mixer_set_channel` の `inserts` に `{ "id": "comp", "type": "vca-compressor", "enabled": true, "params": { "thresholdDb": -18, "ratio": 4 } }` を渡すと、トラックにVCAコンプを適用します。指定できるパラメータは `thresholdDb`（−60〜0 dBFS、既定 −18）、`ratio`（1〜20、既定4）、`kneeDb`（0〜24 dB、既定6）、`attackMs`（0.1〜100 ms、既定10）、`releaseMs`（10〜1000 ms、既定120）、`makeupDb`（−12〜24 dB、既定0）、`driveDb`（0〜12 dB、既定0）です。設定はIR v2に保存され、MCPの解析と書き出しで使われます。`inserts` を更新するときは保持したいインサートも配列に含めます。
 
@@ -84,6 +84,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 |---|---|---|
 | `audio_analyze_mix` | `startBar?`, `endBar?`, `includeStems?: boolean`, `includeMasking?: boolean`, `includeSections?: boolean` | マスターとステムの音響指標を返し、指定時は帯域が重なる区間も報告 |
 | `audio_ab_compare` | `baselineSnapshotId`, `startBar?`, `endBar?` | スナップショット時点の音響計測値と現在値の差分（LUFS変化、帯域別エネルギー差、ダイナミクス変化）を返却 |
+| `audio_clip_write` | `trackId`, `path`, `startBar`, `beat?`, `assetId?`, `durationBeats?`, `audioOffsetSec?`, `gainDb?`, `fadeInSec?`, `fadeOutSec?`, `mode?` | web/hybrid の audio トラックに WAV/FLAC を配置 |
 | `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
 | `browser_preview_sync` | `play?: boolean`, `seekBar?: number` | 開いているブラウザ DAW 画面へ編集状態をリアルタイム反映（任意接続時） |
 
@@ -151,6 +152,10 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 }
 ```
 
+### 診断位置と音量
+
+`master.findings` と `stems[].findings` は既存のフレーム番号に加え、曲頭を基準とする1始まりの `startBar`、`startBeat`、`endBar` を返します。拍は小数を含みます。ピークには最大振幅位置の `peakBar` と `peakBeat`、peak・dc・quiet-track には `valueDb` も付きます。指定範囲の先頭、テンポランプ、拍子変更を反映します。
+
 ### 周波数マスキング候補（M4）
 
 `master.lraLu` は[EBU Tech 3342](https://tech.ebu.ch/docs/tech/tech3342.pdf)のラウドネスレンジ（LU）です。3秒のK特性窓を100 msずつ進め、−70 LUFSと相対−20 LUのゲートを通した後、95パーセンタイルと10パーセンタイルの差を求めます。有効窓が2個未満なら `null` です。
@@ -160,3 +165,17 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 `includeMasking: true` で `masking: { windowMs: 100, hopMs: 50, findings: [...] }` が応答に加わります。既定値は `false` です。各候補には `tracks`（2トラックのID、名前、役割）、`lowHz`、`highHz`、`startSec`、`endSec`、`score`（0〜1）が含まれます。秒数は要求範囲の開始小節からの経過時間です。
 
 インサート後・共有FX前の発音中のトラックを比較します。各ERB帯域で両トラックが −48 dBFS以上かつ各フレームの最大帯域から20 dB以内にあり、帯域パワーの重複度が0.5以上で3窓続いた区間を候補とします。曲の範囲内でスコアの高い順に最大10件を返します。ミックス設定の判断に使う診断で、EQや音量の変更は手動または別のMCP編集操作で行います。
+
+### M8 の音源・録音・EQ
+
+`npm run clap:register` で検査した音源は、検索結果の `parameters.macro1` などに `label`、正規化した `default`、`min`、`max` を返します。割当がない場合は空オブジェクト、旧マップでは項目を省略します。`clip_write` のノートには `detuneCents`（−1200〜1200）を指定できます。実録ギターとブラスのIDは `sfz-acoustic-guitar` と `sfz-brass-ensemble` です。
+
+`track_configure` で `kind: "audio"` のトラックを追加し、返されたIDで `audio_clip_write` を呼びます。
+
+```json
+{"trackId":"track-1","path":"recordings/vocal.wav","startBar":3,"beat":2,"audioOffsetSec":0.25,"gainDb":-6,"fadeInSec":0.05,"fadeOutSec":0.2}
+```
+
+モノまたはステレオのWAV/FLACを128 MiBまで指定できます。長さの既定値は素材の残り時間と曲末のうち早い方です。`replace_range` は重なるクリップを置換し、`merge` は重ねます。結果は `clipId`、`assetId`、`startTick`、`durationTicks` です。リポジトリ内の `assets/` は相対パスで再読込でき、外部素材の `muse-asset://` は同一セッションで解決できます。別セッションでは同じ素材を同じ配置条件で再登録してください。
+
+`master_set_chain` のEQは例えば `{"eq":{"enabled":true,"bands":[{"type":"highpass","freqHz":28,"q":0.707,"gainDb":0}]}}` と指定します。トラックと同じバンド形式で最大8段です。無効時は全段をバイパスします。実曲の一連の呼び出しは `npm run demo:meridian` で確認できます。

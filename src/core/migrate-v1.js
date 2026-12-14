@@ -168,6 +168,7 @@ function toTransport(project, transport){
 }
 
 function toMaster(project, master){
+  if (project.masterEq) master.eq = structuredClone(project.masterEq);
   const quality = project.quality;
   if (quality){
     master.quality = {
@@ -482,6 +483,7 @@ export function findLegacyAuxBus(doc, type){
 
 function fromMix(doc){
   const result = { master: gain(doc.master.gainDb) };
+  if (doc.master.eq) result.masterEq = structuredClone(doc.master.eq);
   if (doc.master.quality) result.quality = legacyQuality(doc.master.quality);
   if (doc.master.multiband || doc.master.maximizer || doc.meta.mixTarget?.targetLufs !== undefined){
     const { enabled, thresholdDb, ceilingDbtp, releaseMs } = doc.master.maximizer ?? {};

@@ -26,7 +26,7 @@ function checkMix({ buses, master }, { channel, outputBusId, automation }, macro
     !channel.inserts?.some(insert => insert.enabled), 'no track DSP');
   const quality = master.quality;
   requireSupport(!quality?.saturation?.enabled && !quality?.imager?.enabled &&
-    (quality?.oversample ?? 'none') === 'none' && !master.maximizer?.enabled &&
+    (quality?.oversample ?? 'none') === 'none' && !master.maximizer?.enabled && !master.eq?.enabled &&
     (!Object.keys(master.multiband ?? {}).length || master.multiband.enabled === false), 'no master DSP');
 }
 

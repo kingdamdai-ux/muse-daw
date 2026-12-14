@@ -42,6 +42,7 @@ test('browser imports, stores in history and exports an IR v2 arrangement throug
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
   const project = createEmptyProjectV2({ title: 'Full arrangement', totalBars: 32 });
   project.meta.genre = 'jazz';
+  project.master.eq = { enabled: true, bands: [{ type: 'peaking', freqHz: 320, gainDb: -2, q: 1.3 }] };
   project.meta.mixTarget = { targetLufs: -16 };
   project.assets = { recorded: { kind: 'audio', uri: './assets/instruments/sfz-demo/soft.wav' } };
   const room = { id: 'room', type: 'reverb', preset: 'fdn-room', enabled: true,
@@ -79,6 +80,7 @@ test('browser imports, stores in history and exports an IR v2 arrangement throug
     const restored = validateProjectV2(await exported());
     assert.equal(restored.transport.totalBars, project.transport.totalBars);
     assert.deepEqual(restored.meta, project.meta);
+    assert.deepEqual(restored.master.eq, project.master.eq);
     assert.deepEqual(restored.assets, project.assets);
     assert.deepEqual(restored.tracks, project.tracks);
     assert.deepEqual(restored.buses, project.buses);
@@ -87,6 +89,7 @@ test('browser imports, stores in history and exports an IR v2 arrangement throug
   await verify();
   const v1 = await exported('#btnProjectExport');
   assert.equal(v1.stepCount, 512);
+  assert.deepEqual(v1.masterEq, project.master.eq);
   assert.ok(v1.tracks[3].sample.data.startsWith('UklGR'));
   await page.click('#btnUndo');
   await page.click('#btnRedo');
