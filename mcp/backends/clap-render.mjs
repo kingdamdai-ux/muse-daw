@@ -37,7 +37,7 @@ function noteEvents(clips, totalTicks, clock, events = []) {
       'note clips without audio or controllers');
     if (clock) controllerEvents(clip, events, clock.frame, totalTicks);
     for (const note of clip.notes ?? []) {
-      requireSupport((note.probability ?? 100) === 100 && !note.detuneCents && note.articulation === undefined,
+      requireSupport((note.probability ?? 100) === 100 && (!note.detuneCents || clock?.version === 5) && note.articulation === undefined,
         'notes without probability, detune or articulation');
       const start = clip.startTick + note.tick;
       const end = start + note.duration;
@@ -46,7 +46,8 @@ function noteEvents(clips, totalTicks, clock, events = []) {
       const shift = clock && start % 480 === 240 ? clock.swing * 240 : 0;
       const first = clock ? clock.frame(start + shift) : start * framesPerTick;
       const last = clock ? clock.frame(Math.min(totalTicks, end + shift)) : end * framesPerTick;
-      events.push({ frame: first, type: 'on', noteId, key, velocity: note.velocity / 127 },
+      events.push({ frame: first, type: 'on', noteId, key, velocity: note.velocity / 127,
+        ...(note.detuneCents && { semitones: note.detuneCents / 100 }) },
         { frame: last, type: 'off', noteId, key, velocity: 0 });
       noteId++;
     }

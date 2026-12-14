@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { PatchResolver } from './backend-interface.mjs';
-import { referencePatch, validPatchId } from './clap-render.mjs';
+import { prepareClapRenderV5, referencePatch, validPatchId } from './clap-render.mjs';
 
 export const surgeId = 'org.surge-synth-team.surge-xt';
 
@@ -20,6 +20,15 @@ async function fileIdentity(path) {
 function validFile(file, extension) {
   return typeof file?.path === 'string' && isAbsolute(file.path) && !file.path.includes('\0') &&
     file.path.toLowerCase().endsWith(extension) && typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(file.sha256);
+}
+
+function validParameters(parameters) {
+  if (parameters === undefined) return true;
+  return parameters && typeof parameters === 'object' && !Array.isArray(parameters) &&
+    Object.entries(parameters).every(([key, p]) => /^macro[1-8]$/.test(key) &&
+      p?.min === 0 && p.max === 1 && Number.isFinite(p.default) && p.default >= 0 && p.default <= 1 &&
+      typeof p.label === 'string' && p.label.trim() && !/[\\/:\x00-\x1f]/.test(p.label) &&
+      Object.keys(p).every(field => ['label', 'min', 'max', 'default'].includes(field)));
 }
 
 async function verify(file, label) {
@@ -59,9 +68,9 @@ export class ClapPatchResolver extends PatchResolver {
     for (const entry of entries) {
       const { patchId, pluginId, name, category, preset } = entry ?? {};
       const validPatch = patchId === referencePatch ? preset === undefined && pluginId !== surgeId :
-        validPatchId(patchId) && (pluginId === surgeId ? validFile(preset, '.fxp') : preset === undefined) &&
+        validPatchId(patchId) && ((pluginId !== surgeId && preset === undefined) || validFile(preset, '.fxp')) &&
         [name, category].every(value => typeof value === 'string' && value.trim() && !/[\\/:\x00-\x1f]/.test(value));
-      if (!validPatch || !validFile(entry, '.clap') || typeof pluginId !== 'string' || !pluginId.trim() ||
+      if (!validPatch || !validParameters(entry.parameters) || !validFile(entry, '.clap') || typeof pluginId !== 'string' || !pluginId.trim() ||
           pluginId.includes('\0')) throw new Error('Invalid CLAP patch map entry');
       if (result.has(patchId)) throw new Error('Duplicate CLAP patch ID');
       result.set(patchId, entry);
@@ -73,11 +82,12 @@ export class ClapPatchResolver extends PatchResolver {
     const entries = await this.#entries();
     const terms = query.toLowerCase().trim().split(/\s+/);
     const sounds = [];
-    for (const { patchId, name, category: group } of entries.values()) {
+    for (const { patchId, name, category: group, parameters } of entries.values()) {
       const item = patchId === referencePatch
         ? super.search({}).find(sound => sound.patchId === referencePatch)
         : { patchId, name, category: group, kind: 'instrument' };
-      delete item.parameters;
+      if (parameters === undefined) delete item.parameters;
+      else item.parameters = parameters;
       if ((!kind || kind === item.kind) && (!category || category.toLowerCase() === item.category.toLowerCase()) &&
           terms.every(term => `${item.patchId} ${item.name} ${item.category}`.toLowerCase().includes(term))) {
         sounds.push(item);
@@ -119,10 +129,14 @@ export class ClapPatchResolver extends PatchResolver {
     }
     if (outputPath !== undefined) await this.checkOutputPath(outputPath, first.path, executable, entries);
     const plugin = { ...await verify(first, 'plugin'), pluginId: first.pluginId };
-    if (plan.version === 3 && !first.preset) plan.version = 2;
-    if (plan.version >= 3 && first.preset) {
+    if (plan.version === 3 && first.pluginId !== surgeId) {
+      if (tracks.some(entry => entry.preset)) Object.assign(plan, prepareClapRenderV5({ project, tailSeconds: 0 }));
+      else plan.version = 2;
+    }
+    if (plan.version >= 3) {
       const presets = new Map();
       for (const [index, entry] of tracks.entries()) {
+        if (!entry.preset) continue;
         if (!presets.has(entry)) presets.set(entry, await verify(entry.preset, 'preset'));
         plan.tracks[index].preset = presets.get(entry);
       }

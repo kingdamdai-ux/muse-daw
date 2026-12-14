@@ -1,3 +1,4 @@
+import { parametersFor } from './register-clap.mjs';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -30,6 +31,9 @@ async function verified(path, sha256) {
   return { path, sha256 };
 }
 
+// Cache only the metadata of the pinned, hash-verified factory presets.
+const metadata = new Map();
+
 export async function surgePatches(root = process.env.MUSE_SURGE_ROOT) {
   if (!root) throw new Error('Set MUSE_SURGE_ROOT to the extracted portable folder');
   const dir = resolve(root, 'Surge Synth Team');
@@ -41,6 +45,8 @@ export async function surgePatches(root = process.env.MUSE_SURGE_ROOT) {
       ...plugin, pluginId: 'org.surge-synth-team.surge-xt', category, name: file.split('/')[1],
       preset: await verified(join(dir, 'SurgeXTData', 'patches_factory', file + '.fxp'), hash),
     };
+    if (!metadata.has(hash)) metadata.set(hash, await parametersFor(patches[id]));
+    patches[id].parameters = structuredClone(metadata.get(hash));
   }
   return patches;
 }

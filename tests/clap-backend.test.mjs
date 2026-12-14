@@ -173,6 +173,14 @@ test('CLAP catalog stays public and verifies the configured file on each resolut
   const [entry] = await resolver.search({ kind: 'instrument', query: 'sine' });
   assert.equal(entry.patchId, 'basic-sine');
   assert.equal(entry.parameters, undefined);
+  const macro1 = { min: 0, max: 1, default: 0.25, label: 'Tone' };
+  await saveMap({ ...plugin, parameters: { macro1 } });
+  assert.deepEqual((await resolver.search())[0].parameters, { macro1 });
+  for (const invalid of [{ ...macro1, default: 2 }, { ...macro1, path: 'private' }]) {
+    await saveMap({ ...plugin, parameters: { macro1: invalid } });
+    await assert.rejects(resolver.search(), /patch map/);
+  }
+  await saveMap(plugin);
   assert.equal((await resolver.search()).length, 1);
   assert.deepEqual(await resolver.search({ kind: 'drum' }), []);
   assert.ok(!Object.hasOwn(entry, 'path') && !Object.hasOwn(entry, 'pluginId'));

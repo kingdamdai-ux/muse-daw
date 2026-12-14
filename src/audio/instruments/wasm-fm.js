@@ -47,13 +47,13 @@ export function createWasmFmPatch(module, params) {
         return node;
       }
       let nextVoiceId = 0;
-      function schedule(destination, midi, time, duration, velocity, controls) {
+      function schedule(destination, midi, time, duration, velocity, controls, detuneCents = 0) {
         const start = frameAt(time);
         const gate = duration === null && !offline ? null : Math.max(1, frameAt(duration ?? 0.5));
         const note = {
           start, end: gate === null ? Infinity : start + gate + release,
           attack: gate === null ? attack : Math.min(gate, attack), release,
-          phase: 0, increment: midiFreq(midi) / context.sampleRate, level: 0.18 * velocity / 127,
+          phase: 0, increment: midiFreq(midi + detuneCents / 100) / context.sampleRate, level: 0.18 * velocity / 127,
         };
         if (offline) {
           if (!destinations.has(destination)) destinations.set(destination, { notes: [], controls });

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <clap/clap.h>
+#include <nlohmann/json_fwd.hpp>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -14,7 +15,7 @@ inline void require(bool ok, const char *message) {
 }
 
 struct Event {
-    std::variant<clap_event_note_t, clap_event_midi_t, clap_event_param_value_t> data;
+    std::variant<clap_event_note_t, clap_event_note_expression_t, clap_event_midi_t, clap_event_param_value_t> data;
     clap_event_header_t &header() {
         return std::visit([](auto &event) -> auto & { return event.header; }, data);
     }
@@ -51,6 +52,9 @@ struct RenderedAudio {
     std::vector<uint8_t> master;
     std::vector<std::vector<uint8_t>> stems;
 };
+
+nlohmann::json inspectPlugin(const clap_plugin_entry_t &entry, const std::string &path,
+                             const std::string &id, const std::string &preset);
 
 RenderedAudio render(const clap_plugin_entry_t &entry, const std::string &path,
                      const std::string &pluginId, const RenderPlan &plan);

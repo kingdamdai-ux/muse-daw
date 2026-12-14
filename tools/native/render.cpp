@@ -1,5 +1,6 @@
 #include "render.h"
 #include <algorithm>
+#include <nlohmann/json.hpp>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -186,7 +187,7 @@ MacroIds initialMacros(Plugin p, const clap_plugin_params_t *params) {
     return ids;
 }
 
-void bindMacros(Plugin p, const clap_plugin_params_t *params, const MacroIds &ids, Events &events) {
+auto macroBindings(Plugin p, const clap_plugin_params_t *params, const MacroIds &ids) {
     std::array<clap_param_info_t, 8> bindings{};
     const auto count = params->count(p);
     for (uint32_t i = 0; i < count; ++i) {
@@ -197,6 +198,11 @@ void bindMacros(Plugin p, const clap_plugin_params_t *params, const MacroIds &id
         bindings[slot - ids.begin()] = info;
         std::cerr << "Macro " << (slot - ids.begin() + 1) << "=" << info.name << '\n';
     }
+    return bindings;
+}
+
+void bindMacros(Plugin p, const clap_plugin_params_t *params, const MacroIds &ids, Events &events) {
+    const auto bindings = macroBindings(p, params, ids);
     for (auto &event : events) {
         auto *e = std::get_if<clap_event_param_value_t>(&event.data);
         if (!e) continue;
@@ -209,28 +215,38 @@ void bindMacros(Plugin p, const clap_plugin_params_t *params, const MacroIds &id
     }
 }
 
-std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::string &pluginId,
-                               TrackPlan track, const RenderPlan &song) {
-    Host host;
+auto initialize(const clap_plugin_factory_t *factory, Host &host, const std::string &pluginId) {
     Plugin p = factory->create_plugin(factory, &host.api, pluginId.c_str());
     require(p, "Unknown CLAP plugin ID");
     std::unique_ptr<const clap_plugin_t, decltype(p->destroy)> destroy(p, p->destroy);
     require(p->desc && p->desc->id && pluginId == p->desc->id &&
             clap_version_is_compatible(p->desc->clap_version) && p->init(p), "Invalid CLAP plugin");
+    return destroy;
+}
+
+void loadPreset(Plugin p, const std::string &preset) {
+    if (!preset.empty()) {
+        auto *loader = static_cast<const clap_plugin_preset_load_t *>(p->get_extension(p, CLAP_EXT_PRESET_LOAD));
+        if (!loader) loader = static_cast<const clap_plugin_preset_load_t *>(p->get_extension(p, CLAP_EXT_PRESET_LOAD_COMPAT));
+        std::cerr << "preset=" << bool(loader) << " state=" << bool(p->get_extension(p, CLAP_EXT_STATE))
+                  << " render=" << bool(p->get_extension(p, CLAP_EXT_RENDER)) << '\n';
+        require(loader && loader->from_location(p, CLAP_PRESET_DISCOVERY_LOCATION_FILE, preset.c_str(), nullptr),
+                "Preset load failed");
+    }
+}
+
+std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::string &pluginId,
+                               TrackPlan track, const RenderPlan &song) {
+    Host host;
+    auto instance = initialize(factory, host, pluginId);
+    Plugin p = instance.get();
     const bool macros = std::any_of(track.events.begin(), track.events.end(),
         [](const Event &e) { return e.header().type == CLAP_EVENT_PARAM_VALUE; });
     const auto *params = macros ? static_cast<const clap_plugin_params_t *>(p->get_extension(p, CLAP_EXT_PARAMS)) : nullptr;
     require(!macros || params, "Macro events require CLAP_EXT_PARAMS");
     const auto ids = params ? initialMacros(p, params) : MacroIds{};
-    const bool surge = !track.preset.empty();
-    if (surge) {
-        auto *loader = static_cast<const clap_plugin_preset_load_t *>(p->get_extension(p, CLAP_EXT_PRESET_LOAD));
-        if (!loader) loader = static_cast<const clap_plugin_preset_load_t *>(p->get_extension(p, CLAP_EXT_PRESET_LOAD_COMPAT));
-        std::cerr << "preset=" << bool(loader) << " state=" << bool(p->get_extension(p, CLAP_EXT_STATE))
-                  << " render=" << bool(p->get_extension(p, CLAP_EXT_RENDER)) << '\n';
-        require(loader && loader->from_location(p, CLAP_PRESET_DISCOVERY_LOCATION_FILE, track.preset.c_str(), nullptr),
-                "Preset load failed");
-    }
+    const bool surge = pluginId == "org.surge-synth-team.surge-xt";
+    loadPreset(p, track.preset);
     if (params) bindMacros(p, params, ids, track.events);
     const auto ports = checkPorts(p, surge, std::any_of(track.events.begin(), track.events.end(),
         [](const Event &e) { return e.header().type == CLAP_EVENT_MIDI; }));
@@ -266,17 +282,80 @@ std::array<double, 2> panGains(double pan) {
     return {pan == 1 ? 0 : std::sqrt(2.0) * std::cos(angle),
             pan == -1 ? 0 : std::sqrt(2.0) * std::sin(angle)};
 }
+struct Factory {
+    const clap_plugin_entry_t &entry;
+    const clap_plugin_factory_t *factory;
+    Factory(const clap_plugin_entry_t &api, const std::string &path) : entry(api) {
+        require(clap_version_is_compatible(entry.clap_version) && entry.init(path.c_str()), "Cannot initialize CLAP");
+        factory = static_cast<const clap_plugin_factory_t *>(entry.get_factory(CLAP_PLUGIN_FACTORY_ID));
+        if (!factory) {
+            entry.deinit();
+            throw std::runtime_error("Missing CLAP factory");
+        }
+    }
+    ~Factory() { entry.deinit(); }
+};
 } // namespace
+
+nlohmann::json inspectPlugin(const clap_plugin_entry_t &entry, const std::string &path,
+                             const std::string &id, const std::string &preset) {
+    Factory session(entry, path);
+    const auto *factory = session.factory;
+    using Json = nlohmann::json;
+    if (id.empty()) {
+        Json plugins = Json::array();
+        for (uint32_t i = 0; i < factory->get_plugin_count(factory); ++i) {
+            const auto *desc = factory->get_plugin_descriptor(factory, i);
+            require(desc && desc->id && desc->name, "Invalid CLAP descriptor");
+            Json features = Json::array();
+            if (desc->features) for (auto f = desc->features; *f; ++f) features.push_back(*f);
+            plugins.push_back({{"id", desc->id}, {"name", desc->name},
+                               {"vendor", desc->vendor ? desc->vendor : ""}, {"features", features}});
+        }
+        return {{"plugins", plugins}};
+    }
+    Host host;
+    auto instance = initialize(factory, host, id);
+    Plugin p = instance.get();
+    const auto *params = static_cast<const clap_plugin_params_t *>(p->get_extension(p, CLAP_EXT_PARAMS));
+    const auto ids = params ? initialMacros(p, params) : MacroIds{};
+    loadPreset(p, preset);
+    const auto *audio = static_cast<const clap_plugin_audio_ports_t *>(p->get_extension(p, CLAP_EXT_AUDIO_PORTS));
+    const auto *notes = static_cast<const clap_plugin_note_ports_t *>(p->get_extension(p, CLAP_EXT_NOTE_PORTS));
+    clap_audio_port_info_t out{};
+    clap_note_port_info_t in{};
+    const bool stereo = audio && audio->count(p, false) && audio->get(p, 0, false, &out) && out.channel_count == 2;
+    const auto dialects = notes && notes->count(p, true) && notes->get(p, 0, true, &in) ? in.supported_dialects : 0;
+    bool compatible = true;
+    try { checkPorts(p, id == "org.surge-synth-team.surge-xt", false); }
+    catch (const std::runtime_error &) { compatible = false; }
+    Json macros = Json::array();
+    if (params) {
+        const auto bindings = macroBindings(p, params, ids);
+        for (size_t k = 0; k < ids.size(); ++k) {
+            const auto &info = bindings[k];
+            if ((info.flags & CLAP_PARAM_IS_READONLY) || !(info.max_value > info.min_value)) continue;
+            std::string label = info.name;
+            const auto n = std::to_string(k + 1);
+            if (label.rfind("M" + n + ":", 0) == 0) label.erase(0, 3);
+            label.erase(0, label.find_first_not_of(" \t"));
+            label.erase(label.find_last_not_of(" \t") + 1);
+            double value;
+            if (!params->get_value || !params->get_value(p, info.id, &value)) value = info.default_value;
+            double normalized = (value - info.min_value) / (info.max_value - info.min_value);
+            require(std::isfinite(normalized), "Invalid CLAP macro range");
+            macros.push_back({{"key", "macro" + n}, {"label", label}, {"default", std::clamp(normalized, 0., 1.)},
+                              {"assigned", !label.empty() && label != "-"}});
+        }
+    }
+    return {{"pluginId", id}, {"stereoOutput", stereo}, {"clapInput", bool(dialects & CLAP_NOTE_DIALECT_CLAP)},
+            {"midiInput", bool(dialects & CLAP_NOTE_DIALECT_MIDI)}, {"compatible", compatible}, {"macros", macros}};
+}
 
 RenderedAudio render(const clap_plugin_entry_t &entry, const std::string &path,
                      const std::string &pluginId, const RenderPlan &plan) {
-    require(clap_version_is_compatible(entry.clap_version) && entry.init(path.c_str()), "Cannot initialize CLAP");
-    struct EntryGuard {
-        const clap_plugin_entry_t &entry;
-        ~EntryGuard() { entry.deinit(); }
-    } guard{entry};
-    const auto *factory = static_cast<const clap_plugin_factory_t *>(entry.get_factory(CLAP_PLUGIN_FACTORY_ID));
-    require(factory, "Missing CLAP factory");
+    Factory session(entry, path);
+    const auto *factory = session.factory;
 
     // A fully muted mix creates no instances. Check the configured ID even then.
     bool found = false;

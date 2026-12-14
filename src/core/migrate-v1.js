@@ -75,7 +75,8 @@ function toNotes(track, scale){
     Object.entries(track.notes ?? {});
   return notes.map(([key, velocity]) => {
     const [pitch, tick] = key.split(':').map(Number);
-    return note(key, tick * scale, track.noteLengths?.[key] ?? TICKS_PER_STEP, pitch, velocity);
+    return note(key, tick * scale, track.noteLengths?.[key] ?? TICKS_PER_STEP, pitch, velocity,
+      track.noteDetunes?.[key] === undefined ? {} : { detuneCents: track.noteDetunes[key] });
   });
 }
 
@@ -467,6 +468,8 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   return {
     ...result, ...macros, ...legacyInstrument(instrument, type), notes: Object.keys(events),
     velocities: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, note.velocity])),
+    ...(notes.some(note => note.detuneCents !== undefined) && { noteDetunes: Object.fromEntries(
+      Object.entries(events).filter(([, note]) => note.detuneCents !== undefined).map(([key, note]) => [key, note.detuneCents])) }),
     noteLengths: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, Math.min(note.duration, steps * TICKS_PER_STEP)])),
     midiAutomation: fromControllers(track.clips, lastTick),
   };
