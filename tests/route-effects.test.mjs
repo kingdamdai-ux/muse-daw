@@ -133,3 +133,25 @@ test('dynamic EQ respects threshold and cut limit while preserving an off-band t
   assert.ok(Math.abs(amplitudeDb(amplitudeAt(1000) / 0.25) + 6) < 0.15);
   assert.ok(Math.abs(amplitudeDb(amplitudeAt(5000) / 0.125)) < 0.15);
 });
+
+test('group inserts preserve order through migration, reject invalid parameters and roll back', async () => {
+  const { migrateV1ToV2, migrateV2ToV1 } = await import('../src/core/migrate-v1.js');
+  const { prepareBusEffects } = await import('../src/audio/dsp/route-effects.js');
+  const session = new ProjectSession();
+  const inserts = ['transient-shaper', 'vca-compressor', 'dynamic-eq'].map(type =>
+    ({ id: type, type, enabled: true, params: {} }));
+  const busId = session.configureBus({ kind: 'group', name: 'Kit', inserts });
+  session.configureTrack({ action: 'add', outputBusId: busId });
+  const before = session.getProject();
+  const legacy = migrateV2ToV1(before);
+  assert.deepEqual(legacy.folders[0].inserts, inserts);
+  assert.deepEqual(migrateV1ToV2(legacy).buses[0].inserts, inserts);
+  const effects = prepareBusEffects(before, legacy.folders);
+  assert.deepEqual(effects.get(legacy.folders[0]).map(e => e.type), inserts.map(e => e.type));
+  assert.throws(() => session.configureBus({ busId, inserts: [{ ...inserts[1], params: { ratio: 0 } }] }), /ratio/);
+  assert.throws(() => session.configureBus({ busId, kind: 'aux' }), /requires/);
+  assert.throws(() => session.configureBus({ busId, inserts: [
+    { id: 'room', type: 'reverb', preset: 'fdn-room', enabled: true },
+  ] }), /aux/);
+  assert.deepEqual(session.getProject(), before);
+});

@@ -690,3 +690,52 @@ test('hybrid preview skips idle clients, streams dry PCM, keeps mixer edits and 
   await page.waitForFunction(() => window.__MUSE_DAW__.getState().tracks[0].externalStemBuffer?.duration === 66.5);
   assert.deepEqual(errors, []);
 });
+
+test('browser group DSP reconnects live and survives undo, redo and IR export', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.addInitScript(() => {
+    const connect = AudioNode.prototype.connect;
+    window.liveBusConnections = 0;
+    AudioNode.prototype.connect = function(node, ...args) {
+      if (this.context instanceof AudioContext && node instanceof AudioWorkletNode) window.liveBusConnections++;
+      return connect.call(this, node, ...args);
+    };
+  });
+  await page.goto('http://127.0.0.1:' + server.address().port + '/index.html');
+  const project = createEmptyProjectV2();
+  const inserts = [{ id: 'glue', type: 'vca-compressor', enabled: true, params: { ratio: 6, thresholdDb: -35 } }];
+  project.buses = [{ id: 'drums', kind: 'group', name: 'Drum Bus', gainDb: 0, pan: 0, inserts }];
+  project.tracks.push({ id: 'lead', name: 'Test', kind: 'instrument', instrument: { patchId: 'basic-sine' },
+    outputBusId: 'drums', channel: { gainDb: 0, pan: 0, mute: false, solo: false },
+    clips: [{ id: 'c', startTick: 0, durationTicks: 3840,
+      notes: [{ tick: 0, duration: 3840, pitch: 60, velocity: 110 }] }] });
+  await page.setInputFiles('#projectFile', { name: 'group.muse.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(project)) });
+  await page.waitForFunction(() => document.querySelector('#projectFileStatus').textContent.includes('インポートしました'));
+  await page.click('#btnPlay');
+  await page.waitForFunction(() => window.liveBusConnections > 0);
+  const count = await page.evaluate(() => window.liveBusConnections);
+  await page.click('.folder-inserts > summary');
+  const ratio = page.locator('.folder-inserts [name=ratio]').first();
+  assert.equal(await ratio.inputValue(), '6');
+  await ratio.fill('10');
+  await ratio.press('Tab');
+  await page.waitForFunction(before => window.liveBusConnections > before, count);
+  await page.click('#btnUndo');
+  assert.equal(await ratio.inputValue(), '6');
+  await page.click('#btnRedo');
+  assert.equal(await ratio.inputValue(), '10');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btnProjectExportV2')]);
+  const doc = validateProjectV2(JSON.parse(await fs.readFile(await download.path(), 'utf8')));
+  inserts[0].params.ratio = 10;
+  assert.deepEqual(doc.buses.find(b => b.id === 'drums').inserts, inserts);
+  assert.equal(doc.tracks[0].outputBusId, 'drums');
+  assert.deepEqual(errors, []);
+});

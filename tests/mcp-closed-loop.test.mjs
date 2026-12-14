@@ -723,3 +723,48 @@ test('M5A-2: MCP analyzes and exports the five-instrument ensemble as 24-bit WAV
     assert.ok(Math.sqrt(sum / (data.length / 6)) > 0.003, 'Strings must sustain at ' + start + ' s');
   }
 });
+
+test('group DSP acts on the sum before the fader and leaves individual stems intact', { timeout: 60000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'muse-group-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create' });
+  const { busId } = await call('bus_configure', { kind: 'group', name: 'Drum Bus' });
+  for (const pitch of [36, 38]) {
+    const { trackId } = await call('track_configure', {
+      action: 'add', outputBusId: busId, instrument: { patchId: 'sfz-acoustic-kit' },
+    });
+    await call('clip_write', { trackId, startBar: 1, endBar: 1,
+      notes: [1, 2, 3, 4].map(beat => ({ bar: 1, beat, pitch, velocity: 116, durationBeats: 0.3 })) });
+  }
+  const analyze = () => call('audio_analyze_mix', { includeStems: true, includeMasking: true });
+  let dry;
+  try {
+    dry = await analyze();
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+  const { snapshotId } = await call('project_manage', { action: 'snapshot' });
+  const inserts = [{ id: 'glue', type: 'vca-compressor', enabled: true,
+    params: { thresholdDb: -32, ratio: 6, attackMs: 0.1, makeupDb: 0 } }];
+  await call('bus_configure', { busId, inserts });
+  const { delta } = await call('audio_ab_compare', { baselineSnapshotId: snapshotId });
+  assert.ok(delta.samplePeakDbfs < -1 && delta.integratedLufs < -1 && delta.crestFactorDb < 0, JSON.stringify(delta));
+  const path = join(directory, 'bus.muse.json');
+  await call('project_manage', { action: 'save', path });
+  await call('project_manage', { action: 'load', path });
+  assert.deepEqual(JSON.parse(await readFile(path)).buses[0].inserts, inserts);
+  await call('bus_configure', { busId, gainDb: -5, pan: 0.3 });
+  const wet = await analyze();
+  // Independent Chromium renders can differ by a few floating-point ULPs.
+  function compare(actual, expected) {
+    if (typeof expected === 'number') assert.ok(Math.abs(actual - expected) < 0.001);
+    else if (expected && typeof expected === 'object') {
+      assert.deepEqual(Object.keys(actual), Object.keys(expected));
+      for (const key of Object.keys(expected)) compare(actual[key], expected[key]);
+    } else assert.equal(actual, expected);
+  }
+  compare(wet.stems, dry.stems);
+  compare(wet.masking, dry.masking);
+});

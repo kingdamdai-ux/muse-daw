@@ -68,7 +68,7 @@ async function prepareBrowserRender(project, routing = 'mix'){
   if (cached?.tracks === project.tracks && cached.sampleRate === sampleRate) return cached.ready;
   const ir = browserRouteProject(project);
   if (!hasRouteAudio(ir)) return project;
-  const ready = prepareProjectRouteAudio(ir, project.tracks, sampleRate).then(route => {
+  const ready = prepareProjectRouteAudio(ir, project.tracks, sampleRate, project.folders).then(route => {
     const prepared = { ...project, ...route };
     browserRenders.set(prepared, { tracks: project.tracks, sampleRate, ready });
     return prepared;
@@ -474,16 +474,16 @@ function refreshLiveRoute(){
     return;
   }
   const settings = JSON.stringify([ir.tracks, ir.buses]);
-  if (liveRoute?.tracks === state.tracks && liveRoute.assets === ir.assets && liveRoute.settings === settings) {
+  if (liveRoute?.tracks === state.tracks && liveRoute.folders === state.folders && liveRoute.assets === ir.assets && liveRoute.settings === settings) {
     return liveRoutePending;
   }
-  const request = liveRoute = { tracks: state.tracks, assets: ir.assets, settings };
+  const request = liveRoute = { tracks: state.tracks, folders: state.folders, assets: ir.assets, settings };
   const context = ctx;
   liveRoutePending = (async () => {
-    const prepared = await prepareProjectRouteAudio(ir, request.tracks, context.sampleRate);
+    const prepared = await prepareProjectRouteAudio(ir, request.tracks, context.sampleRate, request.folders);
     await Promise.all([
       ...Array.from(prepared.instrumentPatches.values(), patch => patch.prepareContext?.(context)),
-      prepared.fdnReverb || prepared.trackEffects.size ? loadRouteEffects(context) : undefined,
+      prepared.fdnReverb || prepared.trackEffects.size || prepared.busEffects.size ? loadRouteEffects(context) : undefined,
     ]);
     if (liveRoute !== request) return false;
     graph.setRouteAudio(prepared);
@@ -6660,7 +6660,7 @@ function projectSnapshot(project = state, clone = structuredClone){
     ...(project.comments.length && { comments: project.comments.slice() }),
     ...(project.videoReference && { videoReference: copyVideoReference(project.videoReference) }),
     ...(project.videoMarkers?.length && { videoMarkers: project.videoMarkers.map(({ name, seconds }) => ({ name, seconds })) }),
-    ...(project.folders?.length && { folders: project.folders.map(folder => ({ ...folder })) }),
+    ...(project.folders?.length && { folders: structuredClone(project.folders) }),
     scenes: project.scenes.map(function(scene){ return { name: scene.name, clips: scene.clips.slice() }; }),
     sectionLoop: project.sectionLoop,
     mixSnapshots: clone(project.mixSnapshots),
@@ -6831,7 +6831,7 @@ function applyProject(p, definitions = loadedPlugins){
   Object.assign(state, restoreProjectMix(p));
   state.routeProject = p.routeProject && structuredClone(p.routeProject);
   state.routeReverb = p.routeReverb && structuredClone(p.routeReverb);
-  state.folders = (p.folders ?? []).map(folder => ({ ...folder }));
+  state.folders = structuredClone(p.folders ?? []);
   state.tracks = restoreProjectTracks(p, state.stepCount);
   for (const [index, track] of state.tracks.entries()){
     const buffer = p.tracks?.[index]?.externalStemBuffer;
@@ -12006,7 +12006,7 @@ function mountBassRoutePresets(track, controls){
   syncFmControls(track, fm);
 }
 
-function mountRouteTrackEffects(track, editor){
+function mountRouteTrackEffects(track, editor, field = 'routeEffects'){
   for (const [type, label] of [
     ['vca-compressor', 'VCA コンプレッサー'],
     ['transient-shaper', 'トランジェントシェイパー'],
@@ -12023,12 +12023,12 @@ function mountRouteTrackEffects(track, editor){
     active.append(toggle, ' ' + label + 'を有効にする');
     const parameters = document.createElement('div');
     parameters.className = 'row';
-    const existing = () => track.routeEffects?.find(insert => insert.type === type);
+    const existing = () => track[field]?.find(insert => insert.type === type);
     function update(change){
       const previous = existing();
       const effect = { id: previous?.id ?? type, type, enabled: toggle.checked, params: {}, ...previous, ...change };
-      track.routeEffects = previous ? track.routeEffects.map(insert => insert === previous ? effect : insert)
-        : [...(track.routeEffects ?? []), effect];
+      track[field] = previous ? track[field].map(insert => insert === previous ? effect : insert)
+        : [...(track[field] ?? []), effect];
     }
     toggle.checked = existing()?.enabled ?? false;
     toggle.onchange = trackEdit(() => update({ enabled: toggle.checked }));
@@ -13081,6 +13081,13 @@ function mountTrackFolder(folder){
   var heading = section.querySelector('h2');
   var members = /** @type {HTMLElement} */ (section.querySelector('.track-folder-members'));
   var collapse = /** @type {HTMLButtonElement} */ (section.querySelector('.folder-collapse'));
+  const effects = document.createElement('details');
+  effects.className = 'folder-inserts';
+  const summary = document.createElement('summary');
+  summary.textContent = 'グループバスのエフェクト';
+  effects.append(summary);
+  mountRouteTrackEffects(folder, effects, 'inserts');
+  members.before(effects);
   members.id = 'folder-members-' + folder.id;
   collapse.setAttribute('aria-controls', members.id);
   collapse.onclick = trackEdit(function(){

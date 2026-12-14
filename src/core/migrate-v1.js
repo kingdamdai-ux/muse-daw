@@ -134,6 +134,7 @@ function toTrack(track, index, tracks, assets, scale, durationTicks){
 function toBuses(project, tracks){
   const buses = (project.folders ?? []).map(folder => ({
     id: groupId(folder.id), kind: 'group', name: folder.name,
+    ...(folder.inserts && { inserts: structuredClone(folder.inserts) }),
     gainDb: linearToDb(folder.vol ?? 1), pan: folder.pan ?? 0, mute: !!folder.mute, solo: !!folder.solo,
   }));
   for (const [send, type] of Object.entries(SENDS)){
@@ -514,6 +515,7 @@ function decode(doc, steps, resolveAudioAsset){
     folders: folders.map((bus, index) => ({
       id: index + 1, name: bus.name.slice(0, 80).trim() || 'Group', collapsed: false, vol: gain(bus.gainDb),
       pan: bus.pan, mute: bus.mute ?? false, solo: bus.solo ?? false,
+      ...(bus.inserts && { inserts: structuredClone(bus.inserts) }),
     })),
     tracks,
   };
