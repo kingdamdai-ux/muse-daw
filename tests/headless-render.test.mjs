@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { HybridBackend } from '../mcp/backends/hybrid.mjs';
+import { WebHeadlessBackend } from '../mcp/backends/web-headless.mjs';
 import { SessionStore } from '../mcp/session-store.mjs';
 import { createToolHandler } from '../mcp/tools/index.mjs';
 import { readStemArchive } from './stem-archive.mjs';
@@ -908,4 +909,36 @@ test('timeline clips retain source offset, gain and fade phase when rendering fr
     return [Math.max(...part.slice(0, 12000)), delta(full.subarray(96000), 1), delta(loud, 10 ** (-6 / 20))];
   }, project);
   assert.ok(result[0] > 0.001 && result[1] < 0.0001 && result[2] < 0.0001, JSON.stringify(result));
+});
+
+test('late browser connections and reloads replay the latest preview state safely and restore project title', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  t.after(async () => { await browser.close(); server.close(); });
+  const call = createToolHandler(new SessionStore(), new WebHeadlessBackend());
+  await call('project_manage', { action: 'create', title: 'Late Join Song' });
+  await call('arrangement_set_structure', { totalBars: 4, initialBpm: 128 });
+  const { trackId } = await call('track_configure', { action: 'add', name: 'Synth', instrument: { patchId: 'basic-sine' } });
+  await call('clip_write', { trackId, startBar: 1, endBar: 2, notes: [{ bar: 1, beat: 1, durationBeats: 2, pitch: 60, velocity: 100 }] });
+
+  const page1 = await browser.newPage();
+  const previous = process.env.MUSE_DEV_SERVER_URL;
+  process.env.MUSE_DEV_SERVER_URL = base;
+  t.after(() => { process.env.MUSE_DEV_SERVER_URL = previous; });
+  await Promise.all([page1.waitForResponse(base + '/__muse_sync/events'), page1.goto(base + '/index.html')]);
+  const pushed = await call('browser_preview_sync', { play: true, seekBar: 2 });
+  assert.equal(pushed.connected, true);
+  await page1.waitForFunction(() => document.querySelector('#projectName').value === 'Late Join Song');
+
+  const page2 = await browser.newPage();
+  await Promise.all([page2.waitForResponse(base + '/__muse_sync/events'), page2.goto(base + '/index.html')]);
+  await page2.waitForFunction(() => document.querySelector('#projectName').value === 'Late Join Song' &&
+    document.querySelector('#bpm').value === '128');
+  const state2 = await page2.evaluate(() => ({ playing: document.querySelector('#btnPlay').textContent,
+    stepCount: window.__MUSE_DAW__.getState().stepCount }));
+  assert.equal(state2.stepCount, 64);
+  assert.ok(!state2.playing.includes('再生中'));
 });

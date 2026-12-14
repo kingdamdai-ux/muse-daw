@@ -1873,11 +1873,33 @@ function refreshAutomationParam(track, key){
   }
 }
 
+function refreshBusAutomation(target, key, points){
+  if (!graph) return;
+  var now = ctx.currentTime;
+  var position = playing && audiblePosition(now);
+  var lane = state.automationEnabled && playing && !performanceMode && points;
+  for (const { param, scale, fallback } of graph.busAutomationTargets(target, key)){
+    param.cancelScheduledValues(now);
+    if (position && lane) scheduleAutomationLane(param, lane, position.tick, position.time, state, now, scale);
+    else param.setValueAtTime(fallback, now);
+    if (lane){
+      scheduledPositions.forEach(function(next){
+        if (next.time > now) scheduleAutomationLane(param, lane, next.tick, next.time, state, next.time, scale);
+      });
+    }
+  }
+}
+
 function refreshAutomation(){
   state.tracks.forEach(function(track){
     AUTOMATION_KEYS.forEach(function(key){ refreshAutomationParam(track, key); });
     refreshMidiAutomation(track);
   });
+  for (const folder of state.folders ?? []){
+    for (const key of ['vol', 'pan']) refreshBusAutomation(folder, key, folder.automation?.[key]);
+  }
+  for (const id of ['reverb', 'delay']) refreshBusAutomation(id, 'vol', state.busAutomation?.[id]?.vol);
+  refreshBusAutomation('master', 'vol', state.masterAutomation?.vol);
 }
 
 function setAutomatableValue(track, key, value){
@@ -6688,6 +6710,8 @@ function projectSnapshot(project = state, clone = structuredClone){
     compressor: Object.assign({}, project.compressor),
     mastering: clone(project.mastering),
     ...(project.masterEq && { masterEq: clone(project.masterEq) }),
+    ...(project.masterAutomation && { masterAutomation: clone(project.masterAutomation) }),
+    ...(project.busAutomation && { busAutomation: clone(project.busAutomation) }),
     limiter: Object.assign({}, project.limiter),
     chorus: Object.assign({}, project.chorus),
     tracks: project.tracks.map(function(track){
@@ -7993,10 +8017,10 @@ function validMidiAutomation(track){
     });
 }
 
-function validAutomation(curves){
+function validAutomation(curves, keys = AUTOMATION_KEYS){
   return curves && typeof curves === 'object' && !Array.isArray(curves) &&
     Object.entries(curves).every(function([key, points]){
-      return AUTOMATION_KEYS.includes(key) && Array.isArray(points) &&
+      return keys.includes(key) && Array.isArray(points) &&
         points.length > 0 && points.length <= MAX_TICKS &&
         points.every(function(point, index){
           return point && Number.isInteger(point.tick) && inRange(point.tick, 0, MAX_TICKS - 1) &&
@@ -8063,6 +8087,14 @@ function validateMasterMix(project){
     throw new Error('テンポ、スウィング、またはエフェクト設定が不正です。');
   }
   if (project.masterEq !== undefined) validateSchema(project.masterEq, projectV2Rules.properties.master.properties.eq, 'masterEq');
+  if (project.masterAutomation !== undefined && !validAutomation(project.masterAutomation, ['vol'])){
+    throw new Error('マスターオートメーションの設定が不正です。');
+  }
+  if (project.busAutomation !== undefined && (!project.busAutomation || typeof project.busAutomation !== 'object' ||
+      Array.isArray(project.busAutomation) || Object.entries(project.busAutomation).some(([key, value]) =>
+        !['reverb', 'delay'].includes(key) || !validAutomation(value, ['vol'])))){
+    throw new Error('バスオートメーションの設定が不正です。');
+  }
   if (project.mastering !== undefined && !validMastering(project.mastering)){
     throw new Error('マスタリングチェーンの設定が不正です。');
   }
@@ -8129,7 +8161,8 @@ function validateTrackFolders(project){
     if (!folder || !Number.isSafeInteger(folder.id) || folder.id < 1 || ids.has(folder.id) ||
         typeof folder.name !== 'string' || !folder.name.trim() || folder.name.length > MAX_TRACK_NAME ||
         typeof folder.collapsed !== 'boolean' || typeof folder.mute !== 'boolean' || typeof folder.solo !== 'boolean' ||
-        !inRange(folder.vol, 0, 1) || !inRange(folder.pan, -1, 1)) return false;
+        !inRange(folder.vol, 0, 1) || !inRange(folder.pan, -1, 1) ||
+        (folder.automation !== undefined && !validAutomation(folder.automation, ['vol', 'pan']))) return false;
     ids.add(folder.id);
     return true;
   })) throw new Error('トラックフォルダの設定が不正です。');
@@ -8478,7 +8511,10 @@ async function prepareImportedProject(raw){
 
 function applyImportedProject(project){
   saveAutomaticBackup();
-  editProject(function(){ applyProject(project, new Map()); });
+  editProject(function(){
+    applyProject(project, new Map());
+    if (typeof project.projectTitle === 'string') $('projectName').value = project.projectTitle;
+  });
   resetReferenceForProject();
   restoreProjectShortcuts(project);
   saveAutomaticBackup();
@@ -10290,7 +10326,7 @@ function loadAudioEncoder(format){
 async function encodeAudioExport(buffer, format, wavFormat){
   if (format === 'wav') return encodeWav(buffer, wavFormat);
   var encoder = await loadAudioEncoder(format);
-  return format === 'mp3' ? encodeMp3(encoder, buffer) : encodeFlac(encoder, buffer);
+  return format === 'mp3' ? encodeMp3(encoder, buffer, { yieldToUi: true }) : encodeFlac(encoder, buffer, { yieldToUi: true });
 }
 
 function downloadAudioExport(blob, name){

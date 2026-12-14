@@ -47,10 +47,12 @@ async function previewFile(req, res, pathname, cache) {
     const files = sessions.get(session) ?? new Map();
     if (files.has(pathname)) return json(res, 409, {});
     while (sessions.size && ((!sessions.has(session) && sessions.size >= 2) || cache.bytes + size > MAX_PREVIEW_BYTES)) {
-      const old = [...sessions.keys()].find(id => id !== session);
+      const old = [...sessions.keys()].find(id => id !== session && id !== cache.lastStemSession)
+        ?? [...sessions.keys()].find(id => id !== session);
       if (!old) return json(res, 413, {});
       for (const buffer of sessions.get(old).values()) cache.bytes -= buffer.length;
       sessions.delete(old);
+      if (old === cache.lastStemSession) cache.lastSync = cache.lastStemSession = null;
     }
     const wav = Buffer.allocUnsafe(size);
     let offset = 0;
@@ -115,6 +117,7 @@ function handleSync(req, res, pathname, clients, cache) {
       'Cache-Control': 'no-store',
     });
     res.write(': connected\n\n');
+    if (cache.lastSync) res.write('event: sync\ndata: ' + JSON.stringify(cache.lastSync) + '\n\n');
     clients.add(res);
     const ping = setInterval(() => {
       if (res.writableLength > MAX_SYNC_BYTES) res.destroy();
@@ -170,6 +173,10 @@ function handleSync(req, res, pathname, clients, cache) {
       return;
     }
     let clientCount = 0;
+    cache.lastSync = { ...payload, play: false };
+    cache.lastStemSession = Object.values(payload.externalStemUrls ?? {})
+      .map(url => stemUrl.exec(url)?.[1])
+      .find(Boolean) ?? null;
     const event = 'event: sync\ndata: ' + JSON.stringify(payload) + '\n\n';
     for (const client of clients) {
       if (client.destroyed || client.writableEnded) continue;
@@ -205,7 +212,8 @@ const MIME_TYPES = {
 
 export function createDevServer(rootDir = ROOT_DIR, { stemFiles = new Map(), assetFiles = new Map() } = {}) {
   const clients = new Set();
-  const cache = { assets: new Map(), assetBytes: 0, sessions: new Map(), bytes: 0, busy: false };
+  const cache = { assets: new Map(), assetBytes: 0, sessions: new Map(), bytes: 0, busy: false,
+    lastSync: null, lastStemSession: null };
   return http.createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', 'http://localhost');

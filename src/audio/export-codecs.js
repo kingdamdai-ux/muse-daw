@@ -2,7 +2,7 @@ function integerPcm(sample, scale){
   return Math.round(Math.max(-1, Math.min(1, sample)) * (sample < 0 ? scale : scale - 1));
 }
 
-export async function encodeMp3(lame, buffer){
+export async function encodeMp3(lame, buffer, { yieldToUi = false } = {}){
   var encoder = new lame.Mp3Encoder(2, buffer.sampleRate, 192);
   var left = buffer.getChannelData(0), right = buffer.getChannelData(1);
   var pcmLeft = new Int16Array(1152), pcmRight = new Int16Array(1152);
@@ -14,13 +14,13 @@ export async function encodeMp3(lame, buffer){
       pcmRight[i] = integerPcm(right[offset + i], 0x8000);
     }
     chunks.push(encoder.encodeBuffer(pcmLeft.subarray(0, count), pcmRight.subarray(0, count)));
-    if (offset % (pcmLeft.length * 32) === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    if (yieldToUi && offset % (pcmLeft.length * 32) === 0) await new Promise(resolve => setTimeout(resolve, 0));
   }
   chunks.push(encoder.flush());
   return new Blob(chunks, { type: 'audio/mpeg' });
 }
 
-export async function encodeFlac(flac, buffer){
+export async function encodeFlac(flac, buffer, { yieldToUi = false } = {}){
   var encoder = flac.create_libflac_encoder(buffer.sampleRate, 2, 24, 5, buffer.length, false);
   if (!encoder) throw new Error('FLACエンコーダーを作成できませんでした。');
   var chunks = [], metadata;
@@ -41,7 +41,7 @@ export async function encodeFlac(flac, buffer){
       if (!flac.FLAC__stream_encoder_process_interleaved(encoder, pcm.subarray(0, count * 2), count)){
         throw new Error('FLACフレームを生成できませんでした。');
       }
-      if (offset % (blockSize * 4) === 0) await new Promise(resolve => setTimeout(resolve, 0));
+      if (yieldToUi && offset % (blockSize * 4) === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
     if (!flac.FLAC__stream_encoder_finish(encoder) || !metadata){
       throw new Error('FLACストリームを確定できませんでした。');

@@ -981,3 +981,39 @@ test('master_set_chain bypass is bit-transparent and eight bands filter the mast
   assert.ok(wet.master.bandRmsDbfs.bass_60_150 < dry.master.bandRmsDbfs.bass_60_150 - 8);
   assert.deepEqual(wet.stems, dry.stems);
 });
+
+test('automation_write drives group bus, aux reverb, and master volume across bars', async t => {
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create', title: 'Automation Test' });
+  await call('arrangement_set_structure', { totalBars: 2, initialBpm: 120 });
+  const { busId: groupId } = await call('bus_configure', { kind: 'group', name: 'Synth Bus', gainDb: 0 });
+  await call('bus_configure', { busId: 'reverb', kind: 'aux', name: 'Room', gainDb: 0,
+    inserts: [{ id: 'room', type: 'reverb', enabled: true, params: { reverbPreset: 'hall' } }] });
+  const { trackId } = await call('track_configure', { action: 'add', name: 'Lead',
+    outputBusId: groupId, instrument: { patchId: 'basic-sine' } });
+  await call('mixer_set_channel', { trackId, gainDb: 0, sends: [{ busId: 'reverb', gainDb: 0 }] });
+  await call('clip_write', { trackId, startBar: 1, endBar: 2, notes: [
+    { bar: 1, beat: 1, durationBeats: 3.5, pitch: 69, velocity: 100 },
+    { bar: 2, beat: 1, durationBeats: 3.5, pitch: 69, velocity: 100 },
+  ] });
+  await call('automation_write', { targetId: groupId, param: 'vol', points: [
+    { tick: 0, value: 1, interp: 'step' }, { tick: 3840, value: 0.25, interp: 'step' },
+  ] });
+  await call('automation_write', { targetId: 'reverb', param: 'vol', points: [
+    { tick: 0, value: 0, interp: 'step' }, { tick: 3840, value: 1, interp: 'step' },
+  ] });
+  await call('automation_write', { targetId: 'master', param: 'vol', points: [
+    { tick: 0, value: 1, interp: 'step' }, { tick: 3840, value: 0.5, interp: 'step' },
+  ] });
+  let bar1, bar2;
+  try {
+    bar1 = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: false });
+    bar2 = await call('audio_analyze_mix', { startBar: 2, endBar: 2, includeStems: false });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+  // Group drops by -12 dB and master drops by -6 dB in bar 2 even with reverb active.
+  assert.ok(bar1.master.integratedLufs - bar2.master.integratedLufs > 8,
+    `Expected bar2 quieter than bar1: bar1=${bar1.master.integratedLufs}, bar2=${bar2.master.integratedLufs}`);
+});

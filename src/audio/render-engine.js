@@ -1179,6 +1179,31 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     return channels.get(track).sends[key].gain;
   }
 
+  function busAutomationTargets(target, key){
+    if (target === 'master'){
+      return !bypassMaster && master && key === 'vol'
+        ? [{ param: master.gain, scale: 1, fallback: project.master }] : [];
+    }
+    if (target === 'reverb'){
+      if (key !== 'vol') return [];
+      const active = routeAudio.reverbEnabled ?? project.reverbEnabled;
+      return active ? [{ param: verbWet.gain, scale: 0.9, fallback: project.reverbMix * 0.9 }] : [];
+    }
+    if (target === 'delay'){
+      if (key !== 'vol' || !project.delayEnabled) return [];
+      const legacy = project.delayDivision === 'legacy';
+      return [{ param: (legacy ? legacyDelayWet : delayWet).gain, scale: legacy ? 0.72 : 1,
+        fallback: project.delayMix * (legacy ? 0.72 : 1) }];
+    }
+    const buses = folderBuses.get(target);
+    if (!buses || (key === 'vol' && target.mute)) return [];
+    const fallback = key === 'vol' ? target.vol : target.pan;
+    return Object.values(buses).flatMap(bus => {
+      const param = key === 'vol' ? bus.gain.gain : bus.pan?.pan;
+      return param ? [{ param, scale: 1, fallback }] : [];
+    });
+  }
+
   function syncTracks(){
     var active = new Set(project.tracks);
     channels.forEach(function(channel, track){
@@ -1349,7 +1374,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
              maximizer = node;
              applyFx();
            },
-           applyTrackFx: applyTrackFx, automationParam: automationParam, masterMeter: masterMeter,
+           applyTrackFx: applyTrackFx, automationParam: automationParam, busAutomationTargets: busAutomationTargets, masterMeter: masterMeter,
            output: output, mixMonitor: mixMonitor, referenceMonitor: referenceMonitor, referenceLevel: referenceLevel,
            selectSpectrum: selectSpectrum, triggerDuck: triggerDuck, resetDuck: resetDuck,
            updateFrozenFader: function(track){
@@ -1380,6 +1405,8 @@ function restoreProjectMix(p){
   project.reverbEnabled = p.reverbEnabled ?? false;
   project.compressor = Object.assign({}, DEFAULT_COMPRESSOR, p.compressor);
   project.masterEq = p.masterEq && structuredClone(p.masterEq);
+  project.masterAutomation = p.masterAutomation && structuredClone(p.masterAutomation);
+  project.busAutomation = p.busAutomation && structuredClone(p.busAutomation);
   project.mastering = structuredClone(p.mastering ?? DEFAULT_MASTERING);
   project.limiter = Object.assign({}, DEFAULT_LIMITER, p.limiter);
   project.chorus = Object.assign({}, DEFAULT_CHORUS, p.chorus);
@@ -2379,11 +2406,11 @@ function automationValue(points, tick){
   return automationSegmentValue(points[right - 1], points[right], tick);
 }
 
-function scheduleAutomationLane(param, points, tick, time, project, now = time){
+function scheduleAutomationLane(param, points, tick, time, project, now = time, scale = 1){
   var right = midiTimelinePoint(points, tick);
   var a = points[right - 1], b = points[right];
   if (a?.interpolation !== 'bezier' || !b){
-    param.setValueAtTime(a && b ? automationSegmentValue(a, b, tick) : (a ?? b).value, now);
+    param.setValueAtTime((a && b ? automationSegmentValue(a, b, tick) : (a ?? b).value) * scale, now);
     return;
   }
   function sampleTime(offset){
@@ -2400,10 +2427,10 @@ function scheduleAutomationLane(param, points, tick, time, project, now = time){
     }
     elapsed = (low + high) / 2;
   }
-  param.setValueAtTime(automationSegmentValue(a, b, tick + elapsed), now);
+  param.setValueAtTime(automationSegmentValue(a, b, tick + elapsed) * scale, now);
   for (var offset of [0.25, 0.5, 0.75, 0.999]){
     var sample = sampleTime(offset);
-    if (sample > now) param.linearRampToValueAtTime(automationSegmentValue(a, b, tick + offset), sample);
+    if (sample > now) param.linearRampToValueAtTime(automationSegmentValue(a, b, tick + offset) * scale, sample);
   }
 }
 
@@ -2472,6 +2499,27 @@ function scheduleAutomation(g, tick, time, project){
       if (param) scheduleAutomationLane(param, points, tick, time, project);
     });
   });
+  for (const folder of project.folders ?? []){
+    for (const key of ['vol', 'pan']){
+      const points = folder.automation?.[key];
+      if (!points) continue;
+      for (const { param, scale } of g.busAutomationTargets(folder, key)){
+        scheduleAutomationLane(param, points, tick, time, project, time, scale);
+      }
+    }
+  }
+  for (const [id, lanes] of Object.entries(project.busAutomation ?? {})){
+    const points = lanes?.vol;
+    if (!points) continue;
+    for (const { param, scale } of g.busAutomationTargets(id, 'vol')){
+      scheduleAutomationLane(param, points, tick, time, project, time, scale);
+    }
+  }
+  if (project.masterAutomation?.vol){
+    for (const { param, scale } of g.busAutomationTargets('master', 'vol')){
+      scheduleAutomationLane(param, project.masterAutomation.vol, tick, time, project, time, scale);
+    }
+  }
 }
 
 var clipPatterns = new WeakMap();

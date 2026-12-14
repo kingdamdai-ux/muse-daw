@@ -132,17 +132,22 @@ function toTrack(track, index, tracks, assets, scale, durationTicks){
   };
 }
 
-function toBuses(project, tracks){
+function toBuses(project, tracks, scale){
+  const convert = automation => Object.fromEntries(Object.entries(automation)
+    .map(([key, points]) => [key, toLane(points, scale)]));
   const buses = (project.folders ?? []).map(folder => ({
     id: groupId(folder.id), kind: 'group', name: folder.name,
     ...(folder.inserts && { inserts: structuredClone(folder.inserts) }),
+    ...(folder.automation && { automation: convert(folder.automation) }),
     gainDb: linearToDb(folder.vol ?? 1), pan: folder.pan ?? 0, mute: !!folder.mute, solo: !!folder.solo,
   }));
   for (const [send, type] of Object.entries(SENDS)){
     const keys = [`${type}Mix`, `${type}Enabled`, `${type}Preset`, `${type}Division`,
       `${type}Time`, `${type}Feedback`, `${type}Cutoff`];
-    if (!keys.some(key => project[key] !== undefined) && !tracks.some(track => track[send] !== undefined)) continue;
+    const automation = project.busAutomation?.[type];
+    if (!keys.some(key => project[key] !== undefined) && !tracks.some(track => track[send] !== undefined) && !automation) continue;
     buses.push({ id: type, kind: 'aux', name: type, gainDb: linearToDb(project[`${type}Mix`] ?? 1),
+      ...(automation && { automation: convert(automation) }),
       pan: 0, inserts: [{ id: type, type, enabled: !!project[`${type}Enabled`], params: pick(project, keys.slice(2)) }] });
   }
   return buses;
@@ -167,8 +172,12 @@ function toTransport(project, transport){
   if (project.swing !== undefined) transport.swing = project.swing;
 }
 
-function toMaster(project, master){
+function toMaster(project, master, scale){
   if (project.masterEq) master.eq = structuredClone(project.masterEq);
+  if (project.masterAutomation && Object.keys(project.masterAutomation).length){
+    master.automation = Object.fromEntries(Object.entries(project.masterAutomation)
+      .map(([key, points]) => [key, toLane(points, scale)]));
+  }
   const quality = project.quality;
   if (quality){
     master.quality = {
@@ -211,10 +220,10 @@ export function migrateV1ToV2(project, { preserveV1Extras = false } = {}){
   doc.sections = (project.sections ?? []).map((section, i) =>
     ({ ...pick(section, ['name', 'startBar', 'endBar', 'color']), id: String(section.id ?? `section-${i + 1}`) }));
   doc.assets = {};
-  doc.buses = toBuses(project, tracks);
+  doc.buses = toBuses(project, tracks, scale);
   doc.tracks = tracks.map((track, index) => toTrack(track, index, tracks, doc.assets, scale, Math.max(STEP, steps * STEP)));
   doc.master.gainDb = linearToDb(project.master ?? 0.8);
-  toMaster(project, doc.master);
+  toMaster(project, doc.master, scale);
   if (project.mastering?.targetLufs !== undefined) doc.meta.mixTarget = { targetLufs: project.mastering.targetLufs };
   validateProjectV2(doc);
   if (preserveV1Extras) savedExtras.set(doc, { original: structuredClone(project), baseline: structuredClone(doc) });
@@ -334,10 +343,10 @@ function fromControllers(clips, lastTick){
   }));
 }
 
-function fromAutomation(automation, lastTick){
+function fromAutomation(automation, lastTick, allowed = ['vol', 'pan', ...Object.keys(SENDS)]){
   const lanes = new Map();
   collectPoints(automation, 0, lanes, lastTick, (tick, point, key) => {
-    if (!['vol', 'pan', ...Object.keys(SENDS)].includes(key)) return;
+    if (!allowed.includes(key)) return;
     const position = Math.floor(v2TickToV1(tick));
     return { tick: position, value: clamp(point.value, key === 'pan' ? -1 : 0, 1), interpolation: 'linear' };
   });
@@ -481,9 +490,13 @@ export function findLegacyAuxBus(doc, type){
     doc.buses?.find(bus => bus.kind === 'aux' && bus.inserts?.some(insert => insert.type === type));
 }
 
-function fromMix(doc){
+function fromMix(doc, lastTick){
   const result = { master: gain(doc.master.gainDb) };
   if (doc.master.eq) result.masterEq = structuredClone(doc.master.eq);
+  if (doc.master.automation){
+    const lanes = fromAutomation(doc.master.automation, lastTick, ['vol']);
+    if (Object.keys(lanes).length) result.masterAutomation = lanes;
+  }
   if (doc.master.quality) result.quality = legacyQuality(doc.master.quality);
   if (doc.master.multiband || doc.master.maximizer || doc.meta.mixTarget?.targetLufs !== undefined){
     const { enabled, thresholdDb, ceilingDbtp, releaseMs } = doc.master.maximizer ?? {};
@@ -496,6 +509,7 @@ function fromMix(doc){
     };
   }
   const busIds = {};
+  const busAutomation = {};
   for (const type of Object.values(SENDS)){
     const bus = findLegacyAuxBus(doc, type);
     busIds[type] = bus?.id ?? type;
@@ -504,24 +518,37 @@ function fromMix(doc){
     const keys = type === 'reverb' ? ['reverbPreset'] : ['delayDivision', 'delayTime', 'delayFeedback', 'delayCutoff'];
     Object.assign(result, pick(insert?.params ?? {}, keys),
       { [`${type}Mix`]: gain(bus.gainDb), [`${type}Enabled`]: insert?.enabled ?? !bus.mute });
+    if (bus.automation){
+      const lanes = fromAutomation(bus.automation, lastTick, ['vol']);
+      if (Object.keys(lanes).length) busAutomation[type] = lanes;
+    }
   }
+  if (Object.keys(busAutomation).length) result.busAutomation = busAutomation;
   return { result, busIds };
 }
 
 function decode(doc, steps, resolveAudioAsset){
+  const lastTick = steps * STEP;
   const folders = (doc.buses ?? []).filter(bus => bus.kind === 'group').slice(0, MAX_TRACK_FOLDERS);
   const ids = new Map(folders.map((bus, index) => [bus.id, index + 1]));
-  const { result, busIds } = fromMix(doc);
+  const { result, busIds } = fromMix(doc, lastTick);
   const tracks = doc.tracks.map((track, index) => fromTrack(track, index, doc, steps, ids, busIds, resolveAudioAsset));
-  return {
-    ticksPerStep: TICKS_PER_STEP, stepCount: steps, ...fromTransport(doc.transport, steps * STEP),
-    ...fromHarmony(doc, Math.ceil(steps / DEFAULT_STEPS)), ...result,
-    automationEnabled: tracks.some(track => Object.keys(track.automation ?? {}).length > 0),
-    folders: folders.map((bus, index) => ({
+  const decodedFolders = folders.map((bus, index) => {
+    const lanes = bus.automation ? fromAutomation(bus.automation, lastTick, ['vol', 'pan']) : null;
+    return {
       id: index + 1, name: bus.name.slice(0, 80).trim() || 'Group', collapsed: false, vol: gain(bus.gainDb),
       pan: bus.pan, mute: bus.mute ?? false, solo: bus.solo ?? false,
       ...(bus.inserts && { inserts: structuredClone(bus.inserts) }),
-    })),
+      ...(lanes && Object.keys(lanes).length && { automation: lanes }),
+    };
+  });
+  return {
+    ticksPerStep: TICKS_PER_STEP, stepCount: steps, ...fromTransport(doc.transport, lastTick),
+    ...fromHarmony(doc, Math.ceil(steps / DEFAULT_STEPS)), ...result,
+    automationEnabled: tracks.some(track => Object.keys(track.automation ?? {}).length > 0) ||
+      decodedFolders.some(folder => Object.keys(folder.automation ?? {}).length > 0) ||
+      Boolean(result.busAutomation || result.masterAutomation),
+    folders: decodedFolders,
     tracks,
   };
 }

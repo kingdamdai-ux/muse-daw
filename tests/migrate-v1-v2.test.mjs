@@ -212,3 +212,24 @@ test('resolves external audio synchronously for V1 sample tracks', () => {
   assert.deepEqual(result.tracks[4].hits, { 6: 100 });
   assert.equal(result.tracks[4].sample.data, 'UklGRg==');
 });
+
+test('round-trips group bus, aux bus, and master automation without polluting empty projects', () => {
+  const doc = createEmptyProjectV2({ title: 'Auto Bus', totalBars: 4 });
+  doc.buses = [
+    { id: 'grp', kind: 'group', name: 'Drums', gainDb: 0, pan: 0,
+      automation: { vol: { points: [{ tick: 0, value: 0.8 }, { tick: 3840, value: 0.4, interp: 'linear' }] } } },
+    { id: 'reverb', kind: 'aux', name: 'Reverb', gainDb: -6, pan: 0,
+      inserts: [{ id: 'reverb', type: 'reverb', enabled: true, params: { reverbPreset: 'room' } }],
+      automation: { vol: { points: [{ tick: 0, value: 0.25 }, { tick: 3840, value: 0.9 }] } } },
+  ];
+  doc.master.automation = { vol: { points: [{ tick: 0, value: 0.8 }, { tick: 7680, value: 0.1 }] } };
+  const legacy = migrateV2ToV1(doc);
+  assert.equal(legacy.automationEnabled, true);
+  assert.equal(legacy.folders[0].automation.vol[1].value, 0.4);
+  assert.equal(legacy.busAutomation.reverb.vol[1].value, 0.9);
+  assert.equal(legacy.masterAutomation.vol[1].value, 0.1);
+  const back = migrateV1ToV2(legacy);
+  assert.equal(back.buses[0].automation.vol.points[1].value, 0.4);
+  assert.equal(back.buses[1].automation.vol.points[1].value, 0.9);
+  assert.equal(back.master.automation.vol.points[1].value, 0.1);
+});

@@ -8,6 +8,7 @@ export function keepBrowserRouteSettings(legacy, source) {
     throw new RangeError('ブラウザで開けるプロジェクトは' + MAX_STEPS / DEFAULT_STEPS + '小節までです。');
   }
   legacy.routeProject = { source };
+  if (source.meta?.title) legacy.projectTitle = source.meta.title;
   const groups = (source.buses ?? []).filter(bus => bus.kind === 'group');
   for (const folder of legacy.folders ?? []) {
     folder.routeId = groups[folder.id - 1]?.id;
