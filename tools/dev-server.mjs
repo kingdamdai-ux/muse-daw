@@ -23,11 +23,55 @@ function allowedSyncRequest(req) {
     && (!site || site === 'same-origin' || site === 'none');
 }
 
-function handleSync(req, res, pathname, clients) {
+const stemUrl = /^\/__muse_sync\/stems\/([a-f0-9-]{36})\/[0-7]\.wav$/;
+const MAX_PREVIEW_BYTES = 512 * 1024 * 1024;
+
+// Only server-issued URL shapes are accepted. Never interpret a track ID as a path.
+async function previewFile(req, res, pathname, cache) {
+  const session = stemUrl.exec(pathname)?.[1];
+  if (!session) return json(res, 404, {});
+  if (req.method === 'GET') {
+    const wav = cache.sessions.get(session)?.get(pathname);
+    if (!wav) return json(res, 404, {});
+    res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': wav.length, 'Cache-Control': 'no-store' });
+    return res.end(wav);
+  }
+  if (req.method !== 'PUT' || req.headers['content-type'] !== 'audio/wav') return json(res, 415, {});
+  const size = Number(req.headers['content-length']);
+  if (!Number.isSafeInteger(size) || size < 44 || size > 48000 * 600 * 6 + 44) return json(res, 413, {});
+  if (cache.busy) return json(res, 409, {});
+  cache.busy = true;
+  try {
+    const sessions = cache.sessions;
+    const files = sessions.get(session) ?? new Map();
+    if (files.has(pathname)) return json(res, 409, {});
+    while (sessions.size && ((!sessions.has(session) && sessions.size >= 2) || cache.bytes + size > MAX_PREVIEW_BYTES)) {
+      const old = [...sessions.keys()].find(id => id !== session);
+      if (!old) return json(res, 413, {});
+      for (const buffer of sessions.get(old).values()) cache.bytes -= buffer.length;
+      sessions.delete(old);
+    }
+    const wav = Buffer.allocUnsafe(size);
+    let offset = 0;
+    for await (const chunk of req) offset += chunk.copy(wav, offset);
+    if (offset !== size || wav.toString('ascii', 0, 4) !== 'RIFF' ||
+        wav.toString('ascii', 8, 12) !== 'WAVE' || wav.readUInt32LE(40) !== size - 44) return json(res, 400, {});
+    files.set(pathname, wav);
+    sessions.set(session, files);
+    cache.bytes += size;
+    return json(res, 201, {});
+  } finally {
+    cache.busy = false;
+  }
+}
+
+function handleSync(req, res, pathname, clients, cache) {
   if (!allowedSyncRequest(req)) {
     json(res, 403, { error: 'Loopback requests only' });
     return;
   }
+  if (pathname === SYNC_PATH + 'status' && req.method === 'GET') return json(res, 200, { clientCount: clients.size });
+  if (pathname.startsWith(SYNC_PATH + 'stems/')) return previewFile(req, res, pathname, cache);
   if (pathname === SYNC_PATH + 'events' && req.method === 'GET') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -76,6 +120,12 @@ function handleSync(req, res, pathname, clients) {
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error();
       const { project, play, seekBar } = payload;
       if (project !== undefined) validateProjectV2(project);
+      if (payload.externalStemUrls !== undefined) {
+        for (const [id, url] of Object.entries(payload.externalStemUrls)) {
+          const session = stemUrl.exec(url)?.[1];
+          if (!cache.sessions.get(session)?.has(url) || !project?.tracks.some(t => t.id === id)) throw new Error();
+        }
+      }
       if (play !== undefined && typeof play !== 'boolean') throw new Error();
       if (seekBar !== undefined && (!Number.isSafeInteger(seekBar) || seekBar < 1)) throw new Error();
     } catch {
@@ -118,6 +168,7 @@ const MIME_TYPES = {
 
 export function createDevServer(rootDir = ROOT_DIR, { stemFiles = new Map() } = {}) {
   const clients = new Set();
+  const cache = { sessions: new Map(), bytes: 0, busy: false };
   return http.createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', 'http://localhost');
@@ -130,7 +181,7 @@ export function createDevServer(rootDir = ROOT_DIR, { stemFiles = new Map() } = 
         return;
       }
       if (reqUrl.pathname.startsWith(SYNC_PATH)) {
-        handleSync(req, res, reqUrl.pathname, clients);
+        await handleSync(req, res, reqUrl.pathname, clients, cache);
         return;
       }
       if (reqUrl.pathname === '/favicon.ico') {

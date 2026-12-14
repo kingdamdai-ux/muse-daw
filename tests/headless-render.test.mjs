@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { HybridBackend } from '../mcp/backends/hybrid.mjs';
+import { SessionStore } from '../mcp/session-store.mjs';
+import { createToolHandler } from '../mcp/tools/index.mjs';
 import { readStemArchive } from './stem-archive.mjs';
 import { BrowserUnavailableError, launchChromium } from '../tools/chromium.mjs';
 
@@ -604,4 +606,71 @@ test('hybrid Web Audio strip applies gain and pan once, with ducking, VCA and ER
   assert.ok(ducked.stems[0].integratedLufs < before.stems[0].integratedLufs - 0.3);
   channel.inserts = [{ id: 'vca', type: 'vca-compressor', enabled: true, params: { thresholdDb: -35, ratio: 8 } }];
   assert.ok((await analyze()).stems[0].integratedLufs < ducked.stems[0].integratedLufs - 2);
+});
+
+test('hybrid preview skips idle clients, streams dry PCM, keeps mixer edits and drops edited notes', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const { backend, project, dir } = await mockHybrid(t);
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const previous = process.env.MUSE_DEV_SERVER_URL;
+  process.env.MUSE_DEV_SERVER_URL = base;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.MUSE_DEV_SERVER_URL;
+    else process.env.MUSE_DEV_SERVER_URL = previous;
+    await browser.close();
+    server.close();
+  });
+  const call = createToolHandler(new SessionStore(), backend);
+  project.tracks.pop();
+  const path = join(dir, 'preview.json');
+  await fs.writeFile(path, JSON.stringify(project));
+  await call('project_manage', { action: 'load', path });
+  let renders = 0;
+  const render = backend.withStems.bind(backend);
+  backend.withStems = (...args) => { renders++; return render(...args); };
+  assert.deepEqual(await call('browser_preview_sync', {}), { connected: false, clientCount: 0 });
+  assert.equal(renders, 0);
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.addInitScript(() => {
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function(...args) {
+      if (this.context instanceof AudioContext && this.buffer === window.__MUSE_DAW__?.getState().tracks[0]?.externalStemBuffer) {
+        window.playedStem = true;
+      }
+      return start.apply(this, args);
+    };
+  });
+  await Promise.all([page.waitForResponse(base + '/__muse_sync/events'), page.goto(base + '/index.html')]);
+  assert.equal((await call('browser_preview_sync', {})).clientCount, 1);
+  await page.waitForFunction(() => window.__MUSE_DAW__.getState().tracks[0].externalStemBuffer?.length === 216000);
+  await page.click('#btnPlay');
+  await page.waitForFunction(() => window.playedStem);
+  await page.click('#btnPlay');
+  const level = () => page.evaluate(async () => {
+    const api = window.__MUSE_DAW__;
+    const buffer = await api.renderProjectBuffer();
+    return api.measureObjectiveAudioMetrics([buffer.getChannelData(0), buffer.getChannelData(1)], buffer.sampleRate).integratedLufs;
+  });
+  const before = await level();
+  await page.locator('#synthVol').fill('25');
+  await page.locator('#synthVol').press('Tab');
+  assert.ok(Math.abs(await level() - before + 6) < 0.2);
+  assert.equal(await page.evaluate(() => !!window.__MUSE_DAW__.getState().tracks[0].externalStemBuffer), true);
+  assert.equal(renders, 1);
+  await page.locator('.cell[data-midi="60"][data-tick="3"]').first().click();
+  await page.waitForFunction(() => !window.__MUSE_DAW__.getState().tracks[0].externalStemBuffer);
+  assert.ok(Number.isFinite(await level()));
+  await call('arrangement_set_structure', { totalBars: 32, initialBpm: 120 });
+  const incoming = page.waitForResponse(r => r.url().includes('/__muse_sync/stems/'));
+  await call('browser_preview_sync', { seekBar: 2 });
+  const wav = await incoming;
+  assert.ok(Number(wav.headers()['content-length']) > 16 * 1024 * 1024);
+  assert.equal((await fetch(wav.url(), { headers: { Origin: 'https://example.com' } })).status, 403);
+  await page.waitForFunction(() => window.__MUSE_DAW__.getState().tracks[0].externalStemBuffer?.duration === 66.5);
+  assert.deepEqual(errors, []);
 });

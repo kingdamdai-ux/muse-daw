@@ -1048,7 +1048,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       // The native buffer already contains CC7/10/11, pitch and modulation.
       inputs.set(source, trackInput(source, track.externalStemBuffer ? eqInput : midi?.expression ?? eqInput));
     });
-    channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized,
+    channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized, external: track.externalStemBuffer,
                           output: output, duck: duck, quality: quality, dynamics: dynamics,
                           sends: sends, destinations: {}, midi: midi, bands: [], filters: [], pluginOutput, pluginNodes: [],
                           effectNodes, effectOutput, routeEffects });
@@ -1163,7 +1163,8 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   function syncTracks(){
     var active = new Set(project.tracks);
     channels.forEach(function(channel, track){
-      if (active.has(track) && channel.frozen === track.frozen) return;
+      if (active.has(track) && channel.frozen === track.frozen &&
+          (channel.frozen || channel.external === track.externalStemBuffer)) return;
       if (channel.output === spectrumSource) selectSpectrum(null);
       channel.duck.gain.disconnect();
       channel.duck.depth.disconnect();

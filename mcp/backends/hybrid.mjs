@@ -1,6 +1,9 @@
 import { AudioBackendAdapter, PatchResolver } from './backend-interface.mjs';
 import { ClapBackend } from './clap.mjs';
 import { WebHeadlessBackend } from './web-headless.mjs';
+import { randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
 
 export class HybridPatchResolver extends PatchResolver {
   constructor(native) {
@@ -54,6 +57,33 @@ export class HybridBackend extends AudioBackendAdapter {
   analyzeMix(options) {
     return this.withStems(options.project, stems =>
       this.#web.withStems(stems, externalStems => this.#web.analyzeMix({ ...options, externalStems })));
+  }
+
+  async previewStems(project, base) {
+    const disconnected = null;
+    if (base.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)) return disconnected;
+    try {
+      const status = await fetch(new URL('/__muse_sync/status', base), {
+        redirect: 'error', signal: AbortSignal.timeout(2000),
+      });
+      if (!status.ok || !(Number((await status.json()).clientCount) > 0)) return disconnected;
+    } catch {
+      return disconnected;
+    }
+    return this.withStems(project, async stems => {
+      const session = randomUUID();
+      const urls = [];
+      for (const [i, { trackId, path }] of stems.entries()) {
+        const url = '/__muse_sync/stems/' + session + '/' + i + '.wav';
+        const response = await fetch(new URL(url, base), {
+          method: 'PUT', headers: { 'Content-Type': 'audio/wav', 'Content-Length': String((await stat(path)).size) },
+          body: createReadStream(path), duplex: 'half', redirect: 'error', signal: AbortSignal.timeout(30000),
+        });
+        if (!response.ok) throw new Error('Preview stem upload failed: HTTP ' + response.status);
+        urls.push([trackId, url]);
+      }
+      return Object.fromEntries(urls);
+    });
   }
 
   renderExport(options) {

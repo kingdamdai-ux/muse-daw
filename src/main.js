@@ -1,6 +1,6 @@
 import { encodeFlac, encodeMp3 } from './audio/export-codecs.js';
 import { finishZip, zipEntry } from './audio/stem-zip.js';
-import { toLegacyProject } from './audio/project-render.js';
+import { loadExternalStems, toLegacyProject } from './audio/project-render.js';
 import { isProjectV2 } from './core/migrate-v1.js';
 import { linearToDb, validateProjectV2 } from './core/schema-v2.js';
 import { exportBrowserProjectV2, keepBrowserRouteSettings, projectV2Projection } from './ui/project-v2.js';
@@ -52,7 +52,7 @@ import {
   sampleBuffers, sampleClipBuffer, sampleFrameRange, samplerClipBuffer, samplerZone,
   scheduleAutomation, scheduleAutomationLane, scheduleDucking, scheduleMidiAutomation,
   scheduleMidiLane, scheduleSampleTimeline, scheduleTick, setDrumStepSettings, soundingNoteEnd,
-  startFrozenSource, stemTracks, supportsMidiLanes, tempoPointError,
+  startExternalStem, startFrozenSource, stemTracks, supportsMidiLanes, tempoPointError,
   trackAudible as isTrackAudible, trackFolder as findTrackFolder, usesTrackInserts,
   validChordBar, validLoop, validMidiTimeline, validStepCount, validateAudioNoteEdits,
   validateTempoMap, wavDuration, writeTrackEvent,
@@ -3282,6 +3282,7 @@ function schedulerTick(){
     scheduleMidiAutomation(graph, currentTick, nextTime, state);
     scheduleFrozenTick(currentTick, nextTime, start, end);
     var tracks = audibleTracks(state);
+    schedulePreviewStems(currentTick, nextTime, end, tracks);
     scheduleDucking(ctx, graph, currentTick, nextTime, state, tracks, new Set(tracks), start, end, drumLoopPass);
     scheduleTick(ctx, graph, currentTick, nextTime, state, tracks, start, end,
       aiComparison?.playB ? aiComparison : null, drumLoopPass, null, range);
@@ -6833,6 +6834,8 @@ function applyProject(p, definitions = loadedPlugins){
   state.folders = (p.folders ?? []).map(folder => ({ ...folder }));
   state.tracks = restoreProjectTracks(p, state.stepCount);
   for (const [index, track] of state.tracks.entries()){
+    const buffer = p.tracks?.[index]?.externalStemBuffer;
+    if (buffer instanceof AudioBuffer) Object.defineProperty(track, 'externalStemBuffer', { value: buffer, configurable: true });
     for (const key of ['routeId', 'routeKind', 'routeRole', 'routePatch', 'routeEffects']){
       const value = p.tracks?.[index]?.[key];
       if (value !== undefined) track[key] = structuredClone(value);
@@ -7383,6 +7386,7 @@ function historySnapshot(includeProjectDetails = false){
 var HISTORY_SHARED_FIELDS = new Set(['sample', 'frozen', 'drumKit', 'drumKits']);
 
 function recordEdit(entry){
+  invalidatePreviewStems();
   var comparison = entry.comparison;
   var sameComparison = comparison ? aiComparison && comparison.notes === aiComparison.notes :
     !aiComparison;
@@ -8479,15 +8483,65 @@ async function importProject(file){
   status.textContent = 'JSONをインポートしました。';
 }
 
-async function syncBrowserPreview({ project, play, seekBar }){
+const previewNotes = new WeakMap();
+const previewPlayback = new Map();
+
+function previewScore(track){
+  return JSON.stringify([track.notes, track.noteLengths, track.midiAutomation, track.routePatch,
+    track.waveform, track.octave, track.instrumentTone, track.windTone, track.midiEffects,
+    track.swing, track.groove, track.humanize, track.takes, track.comp,
+    state.bpm, state.tempoMap, state.midiTempos, state.swing, state.stepCount]);
+}
+
+function invalidatePreviewStems(){
+  let changed = false;
+  for (const track of state.tracks){
+    if (!track.externalStemBuffer || !previewNotes.has(track) || previewNotes.get(track) === previewScore(track)) continue;
+    delete track.externalStemBuffer;
+    stopPreviewStem(track);
+    changed = true;
+  }
+  if (changed) graph?.syncTracks();
+}
+
+function stopPreviewStem(track, time = 0){
+  const source = previewPlayback.get(track)?.source;
+  if (source) source.stop(time);
+  previewPlayback.delete(track);
+}
+
+function schedulePreviewStems(tick, time, end, tracks){
+  for (const [track, playback] of previewPlayback){
+    if (!tracks.includes(track) || track.frozen || playback.next !== tick || playback.end !== end) {
+      stopPreviewStem(track, time);
+    }
+  }
+  for (const track of tracks){
+    if (!track.externalStemBuffer || track.frozen) continue;
+    let playback = previewPlayback.get(track);
+    if (!playback) {
+      const source = startExternalStem(ctx, graph, track, state, tick, time, end);
+      source.onended = () => source.disconnect();
+      playback = { source, end };
+      previewPlayback.set(track, playback);
+    }
+    playback.next = tick + 1;
+  }
+}
+
+async function syncBrowserPreview({ project, play, seekBar, externalStemUrls }){
   const wasPlaying = playing;
   const previousTick = currentTick;
   if (project){
     const request = ++projectLoadRequest;
     const imported = await prepareImportedProject(project);
+    await loadExternalStems(project, imported.tracks, externalStemUrls);
     if (request !== projectLoadRequest) return;
     if (playing) stopPlay();
     applyImportedProject(imported);
+    for (const track of state.tracks) {
+      if (track.externalStemBuffer) previewNotes.set(track, previewScore(track));
+    }
   }
   if (play === false) stopPlay();
   if (seekBar !== undefined){
@@ -10000,6 +10054,7 @@ function snapshotRenderProject(){
 function copyRenderTrack(source){
   var { sample, keymap, frozen, drumKit, audioLayers, ...track } = source;
   return /** @type {T} */ (Object.assign(structuredClone(track), { sample, keymap, frozen, drumKit },
+    source.externalStemBuffer && { externalStemBuffer: source.externalStemBuffer },
     audioLayers && { audioLayers: copyAudioLayers(audioLayers) }));
 }
 
@@ -10015,6 +10070,8 @@ async function freezeWav(buffer){
 }
 
 function stopFrozenPlayback(track, time = 0){
+  if (track) stopPreviewStem(track, time);
+  else for (const active of previewPlayback.keys()) stopPreviewStem(active, time);
   liveFrozenPlayback.forEach(function(playback, sourceTrack){
     if (track && sourceTrack !== track) return;
     graph.frozenInput(sourceTrack).gain.cancelScheduledValues(time);
