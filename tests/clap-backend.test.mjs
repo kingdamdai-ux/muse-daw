@@ -15,7 +15,8 @@ import { analyzeClapRender } from '../mcp/backends/clap-analysis.mjs';
 import { SessionStore } from '../mcp/session-store.mjs';
 import { createToolHandler } from '../mcp/tools/index.mjs';
 import { clapToolSchemas } from '../mcp/tools/schemas.mjs';
-import { prepareClapRender, selectClapTracks } from '../mcp/backends/clap-render.mjs';
+import { prepareClapRender, prepareClapRenderV4, selectClapTracks } from '../mcp/backends/clap-render.mjs';
+import { secondsBetweenTicks } from '../src/core/timeline.js';
 
 const mockHost = fileURLToPath(new URL('./fixtures/mock-clap-host.mjs', import.meta.url));
 const sha256 = data => createHash('sha256').update(data).digest('hex');
@@ -436,4 +437,27 @@ test('dispose waits for an active host to exit and cleans up the incomplete expo
   await rejected;
   assert.ok(!await hasTemp());
   assert.equal(await readFile(request.outputPath, 'utf8'), 'previous');
+});
+
+test('v4 maps tempo ramps, meter changes and ordered, interpolated controllers to frames', () => {
+  const project = arrangement();
+  Object.assign(project.transport, { totalBars: 16, initialBpm: 128,
+    tempoMap: [{ tick: 960, bpm: 128, curve: 'linear' }, { tick: 3840, bpm: 92, curve: 'step' }],
+    timeSignatures: [{ bar: 9, numerator: 3, denominator: 4 }] });
+  const clip = project.tracks[0].clips[0];
+  clip.startTick = 0;
+  clip.notes = [0, 960].map(tick => ({ tick, duration: 960, pitch: 60, velocity: 88 }));
+  clip.controllers = { cc64: { points: [{ tick: 960, value: 127 }] },
+    cc1: { points: [{ tick: 0, value: 0, interp: 'linear' }, { tick: 960, value: 127 }] },
+    pitch: { points: [{ tick: 0, value: 8192, interp: 'bezier' }, { tick: 960, value: 16383 }] } };
+  const plan = prepareClapRenderV4({ project });
+  assert.equal(plan.frames, Math.ceil((secondsBetweenTicks(project, 0, 56 * 960) + 2.5) * 48000));
+  assert.equal(plan.tempoSegments[1].slope, -12);
+  const { events } = plan.tracks[0];
+  assert.deepEqual(events.filter(e => e.frame === 22500).map(e => e.type), ['off', 'cc', 'cc', 'pitch', 'on']);
+  assert.deepEqual(events.filter(e => e.frame === 960).map(e => e.value), [5, 8235]);
+  Object.assign(project.transport, { totalBars: 128, initialBpm: 128, tempoMap: [], timeSignatures: [] });
+  assert.equal(prepareClapRenderV4({ project }).frames, 242.5 * 48000);
+  project.transport.initialBpm = 4;
+  assert.throws(() => prepareClapRenderV4({ project }), /600 seconds/);
 });

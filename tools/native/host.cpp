@@ -30,7 +30,7 @@ double number(const Json &value, double low, double high) {
 
 std::string textField(const Json &value);
 
-TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy) {
+TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = false) {
     TrackPlan plan{number(j.at("trackGainDb"), -120, 24), 0, true, {}, {}, {}};
     if (!legacy) {
         plan.pan = number(j.at("pan"), -1, 1);
@@ -46,11 +46,24 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy) {
         clap_event_note_t e{};
         const auto frame = integer(item.at("frame"), frames);
         const bool on = item.at("type") == "on";
-        require(on || item.at("type") == "off", "Unknown note event");
+        const bool cc = v4 && item.at("type") == "cc";
+        const bool midi = cc || (v4 && item.at("type") == "pitch");
+        require(on || item.at("type") == "off" || midi, "Unknown note event");
         if (!plan.events.empty()) {
-            const auto &last = plan.events.back().header;
-            require(frame > last.time || (frame == last.time && (on || last.type == CLAP_EVENT_NOTE_OFF)),
+            const auto &last = plan.events.back().header();
+            require(frame > last.time || (frame == last.time && (on || last.type == CLAP_EVENT_NOTE_OFF ||
+                    (midi && last.type == CLAP_EVENT_MIDI))),
                     "Invalid event order");
+        }
+        if (midi) {
+            clap_event_midi_t msg{};
+            msg.header = {sizeof(msg), frame, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0};
+            const auto value = integer(item.at("value"), cc ? 127 : 16383);
+            msg.data[0] = cc ? 0xb0 : 0xe0;
+            msg.data[1] = static_cast<uint8_t>(cc ? integer(item.at("controller"), 127) : value & 127);
+            msg.data[2] = static_cast<uint8_t>(cc ? value : value >> 7);
+            plan.events.push_back({msg});
+            continue;
         }
         e.header.size = sizeof(e);
         e.header.time = frame;
@@ -66,7 +79,7 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy) {
             require(it != active.end() && it->second == e.key, "Unmatched note off");
             active.erase(it);
         }
-        plan.events.push_back(e);
+        plan.events.push_back({e});
     }
     require(active.empty(), "Missing note off");
     return plan;
@@ -74,18 +87,33 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy) {
 
 RenderPlan parsePlan(const Json &j) {
     const auto &version = j.at("version");
-    require((version == 1 || version == 2 || version == 3) && j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
+    const bool v4 = version == 4;
+    require((version == 1 || version == 2 || version == 3 || v4) && j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
             "Unsupported CLAP render protocol");
-    const auto frames = integer(j.at("frames"), 8 * 96000);
-    require(frames && frames % 96000 == 0, "Expected 1 to 8 bars");
-    RenderPlan plan{frames, number(j.at("masterGainDb"), -120, 12), {}};
+    const auto frames = integer(j.at("frames"), v4 ? sampleRate * 600 : 8 * 96000);
+    require(frames && (v4 || frames % 96000 == 0), v4 ? "Expected positive frames" : "Expected 1 to 8 bars");
+    RenderPlan plan{frames, number(j.at("masterGainDb"), -120, 12), {}, {}};
     if (version == 1) {
         plan.tracks.push_back(parseTrack(j, frames, true));
     } else {
         require(j.contains("tracks"), "Invalid CLAP render protocol");
         const auto &tracks = j.at("tracks");
         require(tracks.is_array() && !tracks.empty() && tracks.size() <= 8, "Expected 1 to 8 tracks");
-        for (const auto &track : tracks) plan.tracks.push_back(parseTrack(track, frames, false));
+        for (const auto &track : tracks) plan.tracks.push_back(parseTrack(track, frames, false, v4));
+    }
+    if (v4) {
+        const auto &segments = j.at("tempoSegments");
+        require(segments.is_array() && !segments.empty(), "Expected tempo segments");
+        for (const auto &s : segments) {
+            const auto frame = integer(s.at("frame"), frames);
+            const auto num = integer(s.at("numerator"), 32), den = integer(s.at("denominator"), 32);
+            require((plan.tempo.empty() ? frame == 0 : frame > plan.tempo.back().frame) &&
+                    num && den && !(den & (den - 1)), "Invalid tempo segment");
+            plan.tempo.push_back({frame, number(s.at("bpm"), 4, 1000), number(s.at("slope"), -1e6, 1e6),
+                number(s.at("beatPos"), 0, 16384), number(s.at("barStartBeat"), 0, 16384),
+                static_cast<int32_t>(integer(s.at("barNumber"), 128)),
+                static_cast<uint16_t>(num), static_cast<uint16_t>(den)});
+        }
     }
     return plan;
 }
@@ -177,6 +205,13 @@ int main(int argc, char **argv) {
         if (argc == 2 && std::string(argv[1]) == "--probe-surge") {
             require(id == "org.surge-synth-team.surge-xt" && request.at("version") == 1, "Expected Surge XT probe");
             presets.push_back(openPreset(request.at("preset"), plan.tracks.front()));
+        } else if (request.at("version") == 4) {
+            for (size_t i = 0; i < plan.tracks.size(); ++i) {
+                const auto &track = request.at("tracks").at(i);
+                if (!track.contains("preset")) continue;
+                require(id == "org.surge-synth-team.surge-xt", "Expected Surge XT preset");
+                presets.push_back(openPreset(track.at("preset"), plan.tracks[i]));
+            }
         } else if (request.at("version") == 3) {
             require(id == "org.surge-synth-team.surge-xt", "Expected Surge XT for protocol v3");
             for (size_t i = 0; i < plan.tracks.size(); ++i) {

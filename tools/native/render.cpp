@@ -11,7 +11,7 @@
 
 namespace {
 using Plugin = const clap_plugin_t *;
-using Events = std::vector<clap_event_note_t>;
+using Events = std::vector<Event>;
 
 struct Host {
     std::atomic<bool> unsupported{false};
@@ -33,7 +33,7 @@ struct Ports {
     uint32_t inputs, outputs;
 };
 
-Ports checkPorts(Plugin p, bool surge) {
+Ports checkPorts(Plugin p, bool surge, bool midi) {
     const auto *audio = static_cast<const clap_plugin_audio_ports_t *>(p->get_extension(p, CLAP_EXT_AUDIO_PORTS));
     const auto *notes = static_cast<const clap_plugin_note_ports_t *>(p->get_extension(p, CLAP_EXT_NOTE_PORTS));
     clap_audio_port_info_t out{};
@@ -51,6 +51,7 @@ Ports checkPorts(Plugin p, bool surge) {
     }
     require(notes && notes->count(p, true) == 1 && notes->get(p, 0, true, &in) &&
             (in.supported_dialects & CLAP_NOTE_DIALECT_CLAP), "Expected one CLAP note input");
+    require(!midi || (in.supported_dialects & CLAP_NOTE_DIALECT_MIDI), "MIDI dialect unsupported");
     return ports;
 }
 
@@ -75,7 +76,8 @@ std::vector<uint8_t> wavBuffer(uint32_t frames) {
     return wav;
 }
 
-std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames, Ports ports) {
+std::vector<float> process(Plugin plugin, const TrackPlan &plan, const RenderPlan &song, Ports ports) {
+    const auto frames = song.frames;
     std::vector<float> audio(frames * 2);
     Events events;
     clap_input_events_t input{
@@ -84,7 +86,7 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames
             return static_cast<uint32_t>(static_cast<Events *>(list->ctx)->size());
         },
         [](const clap_input_events_t *list, uint32_t index) {
-            return &(*static_cast<const Events *>(list->ctx))[index].header;
+            return &(*static_cast<const Events *>(list->ctx))[index].header();
         }
     };
     clap_output_events_t output{nullptr, [](const clap_output_events_t *, const clap_event_header_t *) {
@@ -110,7 +112,8 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames
                       CLAP_TRANSPORT_IS_PLAYING;
     transport.tempo = 120;
     transport.tsig_num = transport.tsig_denom = 4;
-    if (!plan.preset.empty()) block.transport = &transport;
+    if (!plan.preset.empty() || !song.tempo.empty()) block.transport = &transport;
+    size_t segment = 0;
 
     require(plugin->start_processing(plugin), "Cannot start CLAP processing");
     std::unique_ptr<const clap_plugin_t, decltype(plugin->stop_processing)> stop(plugin, plugin->stop_processing);
@@ -121,16 +124,32 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames
         const uint32_t count = std::min(blockSize, frames - start);
         block.frames_count = count ? count : 1;
         block.steady_time = start;
-        if (block.transport) {
+        if (!song.tempo.empty()) {
+            while (segment + 1 < song.tempo.size() && song.tempo[segment + 1].frame <= start) ++segment;
+            const auto &s = song.tempo[segment];
+            // Invert the timeline integral for BPM linear in quarter-note position.
+            const double minutes = double(start - s.frame) / (60 * sampleRate);
+            const double beats = s.slope ? s.bpm * std::expm1(s.slope * minutes) / s.slope : s.bpm * minutes;
+            transport.tempo = s.bpm + beats * s.slope;
+            require(std::isfinite(beats) && beats < 20000 && transport.tempo > 0 && transport.tempo < 1100,
+                    "Invalid tempo ramp");
+            transport.tempo_inc = transport.tempo * s.slope / (60 * sampleRate);
+            transport.tsig_num = s.numerator;
+            transport.tsig_denom = s.denominator;
+            transport.bar_number = s.bar;
+            transport.bar_start = std::llround(s.barStart * CLAP_BEATTIME_FACTOR);
+            transport.song_pos_beats = std::llround((s.beat + beats) * CLAP_BEATTIME_FACTOR);
+            transport.song_pos_seconds = int64_t(start) * CLAP_SECTIME_FACTOR / sampleRate;
+        } else if (block.transport) {
             transport.song_pos_beats = int64_t(start) * CLAP_BEATTIME_FACTOR / (sampleRate / 2);
             transport.song_pos_seconds = int64_t(start) * CLAP_SECTIME_FACTOR / sampleRate;
             transport.bar_number = static_cast<int32_t>(start / (2 * sampleRate));
             transport.bar_start = int64_t(transport.bar_number) * 4 * CLAP_BEATTIME_FACTOR;
         }
         events.clear();
-        while (next != plan.events.end() && next->header.time < start + block.frames_count) {
+        while (next != plan.events.end() && next->header().time < start + block.frames_count) {
             events.push_back(*next++);
-            events.back().header.time -= start;
+            events.back().header().time -= start;
         }
         for (auto &channel : samples) channel.fill(0);
         for (auto &bus : buses) bus.constant_mask = 0;
@@ -146,7 +165,7 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, uint32_t frames
     return audio;
 }
 std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::string &pluginId,
-                               const TrackPlan &track, uint32_t frames) {
+                               const TrackPlan &track, const RenderPlan &song) {
     Host host;
     Plugin p = factory->create_plugin(factory, &host.api, pluginId.c_str());
     require(p, "Unknown CLAP plugin ID");
@@ -162,7 +181,8 @@ std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::
         require(loader && loader->from_location(p, CLAP_PRESET_DISCOVERY_LOCATION_FILE, track.preset.c_str(), nullptr),
                 "Preset load failed");
     }
-    const auto ports = checkPorts(p, surge);
+    const auto ports = checkPorts(p, surge, std::any_of(track.events.begin(), track.events.end(),
+        [](const Event &e) { return e.header().type == CLAP_EVENT_MIDI; }));
     const auto *mode = static_cast<const clap_plugin_render_t *>(p->get_extension(p, CLAP_EXT_RENDER));
     if (mode) require(!mode->has_hard_realtime_requirement(p) && mode->set(p, CLAP_RENDER_OFFLINE),
                       "Offline rendering unsupported");
@@ -170,7 +190,7 @@ std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::
     std::unique_ptr<const clap_plugin_t, decltype(p->deactivate)> deactivate(p, p->deactivate);
     const auto *latency = static_cast<const clap_plugin_latency_t *>(p->get_extension(p, CLAP_EXT_LATENCY));
     require(!latency || latency->get(p) == 0, "Plugin latency unsupported");
-    auto worker = std::async(std::launch::async, process, p, std::cref(track), frames, ports);
+    auto worker = std::async(std::launch::async, process, p, std::cref(track), std::cref(song), ports);
     while (worker.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
         if (host.callback.exchange(false)) p->on_main_thread(p);
     }
@@ -227,7 +247,7 @@ RenderedAudio render(const clap_plugin_entry_t &entry, const std::string &path,
     for (size_t index = 0; index < plan.tracks.size(); ++index) {
         const auto &track = plan.tracks[index];
         if (!track.inMix && track.stemPath.empty()) continue;
-        const auto audio = renderTrack(factory, pluginId, track, plan.frames);
+        const auto audio = renderTrack(factory, pluginId, track, plan);
         const auto pan = panGains(track.pan);
         const double gain = std::pow(10.0, track.gainDb / 20);
         const double mixGain = combined ? std::pow(10.0, (track.gainDb + plan.masterGainDb) / 20) : gain;

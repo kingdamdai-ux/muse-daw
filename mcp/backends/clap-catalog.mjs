@@ -106,7 +106,7 @@ export class ClapPatchResolver extends PatchResolver {
     }
     if (outputPath !== undefined) await this.checkOutputPath(outputPath, first.path, executable, entries);
     const plugin = { ...await verify(first, 'plugin'), pluginId: first.pluginId };
-    if (plan.version === 3) {
+    if (plan.version >= 3 && first.preset) {
       const presets = new Map();
       for (const [index, entry] of tracks.entries()) {
         if (!presets.has(entry)) presets.set(entry, await verify(entry.preset, 'preset'));

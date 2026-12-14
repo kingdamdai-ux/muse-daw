@@ -365,3 +365,16 @@ test('native host rejects invalid requests and never overwrites an existing outp
   }
   assert.equal((await readdir(dir)).length, 2);
 });
+
+test('v4 renders long reference songs, variable meter ranges and non-block-aligned releases', async t => {
+  const { request, dir } = await fixture(t);
+  const { project, outputPath } = request;
+  Object.assign(project.transport, { totalBars: 10, initialBpm: 140, timeSignatures: [{ bar: 2, numerator: 3, denominator: 4 }] });
+  const backend = new ClapBackend({ mapPath: join(dir, 'muse-daw', 'native-patch-map.json') });
+  t.after(() => backend.dispose());
+  const result = await backend.renderExport(request);
+  assert.equal(result.bytes, 44 + 6 * Math.ceil((31 * 60 / 140 + 2.5) * 48000));
+  const analysis = await backend.analyzeMix({ project, endBar: 1 });
+  assert.equal(analysis.range.durationSec, Math.round(4 * 60 / 140 * 48000) / 48000);
+  assert.ok(Number.isFinite(analysis.master.integratedLufs));
+});

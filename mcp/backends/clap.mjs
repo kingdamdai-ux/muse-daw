@@ -6,13 +6,26 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AudioBackendAdapter } from './backend-interface.mjs';
 import { analyzeClapRender } from './clap-analysis.mjs';
-import { prepareClapRender, selectClapTracks } from './clap-render.mjs';
+import { prepareClapRender, prepareClapRenderV4, selectClapTracks } from './clap-render.mjs';
 import { finishZip, zipEntry } from '../../src/audio/stem-zip.js';
 import { ClapPatchResolver } from './clap-catalog.mjs';
 
 export { ClapPatchResolver };
 
 const hostPath = fileURLToPath(new URL('../../tools/native/build/Release/muse-clap-host.exe', import.meta.url));
+
+function exportPlan(request) {
+  const { project, startBar = 1, endBar, format } = request;
+  const t = project.transport;
+  const extended = t.totalBars > 8 || t.initialBpm !== 120 || t.initialTimeSignature.join('/') !== '4/4' ||
+    t.swing || t.tempoMap?.some(p => p.bpm !== 120) || t.timeSignatures?.some(m => m.numerator !== 4 || m.denominator !== 4) ||
+    project.tracks.some(track => track.clips.some(clip => Object.values(clip.controllers ?? {}).some(l => l.points.length)));
+  if (!extended) return prepareClapRender(request);
+  if (format !== 'wav24_48k' || startBar !== 1 || (endBar !== undefined && endBar !== t.totalBars)) {
+    throw new Error('CLAP render requires wav24_48k and the full song');
+  }
+  return prepareClapRenderV4(request);
+}
 
 // Protocol v1 uses a canonical 44-byte PCM header, with no optional chunks.
 async function verifyWav(path, { frames, sampleRate }) {
@@ -69,7 +82,7 @@ export class ClapBackend extends AudioBackendAdapter {
   async analyzeMix(options) {
     if (options.includeMasking) throw new Error('CLAP analysis does not support masking');
     return this.#runExclusive(() => analyzeClapRender(options, async (request, dir) => {
-      const plan = prepareClapRender(request);
+      const plan = exportPlan(request);
       const plugin = await this.patchResolver.bindPlan(request.project, plan);
       return this.#renderFiles(request.project, plan, plugin, request.outputPath, dir);
     }));
@@ -92,7 +105,7 @@ export class ClapBackend extends AudioBackendAdapter {
 
   async #render(options) {
     const { outputPath, format, project } = options;
-    const plan = prepareClapRender(options);
+    const plan = exportPlan(options);
     const plugin = await this.patchResolver.bindPlan(project, plan, outputPath, this.#command[0]);
     const temporaryPath = resolve(outputPath) + '.' + randomUUID() + '.tmp';
     try {
@@ -141,7 +154,7 @@ export class ClapBackend extends AudioBackendAdapter {
     const bytes = await verifyWav(outputPath, plan);
     for (const stem of stems) await verifyWav(stem.path, plan);
     if (this.#disposed) throw new Error('CLAP backend disposed');
-    return { bytes, sampleRate: plan.sampleRate, stems };
+    return { bytes, sampleRate: plan.sampleRate, stems, barFrames: plan.barFrames };
   }
 
   // One UTF-8 JSON request on stdin: render plan + plugin + temporary outputPath.

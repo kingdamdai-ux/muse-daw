@@ -26,15 +26,16 @@ export async function analyzeClapRender({ project, startBar = 1, endBar = projec
   try {
     // Render from the beginning to retain sustained notes and oscillator phase.
     const outputPath = join(dir, 'master.wav');
-    const { sampleRate, bytes, stems = [] } = await renderFiles({
+    const { sampleRate, bytes, stems = [], barFrames } = await renderFiles({
       project, outputPath, format: 'wav24_48k', stems: includeStems,
     }, includeStems ? dir : undefined);
-    // The reference host accepts only fixed-tempo 4/4 with equal-length bars.
+    // v4 includes release time only when the selection ends at the last bar.
     const framesPerBar = (bytes - 44) / 6 / totalBars;
     async function channels(path) {
       const wav = await readFile(path);
       if (wav.length !== bytes) throw new Error('Invalid CLAP host WAV');
-      return decodeStereo(wav, (startBar - 1) * framesPerBar, endBar * framesPerBar);
+      return decodeStereo(wav, barFrames?.[startBar - 1] ?? (startBar - 1) * framesPerBar,
+        barFrames?.[endBar] ?? endBar * framesPerBar);
     }
     const masterChannels = await channels(outputPath);
     const measured = [];

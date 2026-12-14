@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { surgePatches } from '../tools/native/surge.mjs';
 import { createNeonHorizon } from '../tools/native/neon-horizon.mjs';
+import { prepareClapRenderV4 } from '../mcp/backends/clap-render.mjs';
+import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 import { registerSurge, checkCatalog } from '../tools/native/register-surge.mjs';
 import { startClient } from './mcp-client.mjs';
 import { readStemArchive } from './stem-archive.mjs';
@@ -215,5 +217,37 @@ test('Surge XT loads four distinct factory presets with stable loudness', async 
     for (const other of signatures.slice(0, i)) {
       assert.ok(bands.some((value, j) => Math.abs(value - other[j]) > 3), 'indistinguishable patches');
     }
+  }
+});
+
+test('v4: Surge responds to MIDI bend, modulation and releases beyond bar nine', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'Muse v4 '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { preset, path, pluginId, sha256 } = (await surgePatches())['synth-lead'];
+  for (const initialBpm of [96, 140]) {
+    const project = createEmptyProjectV2();
+    Object.assign(project.transport, { totalBars: 9, initialBpm });
+    const clip = { id: 'a', startTick: 0, durationTicks: 34560,
+      notes: [0, 3840, 30720].map(tick => ({ tick, duration: 3840, pitch: 69, velocity: 100 })),
+      controllers: { pitch: { points: [{ tick: 3840, value: 16383 }] },
+        cc1: { points: [{ tick: 7680, value: 85 }] }, cc64: { points: [{ tick: 7000, value: 127 }, { tick: 9600, value: 0 }] } } };
+    project.tracks.push({ id: 's', name: 'Lead', kind: 'instrument', clips: [clip],
+      instrument: { patchId: 'synth-lead' }, channel: { gainDb: -6, pan: 0, mute: false, solo: false } });
+    const plan = prepareClapRenderV4({ project, tailSeconds: 1 });
+    plan.tracks[0].preset = preset;
+    const outputPath = join(dir, initialBpm + '.wav');
+    const result = spawnSync(host, [], { input: JSON.stringify({ ...plan, outputPath, plugin: { path, pluginId, sha256 } }),
+      windowsHide: true, encoding: 'utf8', timeout: 30000 });
+    assert.equal(result.status, 0, result.stderr);
+    const wav = await readFile(outputPath);
+    assert.equal(wav.length, 44 + 6 * Math.ceil((36 * 60 / initialBpm + 1) * rate));
+    const sample = i => wav.readIntLE(44 + 6 * i, 3) / 8388608;
+    function crossings(start) {
+      let n = 0;
+      for (let i = start + 9600; i < start + 33600; i++) if (sample(i) < 0 && sample(i + 1) >= 0) n++;
+      return n;
+    }
+    assert.ok(crossings(plan.barFrames[1]) > crossings(0) * 1.05);
+    assert.ok(Array.from({ length: 4800 }, (_, i) => sample(plan.frames - rate + i)).some(v => Math.abs(v) > 0.001));
   }
 });
