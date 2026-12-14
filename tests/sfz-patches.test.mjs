@@ -242,3 +242,40 @@ test('Rymer stereo IR measures a short broadband decay', async () => {
   const rt60 = 2 * (at(-35) - at(-5));
   assert.ok(rt60 > 0.38 && rt60 < 0.42, String(rt60));
 });
+
+test('guitar and brass have two recorded layers, valid loops and a combined 10 MiB budget', async () => {
+  let bytes = 0;
+  for (const [id, low, high, rounds] of [['sfz-acoustic-guitar', 40, 76, 2], ['sfz-brass-ensemble', 36, 72, 1]]) {
+    const [patch] = new PatchResolver().search({ query: id, kind: 'instrument' });
+    const uri = new URL('../' + patch.asset.uri, import.meta.url);
+    const regions = parseSfz(await readFile(uri, 'utf8'));
+    for (const file of ['instrument.sfz', 'LICENSE-CC0.txt', 'SOURCES.md']) {
+      const body = await readFile(new URL(file, uri));
+      bytes += body.length;
+      if (file === 'SOURCES.md') assert.match(body.toString(), /github.com.*[0-9a-f]{40}/);
+      if (file === 'LICENSE-CC0.txt') assert.match(body.toString(), /CC0 1.0 Universal/);
+    }
+    const seen = new Set();
+    for (const region of regions) {
+      const data = await readFile(new URL(region.defaultPath + region.sample, uri));
+      bytes += data.length;
+      assert.equal(data.toString('ascii', 0, 4), 'fLaC');
+      assert.equal(data.readUInt32BE(18) >>> 12, 48000);
+      assert.equal((data.readUInt32BE(18) >>> 4 & 31) + 1, 16);
+      assert.ok(!seen.has(region.sample));
+      seen.add(region.sample);
+      if (rounds === 1) {
+        assert.equal(region.loop_mode, 'loop_sustain');
+        assert.ok(region.loop_start < region.loop_end && region.loop_end < Number(data.readBigUInt64BE(18) & 0xfffffffffn));
+      } else assert.equal(region.seq_length, 2);
+    }
+    for (let pitch = low; pitch <= high; pitch++) {
+      for (const v of [45, 107]) {
+        const matches = regions.filter(r => r.lokey <= pitch && pitch <= r.hikey && r.lovel <= v && v <= r.hivel);
+        assert.equal(matches.length, rounds);
+        if (rounds === 2) assert.deepEqual(matches.map(r => r.seq_position), [1, 2]);
+      }
+    }
+  }
+  assert.ok(bytes <= 10 * 1024 ** 2, String(bytes));
+});

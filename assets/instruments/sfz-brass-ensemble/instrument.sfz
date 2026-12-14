@@ -1,0 +1,28 @@
+// Source takes and processing are documented in SOURCES.md.
+<control> default_path=samples/
+<global> loop_mode=loop_sustain loop_start=27840 loop_end=91199 amp_veltrack=70 ampeg_attack=0.006 ampeg_release=0.22
+
+<region> sample=36-1-1.flac lokey=36 hikey=37 pitch_keycenter=36 hivel=75
+<region> sample=36-3-1.flac lokey=36 hikey=37 pitch_keycenter=36 lovel=76
+<region> sample=39-1-1.flac lokey=38 hikey=41 pitch_keycenter=39 hivel=75
+<region> sample=39-3-1.flac lokey=38 hikey=41 pitch_keycenter=39 lovel=76
+<region> sample=43-1-1.flac lokey=42 hikey=44 pitch_keycenter=43 hivel=75
+<region> sample=43-3-1.flac lokey=42 hikey=44 pitch_keycenter=43 lovel=76
+<region> sample=46-1-1.flac lokey=45 hikey=48 pitch_keycenter=46 hivel=75
+<region> sample=46-3-1.flac lokey=45 hikey=48 pitch_keycenter=46 lovel=76
+<region> sample=50-1-1.flac lokey=49 hikey=51 pitch_keycenter=50 hivel=75
+<region> sample=50-3-1.flac lokey=49 hikey=51 pitch_keycenter=50 lovel=76
+<region> sample=53-1-1.flac lokey=52 hikey=55 pitch_keycenter=53 hivel=75
+<region> sample=53-3-1.flac lokey=52 hikey=55 pitch_keycenter=53 lovel=76
+<region> sample=57-1-1.flac lokey=56 hikey=58 pitch_keycenter=57 hivel=75
+<region> sample=57-3-1.flac lokey=56 hikey=58 pitch_keycenter=57 lovel=76
+<region> sample=60-1-1.flac lokey=59 hikey=61 pitch_keycenter=60 hivel=75
+<region> sample=60-3-1.flac lokey=59 hikey=61 pitch_keycenter=60 lovel=76
+<region> sample=63-1-1.flac lokey=62 hikey=65 pitch_keycenter=63 hivel=75
+<region> sample=63-3-1.flac lokey=62 hikey=65 pitch_keycenter=63 lovel=76
+<region> sample=67-1-1.flac lokey=66 hikey=68 pitch_keycenter=67 hivel=75
+<region> sample=67-3-1.flac lokey=66 hikey=68 pitch_keycenter=67 lovel=76
+<region> sample=70-1-1.flac lokey=69 hikey=72 pitch_keycenter=70 hivel=75
+<region> sample=70-3-1.flac lokey=69 hikey=72 pitch_keycenter=70 lovel=76
+<region> sample=74-1-1.flac lokey=73 hikey=78 pitch_keycenter=74 hivel=75
+<region> sample=74-3-1.flac lokey=73 hikey=78 pitch_keycenter=74 lovel=76

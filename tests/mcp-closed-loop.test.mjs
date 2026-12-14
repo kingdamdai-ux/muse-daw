@@ -1,3 +1,4 @@
+import { readStemArchive } from './stem-archive.mjs';
 import test from 'node:test';
 import { startClient } from './mcp-client.mjs';
 import assert from 'node:assert/strict';
@@ -800,4 +801,55 @@ test('section analysis clips bars at tempo changes and excludes post-roll', asyn
   assert.equal((await call('audio_analyze_mix', options)).sections, undefined);
   await call('arrangement_set_structure', { sections: [] });
   assert.deepEqual((await call('audio_analyze_mix', { ...options, includeSections: true })).sections, []);
+});
+
+test('M8-3: MCP renders six acoustic patches, repeatable guitar takes and sustained brass layers', { timeout: 120000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-acoustic-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create' });
+  await call('arrangement_set_structure', { totalBars: 4, initialBpm: 120 });
+  const patches = ['acoustic-guitar', 'brass-ensemble', 'acoustic-kit', 'electric-bass', 'grand-piano', 'strings-ensemble'];
+  for (const [i, name] of patches.entries()) {
+    const { trackId } = await call('track_configure', { action: 'add', name, kind: 'instrument',
+      instrument: { patchId: 'sfz-' + name } });
+    const notes = i === 0 ? [48, 110, 110, 110].map((velocity, beat) =>
+      ({ tick: 960 * beat, duration: 365, pitch: 61, velocity })) :
+      i === 1 ? [{ tick: 0, duration: 1920, pitch: 60, velocity: 48 },
+        { tick: 3840, duration: 10800, pitch: 60, velocity: 110 }] :
+      [{ tick: 0, duration: 960, pitch: [36, 40, 60, 55][i - 2], velocity: 95 }];
+    await call('clip_write', { trackId, startBar: 1, endBar: 4, notes });
+  }
+  let report;
+  try {
+    report = await call('audio_analyze_mix', { includeStems: true });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+  assert.equal(report.stems.length, 6);
+  assert.ok(report.stems.every(s => Number.isFinite(s.integratedLufs)));
+  const outputPath = join(dir, 'all.wav');
+  await call('audio_export', { outputPath, format: 'wav24_48k' });
+  assertWav(await readFile(outputPath), { bits: 24 });
+  const render = async () => {
+    const outputPath = join(dir, 'stems.zip');
+    await call('audio_export', { outputPath, format: 'wav24_48k', stems: true });
+    return [...readStemArchive(await readFile(outputPath)).values()];
+  };
+  const [guitar, brass] = await render();
+  function samples(wav, time) {
+    return Float32Array.from({ length: 7200 }, (_, i) =>
+      wav.readIntLE(44 + 6 * (Math.round(time * 48000) + i), 3) / 8388608);
+  }
+  const energy = x => x.reduce((sum, v) => sum + v * v, 0) / x.length;
+  const take = (wav, i) => samples(wav, i * 0.5 + 0.01);
+  assert.ok(energy(take(guitar, 1)) > energy(take(guitar, 0)));
+  const distance = (x, y) => energy(x.map((v, i) => v - y[i])) / energy(x);
+  assert.ok(distance(take(guitar, 1), take(guitar, 2)) > 0.1);
+  assert.ok(distance(take(guitar, 1), take(guitar, 3)) < 1e-6);
+  assert.ok(distance(take(guitar, 1), take((await render())[0], 1)) < 1e-6);
+  const brightness = x => energy(x.map((v, i) => v - (x[i - 1] ?? v))) / energy(x);
+  assert.ok(brightness(samples(brass, 2.4)) > brightness(samples(brass, 0.4)));
+  for (const time of [2.2, 3.9, 5.1, 6.4, 7.2]) assert.ok(energy(samples(brass, time)) > 1e-6);
 });
