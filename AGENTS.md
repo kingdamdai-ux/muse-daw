@@ -9,6 +9,7 @@ Read this file first before modifying `muse-daw`. Detailed specs live in:
 - `docs/codex/milestone-5e-surge.md` — Windows x64 CLAP host & Surge XT 1.3.4 verification (`M5E-1` .. `M5E-5`)
 - `docs/codex/milestone-6-hybrid.md` — Route A × Route B Hybrid Engine tasks (`M6-1` .. `M6-5`: CLAP v4 arbitrary BPM/128-bar/CC/PitchBend, 16 Surge XT presets + Route A fallbacks, `MUSE_AUDIO_BACKEND=hybrid` stem-into-WebAudio DSP fusion, live stem preview sync, and full-band showcase)
 - `docs/codex/milestone-7-commercial.md` — Commercial-grade sound design, stem caching, subgroup bus glue & 32-bar production tasks (`M7-1` .. `M7-5`: CLAP v5 Macro params/multi-CLAP/32-track, content-addressed dry-stem cache, group bus M4 DSP, 10-piece GM SFZ drum kit + tight studio IR, LRA & section telemetry + "Glass Skyline" showcase)
+- `docs/codex/milestone-8-studio.md` — Studio acceleration, open CLAP onboarding & macro visibility, 6 core live SFZ instruments, timeline audio clips & master EQ tasks (`M8-1` .. `M8-5`: Web Audio decode/convolver/export acceleration, `--inspect-plugin` + `clap:register` + macro labels + `detuneCents`, CC0 acoustic guitar & brass SFZ, `audio_clip_write` zero-Base64 timeline audio, Master 8-band EQ + bar/beat findings + "Velvet Meridian" showcase)
 
 ---
 
