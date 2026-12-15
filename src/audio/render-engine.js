@@ -1,6 +1,7 @@
+import { shouldTriggerNoteProbability } from '../core/probability.js';
 import { startTimelineAudio } from './timeline-audio.js';
 import {
-  DEFAULT_VELOCITY, MAX_VELOCITY, DEFAULT_DRUM_CHANCE, DEFAULT_STEPS, MAX_STEPS, TICKS_PER_STEP,
+  V1_TO_V2_TICK_SCALE, DEFAULT_VELOCITY, MAX_VELOCITY, DEFAULT_DRUM_CHANCE, DEFAULT_STEPS, MAX_STEPS, TICKS_PER_STEP,
   TICKS_PER_BEAT, TICKS_PER_BAR, MAX_TICKS, inRange, DRUMS, SCALES, midiFreq, emptyDrums,
   TRACK_NAMES, SHELF_Q, normalizeEq, QUALITY_DEFAULTS, UNISON_DEFAULTS, WIND_DEFAULTS,
   INSTRUMENT_PRESETS,
@@ -851,7 +852,16 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     if (!masterFx) chorusWet.connect(master);
   }
 
+  function busInput(destination, eq){
+    if (!eq?.enabled || !eq.bands.length) return destination;
+    const input = c.createGain();
+    connectMidSideEq(c, input, destination, eq.bands.map(({ type, freqHz, q, gainDb, channel }) =>
+      ({ type, frequency: freqHz, q, gain: gainDb, channel })));
+    return input;
+  }
+
   var delayInput = c.createGain();
+  let delayR, dampR;
   var delay = c.createDelay(MAX_DELAY_SECONDS);
   var fb = c.createGain();
   var damp = c.createBiquadFilter();
@@ -861,10 +871,29 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   var delayWet = c.createGain();
   var legacyDelayWet = c.createGain();
   if (withMeters || (!masking && needsSend(project.tracks, 'delaySend'))){
-    delayInput.connect(delay);
-    delay.connect(damp); damp.connect(fb); fb.connect(delay);
-    damp.connect(delayWet); delayWet.connect(mix);
-    delay.connect(legacyDelayWet); legacyDelayWet.connect(mix);
+    if (project.delayPingPong){
+      // Web Audio's speakers downmix produces 0.5 * (L + R).
+      const mono = c.createGain();
+      mono.channelCount = 1;
+      mono.channelCountMode = 'explicit';
+      delayInput.connect(busInput(mono, project.busEq?.delay));
+      delayR = c.createDelay(MAX_DELAY_SECONDS);
+      dampR = c.createBiquadFilter();
+      dampR.type = 'lowpass';
+      dampR.Q.value = damp.Q.value;
+      const stereo = c.createChannelMerger(2);
+      mono.connect(delay).connect(damp);
+      damp.connect(stereo, 0, 0);
+      damp.connect(delayR).connect(dampR);
+      dampR.connect(stereo, 0, 1);
+      dampR.connect(fb).connect(delay);
+      stereo.connect(delayWet).connect(mix);
+    } else {
+      delayInput.connect(busInput(delay, project.busEq?.delay));
+      delay.connect(damp); damp.connect(fb); fb.connect(delay);
+      damp.connect(delayWet); delayWet.connect(mix);
+      delay.connect(legacyDelayWet); legacyDelayWet.connect(mix);
+    }
   }
 
   const useVerb = withMeters || (!masking && needsSend(project.tracks, 'reverbSend'));
@@ -877,8 +906,9 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   var verbWet = c.createGain();
   verb.connect(verbWet);
   verbWet.connect(mix);
-  const verbInput = withMeters ? c.createGain() : verb;
-  if (withMeters) verbInput.connect(verb);
+  const verbFeed = withMeters ? c.createGain() : verb;
+  if (withMeters) verbFeed.connect(verb);
+  const verbInput = useVerb ? busInput(verbFeed, project.busEq?.reverb) : verbFeed;
 
   var inputs = new Map();
   var channels = new Map();
@@ -925,11 +955,12 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         folderBuses.set(folder, buses);
       }
       const dry = buses.dry;
+      dry.preFader ??= busInput(dry.gain, folder.bounce ? null : folder.eq);
       const effects = routeAudio.busEffects?.get(folder);
       if (JSON.stringify(effects) !== JSON.stringify(dry.effects)){
         dry.nodes?.forEach(node => node.disconnect());
         dry.nodes = (effects ?? []).map(effect => createRouteEffectNode(c, effect, reportRouteEffectError));
-        dry.nodes.forEach((node, i) => node.connect(dry.nodes[i + 1] ?? dry.gain));
+        dry.nodes.forEach((node, i) => node.connect(dry.nodes[i + 1] ?? dry.preFader));
         dry.effects = effects;
       }
       if (folder.bounce && !dry.tapped){
@@ -937,7 +968,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         dry.tapped = true;
       }
       if (folder.fxBuffer && !dry.injected){
-        playBounce(folder.fxBuffer, dry.nodes?.[0] ?? dry.gain);
+        playBounce(folder.fxBuffer, dry.nodes?.[0] ?? dry.preFader);
         dry.injected = true;
       }
       Object.values(buses).forEach(function(bus){
@@ -955,7 +986,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       var buses = folderBuses.get(trackFolder(track, project));
       function route(key, source){
         if (key === 'dry' && buses?.dry.injected) return;
-        var destination = buses?.[key].nodes?.[0] ?? buses?.[key].gain ?? outputDestinations[key];
+        var destination = buses?.[key].nodes?.[0] ?? buses?.[key].preFader ?? buses?.[key].gain ?? outputDestinations[key];
         var previous = channel.destinations[key];
         if (previous === destination) return;
         if (previous) source.disconnect(previous);
@@ -1269,7 +1300,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     }
     if (target === 'delay'){
       if (key !== 'vol' || !project.delayEnabled) return [];
-      const legacy = project.delayDivision === 'legacy';
+      const legacy = !project.delayPingPong && project.delayDivision === 'legacy';
       return [{ param: (legacy ? legacyDelayWet : delayWet).gain, scale: legacy ? 0.72 : 1,
         fallback: project.delayMix * (legacy ? 0.72 : 1) }];
     }
@@ -1347,10 +1378,10 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     if (masking) return;
     const fdn = routeAudio.fdnReverb;
     if (withMeters && fdn !== loadedFdn){
-      verbInput.disconnect(verb);
+      verbFeed.disconnect(verb);
       verb.disconnect();
       verb = fdn ? createRouteEffectNode(c, fdn, reportRouteEffectError) : c.createConvolver();
-      verbInput.connect(verb);
+      verbFeed.connect(verb);
       verb.connect(verbWet);
       reverbPreset = undefined;
       loadedFdn = fdn;
@@ -1361,13 +1392,17 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       verb.buffer = loadedImpulse ?? impulseResponse(c, reverbPreset);
     }
     verbWet.gain.value = (routeAudio.reverbEnabled ?? project.reverbEnabled) ? project.reverbMix * 0.9 : 0;
-    var legacy = project.delayDivision === 'legacy';
+    var legacy = !project.delayPingPong && project.delayDivision === 'legacy';
     delayInput.gain.value = project.delayEnabled ? 1 : 0;
     delayWet.gain.value = project.delayEnabled && !legacy ? project.delayMix : 0;
     legacyDelayWet.gain.value = project.delayEnabled && legacy ? project.delayMix * 0.72 : 0;
     delay.delayTime.value = delaySeconds(project);
     fb.gain.value = project.delayEnabled ? project.delayFeedback : 0;
     damp.frequency.value = project.delayCutoff;
+    if (delayR){
+      delayR.delayTime.value = delay.delayTime.value;
+      dampR.frequency.value = project.delayCutoff;
+    }
     masterQuality?.apply(project.quality);
     if (bypassMaster) return;
 
@@ -1493,6 +1528,8 @@ function restoreProjectMix(p){
   project.masterInserts = p.masterInserts && structuredClone(p.masterInserts);
   project.masterEq = p.masterEq && structuredClone(p.masterEq);
   project.masterAutomation = p.masterAutomation && structuredClone(p.masterAutomation);
+  project.delayPingPong = p.delayPingPong;
+  project.busEq = p.busEq && structuredClone(p.busEq);
   project.busAutomation = p.busAutomation && structuredClone(p.busAutomation);
   project.mastering = structuredClone(p.mastering ?? DEFAULT_MASTERING);
   project.limiter = Object.assign({}, DEFAULT_LIMITER, p.limiter);
@@ -1569,6 +1606,7 @@ function restoreProjectTracks(p, steps){
       if (saved.bassGeneration) track.bassGeneration = structuredClone(saved.bassGeneration);
       if (saved.chordTrack) track.chordTrack = structuredClone(saved.chordTrack);
       if (saved.accompaniment) track.accompaniment = structuredClone(saved.accompaniment);
+      if (saved.noteProbabilities) track.noteProbabilities = { ...saved.noteProbabilities };
       if (saved.noteDetunes) track.noteDetunes = { ...saved.noteDetunes };
       if (saved.noteLengths) track.noteLengths = { ...saved.noteLengths };
       if (track.type === 'sampler') track.keymap = saved.keymap;
@@ -1725,6 +1763,12 @@ function audibleTracks(project){
 }
 
 // Trigger times share the same fractional positions and groove as sequenced audio.
+function noteTriggers(project, track, midi, position, pass){
+  const probability = track.noteProbabilities?.[midi + ':' + position];
+  return probability === undefined || shouldTriggerNoteProbability(probability, project.tracks.indexOf(track),
+    position * V1_TO_V2_TICK_SCALE, midi, pass);
+}
+
 function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick, endTick, pass = 0){
   var hits = new Map();
   targets.forEach(function(target){
@@ -1774,6 +1818,7 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
         var notes = pitchedTake ? clipPattern(trigger, pitchedTake).notes : trigger.notes;
         forEachNote(trigger, function(midi, position){
           if (position < tick || position >= tick + 1) return;
+          if (!noteTriggers(project, trigger, midi, position, pass)) return;
           if (settings.triggerPitch !== null && settings.triggerPitch !== undefined && midi !== settings.triggerPitch) return;
           if (seen.has(position)) return;
           seen.add(position);
@@ -1937,6 +1982,7 @@ function scheduleTick(c, g, tick, time, project, tracks = audibleTracks(project)
         }
         scheduleMidiEffects(track, effects, notes, clipPlayback?.pattern ?? (comparisonNotes ? {} : takePattern ?? track),
           tick, effectStart, effectEnd, pass, function(midi, position, gate, velocity){
+            if (!noteTriggers(project, track, midi, position, pass)) return;
             playPitchedNote(c, g, track, midi, startTime(midi, position), elapsed(position, gate),
               grooveVelocity(project, track, midi, position, velocity), destination(track), false,
               track.noteDetunes?.[midi + ':' + position]);
@@ -1945,6 +1991,7 @@ function scheduleTick(c, g, tick, time, project, tracks = audibleTracks(project)
       }
       forEachNote(track, function(midi, position, velocity){
         if (position < tick || position >= tick + 1) return;
+        if (!noteTriggers(project, track, midi, position, pass)) return;
         var length = notes === comparisonNotes ? undefined :
           noteLength(clipPlayback?.pattern ?? takePattern ?? track, midi, position);
         var release = position + (length ?? TICKS_PER_STEP * 0.95);

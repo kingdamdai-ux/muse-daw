@@ -126,8 +126,8 @@ function definedFields(fields){
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 }
 
-function configureBus(project, { busId, kind, name, gainDb, pan, mute, solo, inserts }){
-  const settings = definedFields({ kind, name, gainDb, pan, mute, solo, inserts });
+function configureBus(project, { busId, kind, name, gainDb, pan, mute, solo, eq, inserts }){
+  const settings = definedFields({ kind, name, gainDb, pan, mute, solo, eq, inserts });
   const buses = project.buses ??= [];
   const bus = buses.find(({ id }) => id === busId);
   if (bus){

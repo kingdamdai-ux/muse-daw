@@ -6655,6 +6655,7 @@ function pitchedSnapshot(track){
     if (track.notes[key] !== DEFAULT_VELOCITY) velocities[key] = track.notes[key];
   });
   return { notes: notes, velocities: velocities,
+           ...(track.noteProbabilities && { noteProbabilities: { ...track.noteProbabilities } }),
            ...(track.noteDetunes && { noteDetunes: { ...track.noteDetunes } }),
            ...(Object.keys(noteLengths).length && { noteLengths }), vol: track.vol, pan: track.pan,
            mute: track.mute, solo: track.solo,
@@ -6713,6 +6714,8 @@ function projectSnapshot(project = state, clone = structuredClone){
     ...(project.masterInserts && { masterInserts: clone(project.masterInserts) }),
     ...(project.masterEq && { masterEq: clone(project.masterEq) }),
     ...(project.masterAutomation && { masterAutomation: clone(project.masterAutomation) }),
+    ...(project.delayPingPong !== undefined && { delayPingPong: project.delayPingPong }),
+    ...(project.busEq && { busEq: clone(project.busEq) }),
     ...(project.busAutomation && { busAutomation: clone(project.busAutomation) }),
     limiter: Object.assign({}, project.limiter),
     chorus: Object.assign({}, project.chorus),

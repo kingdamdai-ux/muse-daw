@@ -55,7 +55,7 @@ export const editingTools = {
       clearRange: object({ startTick: integer, endTick: integer }, ['startTick', 'endTick']),
     }, ['targetId', 'param', 'points'])],
   bus_configure: ['configureBus', 'Create or update a group or aux bus.',
-    object({ ...fields(buses.items, 'kind', 'name', 'gainDb', 'pan', 'mute', 'solo', 'inserts'), busId: string })],
+    object({ ...fields(buses.items, 'eq', 'kind', 'name', 'gainDb', 'pan', 'mute', 'solo', 'inserts'), busId: string })],
   mixer_set_channel: ['setChannelStrip', 'Set gain, pan, mute, solo, EQ, inserts, sends, or sidechain.',
     object({ trackId: string, ...defs.channelStrip.properties }, ['trackId'])],
   master_set_chain: ['setMasterChain', 'Set master gain, quality, up to eight parametric EQ bands, multiband compression, or maximizer.',

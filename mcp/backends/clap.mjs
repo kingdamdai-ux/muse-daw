@@ -106,7 +106,8 @@ export class ClapBackend extends AudioBackendAdapter {
       const host = await this.hostFingerprint();
       for (const tracks of groups) {
         const batch = { ...project, tracks };
-        const plan = prepareClapRenderV5({ project: batch, dryUnityStems: true });
+        const plan = prepareClapRenderV5({ project: batch, dryUnityStems: true,
+          trackIndices: tracks.map(t => project.tracks.findIndex(original => original.id === t.id)) });
         const plugin = await this.patchResolver.bindPlan(batch, plan, outputPath, this.#command[0]);
         const folder = await mkdtemp(join(dir, 'batch-'));
         const missing = [], inputs = [], keys = [], aliases = [];

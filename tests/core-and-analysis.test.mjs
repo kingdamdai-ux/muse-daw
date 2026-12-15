@@ -205,3 +205,14 @@ test('16-bit TPDF dither suppresses quantization harmonics on low-level tones wh
   const oddSpurDither = Math.max(binDb(ditherBytes, 3000), binDb(ditherBytes, 5000), binDb(ditherBytes, 7000));
   assert.ok(oddSpurOff - oddSpurDither > 15, `Expected TPDF to suppress odd harmonics: off=${oddSpurOff}, dither=${oddSpurDither}`);
 });
+
+test('note probability is deterministic, uniform and bounded', async () => {
+  const { shouldTriggerNoteProbability: fire } = await import('../src/core/probability.js');
+  const run = pass => Array.from({ length: 1000 }, (_, i) => fire(50, 2, i * 240, 42, pass));
+  assert.equal(fire(0), false);
+  assert.equal(fire(100), true);
+  assert.deepEqual(run(0), run(0));
+  assert.notDeepEqual(run(0), run(1));
+  const count = run(0).filter(Boolean).length;
+  assert.ok(count >= 450 && count <= 550, String(count));
+});

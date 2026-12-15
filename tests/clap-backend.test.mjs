@@ -97,7 +97,7 @@ test('CLAP only accepts the supported full-song render subset', () => {
     [(_, t) => t.instrument.patchId = 'wasm-fm-keys', /basic-sine/],
     [(_, t) => t.instrument.params.octave = 1, /default settings/],
     [(_, t) => t.clips[0].audioAssetId = 'sample', /audio/],
-    [(_, t) => t.clips[0].notes[0].probability = 99, /probability/],
+    [(_, t) => t.clips[0].notes[0].probability = 101, /range/],
     [(_, t) => t.clips[0].notes[0].duration = 30720, /within the song/],
   ]) {
     const copy = structuredClone(project);
@@ -620,4 +620,17 @@ test('CLAP section analysis reuses a single quantized master and clips to inclus
   for (const key of ['integratedLufs', 'rmsDbfs', 'truePeakDbtp', 'bandRmsDbfs']) {
     assert.deepEqual(sections[0][key], master[key]);
   }
+});
+
+test('CLAP probability uses the absolute unswung tick and original track index', async () => {
+  const { shouldTriggerNoteProbability: fire } = await import('../src/core/probability.js');
+  const project = arrangement();
+  const notes = Array.from({ length: 32 }, (_, i) => ({
+    tick: i * 100, pitch: 60, duration: 60, velocity: 100, probability: 50,
+  }));
+  project.tracks[0].clips[0].notes = notes;
+  const plan = () => prepareClapRenderV5({ project, trackIndices: [4] }).tracks[0].events;
+  assert.deepEqual(plan(), plan());
+  assert.deepEqual(plan().filter(e => e.type === 'on').map(e => e.frame),
+    notes.filter(n => fire(50, 4, 100 + n.tick, 60)).map(n => 25 * (100 + n.tick)));
 });

@@ -84,6 +84,10 @@ export function exportBrowserProjectV2(snapshot, title) {
     // Route A insert settings are part of the bus retained by the browser.
     if (bus.id === 'reverb' || bus.id === 'delay') {
       const result = { ...existing };
+      if (!same(previous?.eq, bus.eq)){
+        if (bus.eq) result.eq = bus.eq;
+        else delete result.eq;
+      }
       if (!previous || !same(previous.gainDb, bus.gainDb)) result.gainDb = bus.gainDb;
       return result;
     }

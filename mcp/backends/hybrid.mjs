@@ -1,3 +1,4 @@
+import { shouldTriggerNoteProbability } from '../../src/core/probability.js';
 import { AudioBackendAdapter, PatchResolver } from './backend-interface.mjs';
 import { ClapStemCache, fxStemKey } from './stem-cache.mjs';
 import { fxAutomation, fxClock } from './clap-render.mjs';
@@ -61,6 +62,9 @@ export class HybridBackend extends AudioBackendAdapter {
     const { automation: _a, ...trackBase } = track;
     const dryTrack = {
       ...trackBase,
+      clips: track.clips.map(clip => !clip.notes ? clip : { ...clip,
+        notes: clip.notes.filter(n => shouldTriggerNoteProbability(n.probability, project.tracks.indexOf(track),
+          clip.startTick + n.tick, n.pitch)).map(({ probability, ...note }) => note) }),
       outputBusId: 'master',
       channel: { gainDb: 0, pan: 0, mute: false, solo: false },
     };

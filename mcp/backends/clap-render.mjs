@@ -1,3 +1,4 @@
+import { shouldTriggerNoteProbability } from '../../src/core/probability.js';
 import { V2_PPQN } from '../../src/core/constants.js';
 import { validateProjectV2 } from '../../src/core/schema-v2.js';
 import { secondsBetweenTicks, tempoAtTick, tempoSegment } from '../../src/core/timeline.js';
@@ -30,19 +31,20 @@ function checkMix({ buses, master }, { channel, outputBusId, automation }, macro
     (!Object.keys(master.multiband ?? {}).length || master.multiband.enabled === false), 'no master DSP');
 }
 
-function noteEvents(clips, totalTicks, clock, events = []) {
+function noteEvents(clips, totalTicks, clock, events, trackIndex) {
   let noteId = 0;
   for (const clip of clips) {
     requireSupport(clip.audioAssetId === undefined && !clip.audioOffsetSec && (clock || !hasAutomation(clip.controllers)),
       'note clips without audio or controllers');
     if (clock) controllerEvents(clip, events, clock.frame, totalTicks);
     for (const note of clip.notes ?? []) {
-      requireSupport((note.probability ?? 100) === 100 && (!note.detuneCents || clock?.version === 5) && note.articulation === undefined,
-        'notes without probability, detune or articulation');
+      requireSupport((!note.detuneCents || clock?.version === 5) && note.articulation === undefined,
+        'notes without unsupported detune or articulation');
       const start = clip.startTick + note.tick;
       const end = start + note.duration;
       requireSupport(end <= totalTicks, 'notes ending within the song');
       const key = note.pitch;
+      if (!shouldTriggerNoteProbability(note.probability, trackIndex, start, key)) continue;
       const shift = clock && start % 480 === 240 ? clock.swing * 240 : 0;
       const first = clock ? clock.frame(start + shift) : start * framesPerTick;
       const last = clock ? clock.frame(Math.min(totalTicks, end + shift)) : end * framesPerTick;
@@ -67,7 +69,7 @@ export function selectClapTracks(tracks) {
   }));
 }
 
-function prepareTrack(project, track, totalTicks, inMix, clock, dry = false) {
+function prepareTrack(project, track, totalTicks, inMix, clock, dry = false, trackIndex = project.tracks.indexOf(track)) {
   const { patchId, params, assetId, articulation } = track.instrument;
   const macros = clock?.version === 5;
   const reference = patchId === referencePatch;
@@ -93,7 +95,7 @@ function prepareTrack(project, track, totalTicks, inMix, clock, dry = false) {
   }
   return {
     trackGainDb: dry ? 0 : track.channel.gainDb, pan: dry ? 0 : track.channel.pan, inMix: !dry && inMix,
-    events: noteEvents(track.clips, totalTicks, clock, events),
+    events: noteEvents(track.clips, totalTicks, clock, events, trackIndex),
   };
 }
 
@@ -158,7 +160,7 @@ function interpolate(lane, frame, emit) {
 export const prepareClapRenderV4 = options => prepareExtended(options, 4);
 export const prepareClapRenderV5 = options => prepareExtended(options, 5);
 
-function prepareExtended({ project, tailSeconds = 2.5, dryUnityStems = false }, version) {
+function prepareExtended({ project, tailSeconds = 2.5, dryUnityStems = false, trackIndices }, version) {
   const limit = version === 5 ? 32 : 8;
   const { transport, master, tracks } = validateProjectV2(project);
   const { totalBars, swing = 0 } = transport;
@@ -169,7 +171,7 @@ function prepareExtended({ project, tailSeconds = 2.5, dryUnityStems = false }, 
   const selection = selectClapTracks(tracks);
   return { version, sampleRate, blockSize: 512, frames, tempoSegments, barFrames,
     masterGainDb: dryUnityStems ? 0 : master.gainDb,
-    tracks: tracks.map((t, i) => prepareTrack(project, t, tick, selection[i].inMix, { frame, swing, version }, dryUnityStems)) };
+    tracks: tracks.map((t, i) => prepareTrack(project, t, tick, selection[i].inMix, { frame, swing, version }, dryUnityStems, trackIndices?.[i])) };
 }
 
 export function fxClock(project, tailSeconds = 0) {

@@ -146,6 +146,7 @@ export const projectV2Rules = {
         additionalProperties: false,
         properties: {
           id: { type: "string", minLength: 1 },
+          eq: { $ref: "#/$defs/channelStrip/properties/eq" },
           kind: { type: "string", enum: ["group","aux"] },
           name: { type: "string", maxLength: 80 },
           gainDb: { type: "number", minimum: -120, maximum: 24 },

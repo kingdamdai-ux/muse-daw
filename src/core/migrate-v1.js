@@ -76,7 +76,8 @@ function toNotes(track, scale){
   return notes.map(([key, velocity]) => {
     const [pitch, tick] = key.split(':').map(Number);
     return note(key, tick * scale, track.noteLengths?.[key] ?? TICKS_PER_STEP, pitch, velocity,
-      track.noteDetunes?.[key] === undefined ? {} : { detuneCents: track.noteDetunes[key] });
+      { ...(track.noteDetunes?.[key] !== undefined && { detuneCents: track.noteDetunes[key] }),
+        ...(track.noteProbabilities?.[key] !== undefined && { probability: track.noteProbabilities[key] }) });
   });
 }
 
@@ -137,6 +138,7 @@ function toBuses(project, tracks, scale){
     .map(([key, points]) => [key, toLane(points, scale)]));
   const buses = (project.folders ?? []).map(folder => ({
     id: groupId(folder.id), kind: 'group', name: folder.name,
+    ...(folder.eq && { eq: structuredClone(folder.eq) }),
     ...(folder.inserts && { inserts: structuredClone(folder.inserts) }),
     ...(folder.automation && { automation: convert(folder.automation) }),
     gainDb: linearToDb(folder.vol ?? 1), pan: folder.pan ?? 0, mute: !!folder.mute, solo: !!folder.solo,
@@ -144,9 +146,12 @@ function toBuses(project, tracks, scale){
   for (const [send, type] of Object.entries(SENDS)){
     const keys = [`${type}Mix`, `${type}Enabled`, `${type}Preset`, `${type}Division`,
       `${type}Time`, `${type}Feedback`, `${type}Cutoff`];
+    if (type === 'delay') keys.push('delayPingPong');
+    const eq = project.busEq?.[type];
     const automation = project.busAutomation?.[type];
-    if (!keys.some(key => project[key] !== undefined) && !tracks.some(track => track[send] !== undefined) && !automation) continue;
+    if (!keys.some(key => project[key] !== undefined) && !tracks.some(track => track[send] !== undefined) && !automation && !eq) continue;
     buses.push({ id: type, kind: 'aux', name: type, gainDb: linearToDb(project[`${type}Mix`] ?? 1),
+      ...(eq && { eq: structuredClone(eq) }),
       ...(automation && { automation: convert(automation) }),
       pan: 0, inserts: [{ id: type, type, enabled: !!project[`${type}Enabled`], params: pick(project, keys.slice(2)) }] });
   }
@@ -480,6 +485,8 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   return {
     ...result, ...macros, ...legacyInstrument(instrument, type), notes: Object.keys(events),
     velocities: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, note.velocity])),
+    ...(notes.some(note => note.probability !== undefined) && { noteProbabilities: Object.fromEntries(
+      Object.entries(events).filter(([, n]) => n.probability !== undefined).map(([k, n]) => [k, n.probability])) }),
     ...(notes.some(note => note.detuneCents !== undefined) && { noteDetunes: Object.fromEntries(
       Object.entries(events).filter(([, note]) => note.detuneCents !== undefined).map(([key, note]) => [key, note.detuneCents])) }),
     noteLengths: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, Math.min(note.duration, steps * TICKS_PER_STEP)])),
@@ -518,7 +525,8 @@ function fromMix(doc, lastTick){
     busIds[type] = bus?.id ?? type;
     if (!bus) continue;
     const insert = bus.inserts?.find(item => item.type === type);
-    const keys = type === 'reverb' ? ['reverbPreset'] : ['delayDivision', 'delayTime', 'delayFeedback', 'delayCutoff'];
+    const keys = type === 'reverb' ? ['reverbPreset'] : ['delayDivision', 'delayTime', 'delayFeedback', 'delayCutoff', 'delayPingPong'];
+    if (bus.eq) (result.busEq ??= {})[type] = structuredClone(bus.eq);
     Object.assign(result, pick(insert?.params ?? {}, keys),
       { [`${type}Mix`]: gain(bus.gainDb), [`${type}Enabled`]: insert?.enabled ?? !bus.mute });
     if (bus.automation){
@@ -541,6 +549,7 @@ function decode(doc, steps, resolveAudioAsset){
     return {
       id: index + 1, name: bus.name.slice(0, 80).trim() || 'Group', collapsed: false, vol: gain(bus.gainDb),
       pan: bus.pan, mute: bus.mute ?? false, solo: bus.solo ?? false,
+      ...(bus.eq && { eq: structuredClone(bus.eq) }),
       ...(bus.inserts && { inserts: structuredClone(bus.inserts) }),
       ...(lanes && Object.keys(lanes).length && { automation: lanes }),
     };

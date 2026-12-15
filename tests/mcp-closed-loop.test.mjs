@@ -1203,3 +1203,39 @@ test('audio sidechain ducks only the bass band at each kick inside a single audi
     assert.ok(Math.abs(10 * Math.log10(ratio(1500, 3600))) < 0.3);
   }
 });
+
+test('aux mid highpass removes bass from the tail and ping-pong echoes alternate left and right', async t => {
+  const { call } = startClient(t);
+  const dir = await mkdtemp(join(tmpdir(), 'muse-space-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await call('project_manage', { action: 'create' });
+  await call('arrangement_set_structure', { totalBars: 1, initialBpm: 120 });
+  const { trackId } = await call('track_configure', { action: 'add', instrument: { patchId: 'basic-sine' } });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1,
+    notes: [{ tick: 0, duration: 160, pitch: 33, velocity: 100 }] });
+  const exportWav = async name => {
+    const outputPath = join(dir, name + '.wav');
+    await call('audio_export', { outputPath, format: 'wav24_48k' });
+    return readFile(outputPath);
+  };
+  const energy = (wav, start, channel = 0) => {
+    let sum = 0;
+    for (let i = start; i < start + 8000; i++) sum += wav.readIntLE(44 + 6 * i + 3 * channel, 3) ** 2;
+    return sum;
+  };
+  await call('bus_configure', { busId: 'reverb', kind: 'aux', inserts: [
+    { id: 'hall', type: 'reverb', enabled: true, params: { reverbPreset: 'hall' } }] });
+  await call('mixer_set_channel', { trackId, sends: [{ busId: 'reverb', gainDb: 0 }] });
+  const room = await exportWav('room');
+  await call('bus_configure', { busId: 'reverb', eq: { enabled: true, bands: [
+    { type: 'highpass', freqHz: 400, q: 0.707, gainDb: 0, channel: 'mid' }] } });
+  const cut = await exportWav('cut');
+  assert.ok(tonePower(cut, 55, 24000, 16000) < tonePower(room, 55, 24000, 16000) * 0.2);
+  await call('bus_configure', { busId: 'delay', kind: 'aux', inserts: [
+    { id: 'echo', type: 'delay', enabled: true, params: { delayPingPong: true, delayDivision: 'quarter', delayFeedback: 0.4 } }] });
+  await call('mixer_set_channel', { trackId, sends: [{ busId: 'delay', gainDb: 0 }] });
+  const echo = await exportWav('echo');
+  for (const [start, side] of [[24000, 0], [48000, 1], [72000, 0]]) {
+    assert.ok(energy(echo, start, side) > 100 * energy(echo, start, 1 - side));
+  }
+});
