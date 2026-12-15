@@ -191,7 +191,7 @@ function checkRangeTick(tick, range){
 
 export function writeAudioClip(project, {
   trackId, assetId, asset, startBar, beat = 1, durationBeats, durationTicks: ticks,
-  audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0, mode = 'replace_range',
+  pitchCents, reverse, pan, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0, mode = 'replace_range',
 }){
   const track = findTrack(project, trackId);
   if (track.kind !== 'audio') throw new Error('Audio clips require an audio track');
@@ -209,7 +209,7 @@ export function writeAudioClip(project, {
     ticks = durationTicks(durationBeats, measures[startBar - 1].beatTicks);
   }
   if (ticks === undefined){
-    const seconds = asset.durationSec - audioOffsetSec;
+    const seconds = (asset.durationSec - audioOffsetSec) / 2 ** ((pitchCents ?? 0) / 1200);
     if (!(seconds > 0)) throw new Error('Expected a positive audio duration');
     let low = 1, high = remaining;
     while (low < high){
@@ -224,7 +224,8 @@ export function writeAudioClip(project, {
   const id = nextId(trackId + '-clip', new Set(track.clips.map(c => c.id)));
   if (mode === 'replace_range') track.clips = track.clips.filter(c => !overlaps(c.startTick, c.durationTicks, range));
   (project.assets ??= {})[assetId] = asset;
-  track.clips.push({ id, startTick, durationTicks: ticks, audioAssetId: assetId, audioOffsetSec, gainDb, fadeInSec, fadeOutSec });
+  track.clips.push({ id, startTick, durationTicks: ticks, audioAssetId: assetId, audioOffsetSec, gainDb, fadeInSec, fadeOutSec,
+    ...(pitchCents !== undefined && { pitchCents }), ...(reverse && { reverse }), ...(pan !== undefined && { pan }) });
   track.clips.sort((a, b) => a.startTick - b.startTick);
   return { clipId: id, assetId, startTick, durationTicks: ticks };
 }

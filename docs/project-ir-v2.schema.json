@@ -455,6 +455,9 @@
           "items": { "$ref": "#/$defs/noteEvent" }
         },
         "audioAssetId": { "type": "string" },
+        "pitchCents": { "type": "number", "minimum": -2400, "maximum": 2400 },
+        "reverse": { "type": "boolean" },
+        "pan": { "type": "number", "minimum": -1, "maximum": 1 },
         "audioOffsetSec": { "type": "number", "minimum": 0 },
         "gainDb": { "type": "number", "minimum": -60, "maximum": 24 },
         "fadeInSec": { "type": "number", "minimum": 0, "maximum": 30 },

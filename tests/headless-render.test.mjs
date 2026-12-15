@@ -1028,3 +1028,41 @@ test('browser UI renders Master M/S EQ, track M/S EQ, group bus parallel VCA bad
   assert.equal(exported.bands[1].channel, 'mid');
   assert.deepEqual(errors, []);
 });
+
+test('reversed ramp seeks sample accurately and pitched clips double frequency with left pan', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2({ totalBars: 2 });
+  const clip = { id: 'region', audioAssetId: 'sample', startTick: 3360, durationTicks: 960,
+    audioOffsetSec: 0.1, reverse: true, fadeOutSec: 0.1 };
+  project.tracks.push({ id: 'audio', name: 'Audio', kind: 'audio', instrument: { patchId: 'audio-sample' },
+    channel: { mute: false, solo: false, pan: 0, gainDb: 0 }, clips: [clip] });
+  const { encodeWav } = await import('../src/audio/render-engine.js');
+  async function signal(fn) {
+    const samples = Float32Array.from({ length: 60000 }, (_, i) => fn(i));
+    const wav = encodeWav({ sampleRate: 48000, length: samples.length, numberOfChannels: 1, getChannelData: () => samples });
+    project.assets = { sample: { kind: 'audio', uri: 'data:audio/wav;base64,' + Buffer.from(await wav.arrayBuffer()).toString('base64') } };
+  }
+  await signal(i => i / 60000);
+  const ramp = await page.evaluate(async project => {
+    const render = async startBar => (await window.__MUSE_HEADLESS__.renderProject({ project, startBar, stems: true }))
+      .stems[0].buffer.getChannelData(0);
+    const full = await render(1), part = await render(2);
+    return [full[86000], part[2000], Math.max(...part.slice(0, 12000).map((x, i) => Math.abs(x - full[96000 + i])))];
+  }, project);
+  assert.ok(ramp[0] > ramp[1] && ramp[1] > 0 && ramp[2] < 1e-4, JSON.stringify(ramp));
+  await signal(i => 0.3 * Math.sin(2 * Math.PI * 220 * i / 48000));
+  Object.assign(clip, { reverse: false, pitchCents: 1200, pan: -0.8, startTick: 0 });
+  const [count, ratio] = await page.evaluate(async project => {
+    const { stems } = await window.__MUSE_HEADLESS__.renderProject({ project, stems: true });
+    const [l, r] = [0, 1].map(i => stems[0].buffer.getChannelData(i));
+    const energy = x => x.reduce((sum, v) => sum + v * v, 0);
+    return [l.slice(0, 12000).filter((x, i) => x <= 0 && l[i + 1] > 0).length, energy(l) / energy(r)];
+  }, project);
+  assert.ok(Math.abs(count - 110) <= 1 && ratio > 10, JSON.stringify([count, ratio]));
+});

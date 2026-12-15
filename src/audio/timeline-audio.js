@@ -45,21 +45,50 @@ export async function prepareTimelineAudio(project, tracks, assetBase){
   return mapped;
 }
 
+const reversed = new WeakMap();
+
+function reverseRegion(context, buffer, offset, duration){
+  const first = Math.round(offset * buffer.sampleRate);
+  const end = Math.min(buffer.length, Math.round((offset + duration) * buffer.sampleRate));
+  if (end <= first) return null;
+  if (!reversed.has(buffer)) reversed.set(buffer, new Map());
+  const regions = reversed.get(buffer);
+  const key = first + ':' + end;
+  if (!regions.has(key)){
+    const result = context.createBuffer(buffer.numberOfChannels, end - first, buffer.sampleRate);
+    for (let i = 0; i < buffer.numberOfChannels; i++){
+      const samples = result.getChannelData(i);
+      samples.set(buffer.getChannelData(i).subarray(first, end));
+      samples.reverse();
+    }
+    regions.set(key, result);
+  }
+  return regions.get(key);
+}
+
 // Clip envelopes stay anchored to the original timeline, even when seeking into a fade.
 export function startTimelineAudio(context, destination, project, clips, firstTick, when, endTick){
   const playing = [];
-  for (const { buffer, start, end, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0 } of clips){
+  for (const { buffer, start, end, pitchCents = 0, pan = 0, reverse, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0 } of clips){
     const first = Math.max(firstTick, start);
     if (first >= Math.min(end, endTick)) continue;
-    const length = Math.min(secondsBetweenTicks(project, start, end), buffer.duration - audioOffsetSec);
+    const rate = 2 ** (pitchCents / 1200);
+    const length = Math.min(secondsBetweenTicks(project, start, end), (buffer.duration - audioOffsetSec) / rate);
     const elapsed = secondsBetweenTicks(project, start, first);
     const last = Math.min(length, secondsBetweenTicks(project, start, Math.min(end, endTick)));
     if (last <= elapsed) continue;
     const time = when + secondsBetweenTicks(project, firstTick, first);
     const source = context.createBufferSource();
-    source.buffer = buffer;
+    source.buffer = reverse ? reverseRegion(context, buffer, audioOffsetSec, length * rate) : buffer;
+    if (!source.buffer) continue;
+    source.playbackRate.value = rate;
     const gain = context.createGain();
-    source.connect(gain).connect(destination);
+    const panner = pan !== 0 && context.createStereoPanner?.();
+    if (panner){
+      panner.pan.value = pan;
+      gain.connect(panner).connect(destination);
+    } else gain.connect(destination);
+    source.connect(gain);
     const scale = Math.max(1, (fadeInSec + fadeOutSec) / length);
     const rise = fadeInSec / scale, fall = fadeOutSec / scale;
     const level = t => 10 ** (gainDb / 20) * Math.min(1, rise ? t / rise : 1, fall ? (length - t) / fall : 1);
@@ -67,8 +96,8 @@ export function startTimelineAudio(context, destination, project, clips, firstTi
     for (const t of new Set([rise, length - fall, last])){
       if (t > elapsed && t <= last) gain.gain.linearRampToValueAtTime(level(t), time + (t - elapsed));
     }
-    source.start(time, audioOffsetSec + elapsed, last - elapsed);
-    source.onended = () => { source.disconnect(); gain.disconnect(); };
+    source.start(time, (reverse ? 0 : audioOffsetSec) + elapsed * rate, (last - elapsed) * rate);
+    source.onended = () => { source.disconnect(); gain.disconnect(); if (panner) panner.disconnect(); };
     playing.push(source);
   }
   return { stop(time){ for (const source of playing) source.stop(time); } };

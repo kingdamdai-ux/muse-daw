@@ -179,3 +179,13 @@ test('audio clips replace only overlaps, merge, trim at song end and reject nonp
   }
   assert.deepEqual(session.getProject(), saved);
 });
+
+test('audio clips consume twice the source at +1200 cents and validate pan and pitch', () => {
+  const session = makeSession();
+  const trackId = session.configureTrack({ action: 'add', kind: 'audio', name: 'Tape' });
+  const args = { trackId, assetId: 'sample', startBar: 1, audioOffsetSec: 1,
+    asset: { kind: 'audio', uri: 'sample.wav', durationSec: 3 } };
+  assert.equal(session.writeAudioClip({ ...args, pitchCents: 1200, reverse: true, pan: -0.8 }).durationTicks, 1920);
+  assert.equal(session.getProject().tracks[1].clips[0].reverse, true);
+  for (const bad of [{ pitchCents: 3000 }, { pan: 2 }]) assert.throws(() => session.writeAudioClip({ ...args, ...bad }));
+});
