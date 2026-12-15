@@ -500,6 +500,23 @@ test('CLAP FX compensates 128-sample PDC and applies Gain via HybridBackend with
   await assert.rejects(call('bus_configure', { busId, inserts: [
     { id: 'fx', type: 'clap-fx', preset: 'delay-fx', enabled: true },
   ] }), /requires a track/);
+
+  await t.test('bus ZIP captures group CLAP gain and pan before the master fader', async () => {
+    await call('bus_configure', { busId: 'group', kind: 'group', name: 'Keys', pan: -1,
+      inserts: [{ id: 'trim', type: 'clap-fx', preset: 'delay-fx', enabled: true, params: { Gain: 0.25 } }] });
+    await call('track_configure', { action: 'update', trackId, outputBusId: 'group' });
+    await call('master_set_chain', { gainDb: -60 });
+    const outputPath = join(dir, 'buses.zip');
+    await call('audio_export', { outputPath, format, stems: true, stemMode: 'buses' });
+    const archive = readStemArchive(await readFile(outputPath));
+    assert.equal(archive.size, 1);
+    const pcm = archive.get('1_Keys.wav').subarray(44);
+    const frame = firstOnset(halfPcm);
+    // Hard-left stereo panning sums both channels after the half-gain insert.
+    const expected = (sample(halfPcm, frame) + halfPcm.readIntLE(6 * frame + 3, 3)) / 2;
+    assert.ok(Math.abs(sample(pcm, frame) - expected) < 6, [sample(pcm, frame), expected].join(' vs '));
+    assert.equal(pcm.readIntLE(6 * frame + 3, 3), 0);
+  });
 });
 
 test('v7 TempoEcho tracks BPM and Gain changes at the compensated sample', async t => {

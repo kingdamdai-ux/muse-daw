@@ -960,7 +960,9 @@ test('browser UI renders Master M/S EQ, track M/S EQ, group bus parallel VCA bad
   doc.assets = { sweep: { kind: 'audio', uri: 'assets/instruments/sfz-demo/soft.wav' } };
   doc.buses = [{
     id: 'drum-bus', kind: 'group', name: 'Drum Bus', gainDb: 0, pan: 0, mute: false, solo: false,
-    inserts: [{ id: 'ny', type: 'vca-compressor', enabled: true, params: { thresholdDb: -20, ratio: 4, mixPct: 45 } }],
+    eq: { enabled: true, bands: [{ type: 'highpass', freqHz: 40, q: 0.707, gainDb: 0 }] },
+    inserts: [{ id: 'ny', type: 'vca-compressor', enabled: true, params: { thresholdDb: -20, ratio: 4, mixPct: 45 } },
+      { id: 'shine', type: 'clap-fx', preset: 'surge-xt-fx', enabled: true }],
   }];
   doc.master = {
     gainDb: -2,
@@ -986,10 +988,11 @@ test('browser UI renders Master M/S EQ, track M/S EQ, group bus parallel VCA bad
     {
       id: 'riser', name: 'Sweep FX', kind: 'audio', instrument: { patchId: 'audio-sample' },
       channel: { gainDb: 0, pan: 0, mute: false, solo: false },
-      clips: [{ id: 'a1', audioAssetId: 'sweep', startTick: 3840, durationTicks: 1920, gainDb: -3, fadeInSec: 0.2, fadeOutSec: 0.1 }],
+      clips: [{ id: 'a1', audioAssetId: 'sweep', reverse: true, pitchCents: 1200, pan: -0.5, startTick: 3840, durationTicks: 1920, gainDb: -3, fadeInSec: 0.2, fadeOutSec: 0.1 }],
     },
   );
 
+  doc.tracks[1].channel.sidechain = { enabled: true, mode: 'audio', maxFreqHz: 160, sourceTrackId: 'kit' };
   const pushRes = await fetch(base + '/__muse_sync/push', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ project: doc }),
@@ -1011,6 +1014,9 @@ test('browser UI renders Master M/S EQ, track M/S EQ, group bus parallel VCA bad
   assert.deepEqual(ui.masterChannels, ['side', 'side']);
   assert.match(ui.masterSummary, /Side/);
   assert.ok(ui.badges.some(b => b.includes('VCA コンプレッサー (Mix 45%)')), JSON.stringify(ui.badges));
+  for (const label of ['Bus EQ', 'Audio SC ≤160Hz', 'Reverse', 'Pitch +1200c', 'Pan -0.5']) {
+    assert.ok(ui.badges.some(b => b.includes(label)), JSON.stringify(ui.badges));
+  }
   assert.ok(ui.badges.some(b => b.includes('Kit Mix: 2')), JSON.stringify(ui.badges));
   assert.ok(ui.badges.some(b => b.includes('CLAP FX: surge-xt-fx')), JSON.stringify(ui.badges));
   assert.ok(ui.badges.some(b => b.includes('Audio Clip: 小節 2 拍 1')), JSON.stringify(ui.badges));

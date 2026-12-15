@@ -768,7 +768,7 @@ function needsSend(tracks, key){
 }
 
 function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = false, renderPlugins = null, hooks = {}){
-  const masking = routing === 'masking';
+  const masking = routing === 'masking' || routing === 'bus';
   const instrumentPlayers = new Map();
   const activePatches = new Map();
   let routeAudio = project;
@@ -913,7 +913,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   var inputs = new Map();
   var channels = new Map();
   var folderBuses = new Map();
-  var folderRouting = routing === 'mix';
+  var folderRouting = routing === 'mix' || routing === 'bus';
   var outputDestinations = masking ? { dry: mix } : { dry: mix, reverbSend: verbInput, delaySend: delayInput };
   var duckSources = new Set();
   var spectrum = withMeters ? c.createAnalyser() : null;
@@ -983,6 +983,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       });
     }
     channels.forEach(function(channel, track){
+      if (project.keyOnly?.has(track)) return;
       var buses = folderBuses.get(trackFolder(track, project));
       function route(key, source){
         if (key === 'dry' && buses?.dry.injected) return;
@@ -3000,7 +3001,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var settings = project.mastering ?? DEFAULT_MASTERING;
   var useMaximizer = usesMasterBus(project, routing) && settings.maximizer.enabled;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
-  const separateTrack = routing === 'stem' || routing === 'masking';
+  const separateTrack = routing === 'bus' || routing === 'stem' || routing === 'masking';
   // A solo stem still needs the detector signal, without mixing the key or its sends.
   const keyOnly = new Set();
   if (separateTrack){
@@ -3023,7 +3024,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   const routeEffectsReady = audioProject.tracks.some(track => {
     const sc = project.routeSidechains?.get(track) ?? track.sidechain;
     return sc?.enabled && (sc.mode === 'audio' || sc.maxFreqHz);
-  }) || (routing === 'mix' && audioProject.busEffects?.size > 0) || (routing !== 'masking' && audioProject.fdnReverb && needsSend(audioProject.tracks, 'reverbSend')) ||
+  }) || ((routing === 'mix' || routing === 'bus') && audioProject.busEffects?.size > 0) || (routing !== 'masking' && audioProject.fdnReverb && needsSend(audioProject.tracks, 'reverbSend')) ||
     audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
   if (routeEffectsReady) await loadRouteEffects(off);
   for (const track of audioProject.tracks) {

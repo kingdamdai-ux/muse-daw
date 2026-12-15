@@ -84,9 +84,10 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 |---|---|---|
 | `audio_analyze_mix` | `startBar?`, `endBar?`, `includeStems?: boolean`, `includeMasking?: boolean`, `includeSections?: boolean` | マスターとステムの音響指標を返し、指定時は帯域が重なる区間も報告 |
 | `audio_ab_compare` | `baselineSnapshotId`, `startBar?`, `endBar?` | スナップショット時点の音響計測値と現在値の差分（LUFS変化、帯域別エネルギー差、ダイナミクス変化）を返却 |
+| `audio_auto_master` | `targetLufs?`, `ceilingDbtp?`, `referencePath?`, `toneMatchStrength?`, `sideHighpassHz?`, `startBar?`, `endBar?` | web/hybrid のマスター設定を最大5回の測定で調整 |
 | `audio_compare_reference` | `referencePath`, `startBar?`, `endBar?`, `maxSeconds?` | ローカル WAV/FLAC 基準音源を保存せずに解析し、LUFS 正規化後の 7 帯域スペクトル差分・LRA 差・Crest 差・低域サイド／位相相関差を返却 |
-| `audio_clip_write` | `trackId`, `path`, `startBar`, `beat?`, `assetId?`, `durationBeats?`, `audioOffsetSec?`, `gainDb?`, `fadeInSec?`, `fadeOutSec?`, `mode?` | web/hybrid の audio トラックに WAV/FLAC を配置 |
-| `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `dither?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
+| `audio_clip_write` | `trackId`, `path`, `startBar`, `beat?`, `assetId?`, `durationBeats?`, `audioOffsetSec?`, `reverse?`, `pitchCents?`, `pan?`, `gainDb?`, `fadeInSec?`, `fadeOutSec?`, `mode?` | web/hybrid の audio トラックに WAV/FLAC を配置 |
+| `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `stemMode?: "tracks" \| "buses"`, `dither?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
 | `browser_preview_sync` | `play?: boolean`, `seekBar?: number` | 開いているブラウザ DAW 画面へ編集状態をリアルタイム反映（任意接続時） |
 
 `npm run dev` でローカルのDAWを開いている間、`browser_preview_sync` は現在のIR v2を接続中の全タブに反映します。反映前のプロジェクトはUndoで復元できます。`seekBar` は1始まりで、`play: true` は再生、`play: false` は停止です。自動再生が保留された場合はブラウザ上の再生ボタンから続けられます。
@@ -180,3 +181,11 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 モノまたはステレオのWAV/FLACを128 MiBまで指定できます。長さの既定値は素材の残り時間と曲末のうち早い方です。`replace_range` は重なるクリップを置換し、`merge` は重ねます。結果は `clipId`、`assetId`、`startTick`、`durationTicks` です。リポジトリ内の `assets/` は相対パスで再読込でき、外部素材の `muse-asset://` は同一セッションで解決できます。別セッションでは同じ素材を同じ配置条件で再登録してください。
 
 `master_set_chain` のEQは例えば `{"eq":{"enabled":true,"bands":[{"type":"highpass","freqHz":28,"q":0.707,"gainDb":0}]}}` と指定します。トラックと同じバンド形式で最大8段です。無効時は全段をバイパスします。実曲の一連の呼び出しは `npm run demo:meridian` で確認できます。
+
+### 自動マスタリングとバスステム（Web / Hybrid）
+
+`audio_auto_master` は指定小節範囲のマスターを測定し、目標 −24〜−6 LUFS（既定 −13）、True Peak 上限 −6〜−0.1 dBTP（既定 −1）に合わせます。`referencePath` にローカル WAV/FLAC を指定すると、音量を正規化した7帯域差分から90、320、2500、9000 Hzの広帯域EQを生成します。`toneMatchStrength` は0〜1（既定0.5）、`sideHighpassHz` は20〜300 Hzです。基準ファイルのパスは保存しません。
+
+目標との差が0.3 LU以内で上限の超過が0.05 dB以内なら、変更を履歴1件にまとめ、測定値 `before` / `after`、確定設定 `master`、調整回数 `iterations` を返します。無音、測定失敗、未収束時はセッションを変更しません。
+
+`audio_export` の `stems: true` に `stemMode: "buses"` を加えると、グループのインサート・EQ・音量・パン・オートメーション適用後、マスター処理前のステレオ音声と、グループ未所属の直結トラックを同じ長さでZIPに収めます。既定の `"tracks"` は個別トラックを出力します。

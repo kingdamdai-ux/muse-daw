@@ -146,7 +146,7 @@ function stereoSweep() {
 }
 
 // Deterministic broadband tonal target for loudness-normalized spectral comparison.
-function referenceTargetWav() {
+export function referenceTargetWav() {
   const sr = 48000, frames = sr * 4;
   const wav = Buffer.alloc(44 + frames * 4);
   wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);

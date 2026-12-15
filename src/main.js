@@ -13106,9 +13106,15 @@ function mountTimelineRouteBadges(track, section){
       const fadeText = (clip.fadeInSec || clip.fadeOutSec)
         ? ' · Fade ' + (clip.fadeInSec ?? 0) + 's / ' + (clip.fadeOutSec ?? 0) + 's'
         : '';
+      const region = [
+        clip.reverse && 'Reverse',
+        clip.pitchCents !== undefined && 'Pitch ' + (clip.pitchCents > 0 ? '+' : '') + clip.pitchCents + 'c',
+        clip.pan !== undefined && 'Pan ' + clip.pan,
+      ].filter(Boolean);
       items.push({
         kind: 'audio-clip',
-        text: 'Audio Clip: 小節 ' + startBar + ' 拍 ' + startBeat + ' · ' + beats + '拍 · Gain ' + gainText + fadeText,
+        text: 'Audio Clip: 小節 ' + startBar + ' 拍 ' + startBeat + ' · ' + beats + '拍 · Gain ' + gainText + fadeText +
+          (region.length ? ' · ' + region.join(' · ') : ''),
       });
     }
   }
@@ -13116,6 +13122,11 @@ function mountTimelineRouteBadges(track, section){
     if (fx.enabled && fx.type === 'clap-fx'){
       items.push({ kind: 'clap-fx', text: 'CLAP FX: ' + (fx.preset ?? fx.id) });
     }
+  }
+  const sc = track.sidechain ?? sourceTrack?.channel.sidechain;
+  if (sc?.enabled && (sc.mode === 'audio' || sc.maxFreqHz)){
+    items.push({ kind: 'sidechain', text: (sc.mode === 'audio' ? 'Audio SC' : 'Note SC') +
+      (sc.maxFreqHz ? ' ≤' + sc.maxFreqHz + 'Hz' : '') });
   }
   const kitKeys = Object.keys(track.routePatch?.params?.kit ?? {});
   if (kitKeys.length){
@@ -13310,6 +13321,7 @@ function mountTrackFolder(folder){
   badgeRow.className = 'route-badges folder-insert-badges';
   function syncFolderInserts(){
     const items = formatRouteInsertBadges(folder.inserts);
+    if (folder.eq?.enabled) items.push({ kind: 'bus-eq', text: 'Bus EQ' });
     summary.textContent = 'グループバスのエフェクト' + (items.length ? ' · ' + items.map(i => i.text).join(' / ') : '');
     renderBadgeRow(badgeRow, items);
   }

@@ -136,3 +136,25 @@ test('audio_compare_reference analyzes WAV and 24-bit FLAC without mutating proj
   });
   assert.ok(trackId);
 });
+
+test('auto mastering commits once and leaves undo and redo intact on failure or silence', async () => {
+  const store = new SessionStore();
+  const levels = [-21, -14, -13];
+  const call = createToolHandler(store, { analyzeMix: async ({ includeStems }) => {
+    assert.equal(includeStems, false);
+    return { master: { integratedLufs: levels.shift(), truePeakDbtp: -1.1 } };
+  } });
+  await call('project_manage', { action: 'create' });
+  const original = store.session.getProject();
+  const result = await call('audio_auto_master', { sideHighpassHz: 125 });
+  assert.equal(result.iterations, 2);
+  assert.equal(result.master.eq.bands[0].channel, 'side');
+  assert.ok(store.session.undo());
+  assert.deepEqual(store.session.getProject(), original);
+  await assert.rejects(call('audio_auto_master'), /silent/);
+  levels.push(-20, -20, -20, -20, -20, -20);
+  await assert.rejects(call('audio_auto_master'), /not reached/);
+  assert.deepEqual(store.session.getProject(), original);
+  assert.ok(store.session.redo());
+  assert.deepEqual(store.session.getProject().master, result.master);
+});

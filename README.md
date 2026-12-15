@@ -60,7 +60,12 @@ npm run demo:hybrid
 npm run demo:skyline
 npm run demo:meridian
 npm run demo:chrono
+npm run demo:solaris
 ```
+
+「Solaris Eclipse」は126 BPM、28小節、10トラックのデモです。実音キックでベースの150 Hz以下をダッキングし、リバーススイープ、確率付きハイハット、Surge XT Effects の自動化、空間バスのM/S EQとピンポンディレイを組み合わせます。生成した基準WAVを使って `audio_auto_master` で −13 LUFS・上限 −1 dBTP に合わせます。
+
+`npm run demo:solaris` は `.tmp/Solaris-Eclipse/` にプロジェクト、素材、解析JSON、48 kHz/24-bit WAV、ディザー付き16-bit WAV、FLAC、10本のトラックと4本のバス・直結音声のZIPを作成します。再実行時は `npm run demo:solaris -- .tmp/Solaris-Take2` のように未作成の保存先を指定してください。
 
 「Chrono Horizon」は124 BPM、24小節の9トラック総合デモです。`sfz-acoustic-kit` のパーツ別音量・定位バランス（`instrument.params.kit`）、Drum Bus の VCA パラレルコンプレッサー（`mixPct`）、`Surge XT Effects.clap` の CLAP Audio FX インサート、タイムライン Audio クリップ、グループ／Aux／マスターのボリュームオートメーション、M/S 独立 8 バンド EQ と Multiband、`audio_compare_reference` による基準音源スペクトル比較、16-bit TPDF ディザー WAV・24-bit WAV・FLAC・ステムZIP書き出しを一気通貫で実行します。出力先は既定で `.tmp/Chrono-Horizon/` です。
 

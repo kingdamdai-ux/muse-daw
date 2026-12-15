@@ -1,3 +1,4 @@
+import { autoMaster } from '../auto-master.mjs';
 import { previewAssets } from '../audio-files.mjs';
 import { compareMixToReference } from '../reference-compare.mjs';
 import { writeFile } from 'node:fs/promises';
@@ -64,6 +65,7 @@ async function syncBrowserPreview(backend, project, { play, seekBar }, paths) {
 export function createToolHandler(store, backend, tools = toolSchemas) {
   const analyzeMix = options => backend.analyzeMix({ ...options, assetPaths: store.audioPaths(options.project) });
   const handlers = {
+    audio_auto_master: args => autoMaster(store.session, analyzeMix, args),
     audio_clip_write: args => store.writeAudioClip(args),
     project_manage: args => store.manage(args),
     project_get_overview: args => store.session.getOverview(args),
@@ -80,6 +82,7 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
     audio_compare_reference: args =>
       compareMixToReference(analyzeMix, store.session.getProject(), args),
     audio_export: async args => {
+      if (args.stemMode && !args.stems) throw new Error('stemMode requires stems=true');
       const project = store.session.getProject();
       if (args.format !== 'midi') return backend.renderExport({ ...args, project, assetPaths: store.audioPaths(project) });
       if (args.stems) throw new Error('Stem exports require an audio format');

@@ -104,16 +104,21 @@ export const toolSchemas = [
     object({ baselineSnapshotId: string, ...range }, ['baselineSnapshotId'])],
   ['audio_compare_reference', 'Analyze a local WAV or FLAC reference without storing it, and return loudness-normalized 7-band spectral, LRA, crest, and stereo deltas (current minus reference).',
     object({ referencePath: string, ...range, maxSeconds: positive }, ['referencePath'])],
+  ['audio_auto_master', 'Match loudness and true peak in one undoable edit, optionally matching a WAV or FLAC reference.',
+    object({ ...range, targetLufs: { type: 'number', minimum: -24, maximum: -6 },
+      ceilingDbtp: { type: 'number', minimum: -6, maximum: -0.1 }, referencePath: string,
+      toneMatchStrength: { type: 'number', minimum: 0, maximum: 1 },
+      sideHighpassHz: { type: 'number', minimum: 20, maximum: 300 } })],
   ['audio_export', 'Write audio, a stem ZIP, or Standard MIDI to a local output path.',
     object({ outputPath: string, format: choice('wav16', 'wav24_48k', 'wav32f', 'mp3', 'flac24', 'midi'),
-      stems: boolean, dither: boolean, ...range }, ['outputPath', 'format'])],
+      stems: boolean, stemMode: choice('tracks', 'buses'), dither: boolean, ...range }, ['outputPath', 'format'])],
   ['browser_preview_sync', 'Send the current project and optional transport changes to local browser previews.',
     object({ play: boolean, seekBar: bar })],
   ...Object.entries(editingTools).map(([name, [, description, schema]]) => [name, description, schema]),
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.filter(tool => tool.name !== 'audio_clip_write').map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => !['audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
     case 'catalog_search_sounds':
       return { ...tool, description: 'Search locally registered CLAP instruments by patch ID, name or category.' };

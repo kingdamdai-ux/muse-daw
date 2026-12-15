@@ -251,3 +251,46 @@ test('Chrono Horizon: 24 bars at 124 BPM with M/S EQ, Surge XT Effects CLAP FX, 
     assert.ok(Number.isFinite(refReport.delta.integratedLufs));
     assert.equal(Object.keys(refReport.delta.normalizedBandDeltaDb).length, 7);
   });
+
+test('Solaris Eclipse: automated mastering and 28-bar group and direct stems', { timeout: 1200000 }, async t => {
+  const { createSolarisEclipse } = await import('../tools/native/solaris-eclipse.mjs');
+  const local = await mkdtemp(join(tmpdir(), 'Muse M10 '));
+  const backend = new HybridBackend({ mapPath: await registerSurge(local, { includeEffects: true }) });
+  t.after(async () => {
+    await backend.dispose();
+    await rm(local, { recursive: true, force: true });
+  });
+  const dir = process.env.MUSE_SOLARIS_TEST_OUTPUT || join(local, 'mix');
+  const call = createToolHandler(new SessionStore(), backend);
+  const { master, sections, stems } = await createSolarisEclipse(call, dir);
+  const read = suffix => readFile(join(dir, 'Solaris-Eclipse' + suffix));
+  const doc = validateProjectV2(JSON.parse(await read('.muse.json')));
+  assert.doesNotMatch(JSON.stringify(doc), /bindings|sha256|pluginId|__muse_|file:|[a-z]:[\\/](?!\/)|\/tmp\/|base64/i);
+  assert.equal(doc.transport.initialBpm, 126);
+  assert.equal(doc.transport.totalBars, 28);
+  assert.equal(doc.tracks.length, 10);
+  assert.ok(doc.tracks.some(t => t.automation?.['fx:solar:Output Mix']));
+  assert.ok(doc.tracks.some(t => t.clips.some(c => c.reverse && c.pitchCents)));
+  assert.ok(doc.tracks.some(t => t.channel.sidechain?.maxFreqHz === 150));
+  assert.equal(doc.master.eq.bands.length, 5);
+  assert.deepEqual(sections.map(s => s.startBar), [1, 5, 13, 17, 25]);
+  const lift = sections[3].integratedLufs - sections[1].integratedLufs;
+  const stats = backend.cacheStats();
+  t.diagnostic(JSON.stringify({ lift, lufs: master.integratedLufs, peak: master.truePeakDbtp, stats }));
+  assert.ok(lift > 2 && Math.abs(master.integratedLufs + 13) <= 0.3 && master.truePeakDbtp <= -0.95);
+  assert.equal(stats.hostRuns, 2);
+  assert.ok(stats.hits >= 15);
+  assert.ok(stems.every(s => Number.isFinite(s.integratedLufs)));
+  const wav = await read('.wav');
+  assert.equal(wav.readUInt16LE(34), 24);
+  assert.equal((await read('-16bit-dithered.wav')).readUInt16LE(34), 16);
+  assert.equal((await read('.flac')).toString('ascii', 0, 4), 'fLaC');
+  for (const [suffix, count] of [['-stems.zip', 10], ['-bus-stems.zip', 4]]) {
+    const archive = readStemArchive(await read(suffix));
+    assert.equal(archive.size, count);
+    for (const stem of archive.values()) {
+      assert.equal(stem.length, wav.length);
+      assert.ok(stem.subarray(44).some(v => v));
+    }
+  }
+});

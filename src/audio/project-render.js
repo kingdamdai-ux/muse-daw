@@ -70,7 +70,7 @@ export async function loadExternalStems(project, tracks, externalStems){
   }));
 }
 
-async function renderRange({ project, bounce, externalStems, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
+async function renderRange({ project, bounce, stemMode, externalStems, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
   const key = bounce ? null : await masterKey(project, externalStems, startBar, endBar, wavFormat);
   const hit = key && lastMaster?.key === key ? lastMaster : null;
   if (hit && !includeStems && !includeMasking) return { ...hit, buffer: copyMaster(hit.buffer), reused: true };
@@ -124,10 +124,23 @@ async function renderRange({ project, bounce, externalStems, startBar = 1, endBa
   if (includeStems){
     const selected = stemTracks(audioProject);
     const duration = wavDuration(audioProject, selected, range);
+    const buses = stemMode === 'buses';
+    const folders = audioProject.folders ?? [];
+    if (buses){
+      const groups = (project.buses ?? []).filter(b => b.kind === 'group');
+      for (const [i, folder] of folders.entries()){
+        const children = selected.filter(t => t.folderId === folder.id);
+        if (!children.length || folder.mute) continue;
+        const rendered = await renderWav({ ...audioProject, folders: [folder] }, children, duration, 'bus', range, selected);
+        onStem({ trackId: groups[i]?.id ?? 'group-' + folder.id, name: folder.name, role: 'group', buffer: rendered });
+      }
+    }
     for (const track of selected){
+      if (buses && folders.some(f => f.id === track.folderId)) continue;
       const index = audioProject.tracks.indexOf(track);
       const original = project.tracks?.[index];
-      const rendered = await renderWav(audioProject, [track], duration, 'stem', range, selected);
+      const rendered = await renderWav(buses ? { ...audioProject, folders: [] } : audioProject,
+        [track], duration, buses ? 'bus' : 'stem', range, selected);
       onStem({
         trackId: original?.id ?? `track-${index + 1}`,
         name: track.name,
@@ -176,11 +189,11 @@ function copyMaster(source){
 }
 
 /** Return the master and optional stems as AudioBuffers and WAV Blobs. Bars are one-based and inclusive. */
-export async function renderProject({ project, bounce, externalStems, startBar, endBar, stems = false, wavFormat = 'pcm24', dither = false }){
+export async function renderProject({ project, bounce, externalStems, startBar, endBar, stems = false, stemMode = 'tracks', wavFormat = 'pcm24', dither = false }){
   if (!['pcm16', 'pcm24', 'float32'].includes(wavFormat)) throw new RangeError('Unknown WAV format');
   const renderedStems = [];
   const { buffer, reused } = await renderRange({
-    project, bounce, externalStems, startBar, endBar, includeStems: stems, wavFormat,
+    project, bounce, stemMode, externalStems, startBar, endBar, includeStems: stems, wavFormat,
     onStem(stem){ renderedStems.push({ ...stem, wav: encodeWav(stem.buffer, wavFormat, { dither }) }); },
   });
   return { master: { buffer, reused, wav: encodeWav(buffer, wavFormat, { dither }) }, stems: renderedStems };
