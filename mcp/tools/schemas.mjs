@@ -102,6 +102,8 @@ export const toolSchemas = [
     object(analysis)],
   ['audio_ab_compare', 'Measure the same range in a snapshot and the current project; return current minus baseline.',
     object({ baselineSnapshotId: string, ...range }, ['baselineSnapshotId'])],
+  ['audio_compare_reference', 'Analyze a local WAV or FLAC reference without storing it, and return loudness-normalized 7-band spectral, LRA, crest, and stereo deltas (current minus reference).',
+    object({ referencePath: string, ...range, maxSeconds: positive }, ['referencePath'])],
   ['audio_export', 'Write audio, a stem ZIP, or Standard MIDI to a local output path.',
     object({ outputPath: string, format: choice('wav16', 'wav24_48k', 'wav32f', 'mp3', 'flac24', 'midi'),
       stems: boolean, dither: boolean, ...range }, ['outputPath', 'format'])],

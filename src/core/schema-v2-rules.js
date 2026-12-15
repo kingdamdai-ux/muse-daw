@@ -343,6 +343,14 @@ export const projectV2Rules = {
         },
       },
     },
+    kitPieceMix: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        gainDb: { type: "number", minimum: -24, maximum: 12 },
+        pan: { type: "number", minimum: -1, maximum: 1 },
+      },
+    },
     instrumentSpec: {
       type: "object",
       required: ["patchId"],
@@ -353,6 +361,25 @@ export const projectV2Rules = {
         articulation: { type: "string" },
         params: {
           type: "object",
+          properties: {
+            kit: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                kick: { $ref: "#/$defs/kitPieceMix" },
+                sidestick: { $ref: "#/$defs/kitPieceMix" },
+                snare: { $ref: "#/$defs/kitPieceMix" },
+                "closed-hihat": { $ref: "#/$defs/kitPieceMix" },
+                "pedal-hihat": { $ref: "#/$defs/kitPieceMix" },
+                "low-tom": { $ref: "#/$defs/kitPieceMix" },
+                "open-hihat": { $ref: "#/$defs/kitPieceMix" },
+                "mid-tom": { $ref: "#/$defs/kitPieceMix" },
+                crash: { $ref: "#/$defs/kitPieceMix" },
+                "high-tom": { $ref: "#/$defs/kitPieceMix" },
+                ride: { $ref: "#/$defs/kitPieceMix" },
+              },
+            },
+          },
           additionalProperties: { type: ["number","string","boolean"] },
         },
       },

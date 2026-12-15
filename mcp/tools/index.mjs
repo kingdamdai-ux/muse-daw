@@ -1,4 +1,5 @@
 import { previewAssets } from '../audio-files.mjs';
+import { compareMixToReference } from '../reference-compare.mjs';
 import { writeFile } from 'node:fs/promises';
 import { validateSchema } from '../../src/core/schema-v2.js';
 import { encodeMidi } from './midi.mjs';
@@ -76,6 +77,8 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
     audio_analyze_mix: args => analyzeMix({ ...args, project: store.session.getProject() }),
     audio_ab_compare: ({ baselineSnapshotId, ...range }) =>
       compareMix(analyzeMix, store.getSnapshot(baselineSnapshotId), store.session.getProject(), range),
+    audio_compare_reference: args =>
+      compareMixToReference(analyzeMix, store.session.getProject(), args),
     audio_export: async args => {
       const project = store.session.getProject();
       if (args.format !== 'midi') return backend.renderExport({ ...args, project, assetPaths: store.audioPaths(project) });

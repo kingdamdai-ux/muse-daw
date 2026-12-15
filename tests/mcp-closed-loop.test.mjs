@@ -425,10 +425,10 @@ test('MCP stdio composes, measures, revises, compares and exports an eight-bar m
   assert.deepEqual(await request('ping'), {});
   const { tools } = await request('tools/list');
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_clip_write', 'audio_export',
-    'automation_write', 'browser_preview_sync', 'bus_configure', 'catalog_search_sounds',
-    'clip_read', 'clip_write', 'master_set_chain', 'mixer_set_channel', 'project_batch_edit',
-    'project_get_overview', 'project_manage', 'track_configure',
+    'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_clip_write',
+    'audio_compare_reference', 'audio_export', 'automation_write', 'browser_preview_sync',
+    'bus_configure', 'catalog_search_sounds', 'clip_read', 'clip_write', 'master_set_chain',
+    'mixer_set_channel', 'project_batch_edit', 'project_get_overview', 'project_manage', 'track_configure',
   ]);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object' && tool.description));
 
@@ -1080,4 +1080,92 @@ test('M/S Side highpass filters side energy while preserving center on track and
   const exportPath = join(dir, 'dither.wav');
   const exp = await call('audio_export', { outputPath: exportPath, format: 'wav16', dither: true, startBar: 1, endBar: 1 });
   assert.ok(exp.bytes > 44);
+});
+
+test('audio_compare_reference matches loudness-normalized FLAC/WAV spectra and sfz-acoustic-kit balances individual drum pieces', { timeout: 120000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-ref-kit-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { call } = startClient(t);
+
+  await call('project_manage', { action: 'create', title: 'Kit Mix & Reference Test' });
+  await call('arrangement_set_structure', { totalBars: 2, initialBpm: 120 });
+  const { trackId: drumId } = await call('track_configure', {
+    action: 'add', kind: 'instrument', name: 'Kit', role: 'drums',
+    instrument: { patchId: 'sfz-acoustic-kit' },
+  });
+  // Bar 1: Kick only (pitch 36). Bar 2: Closed Hi-Hat only (pitch 42).
+  await call('clip_write', {
+    trackId: drumId, startBar: 1, endBar: 2,
+    notes: [
+      { bar: 1, beat: 1, pitch: 36, durationBeats: 0.5, velocity: 110 },
+      { bar: 1, beat: 3, pitch: 36, durationBeats: 0.5, velocity: 110 },
+      { bar: 2, beat: 1, pitch: 42, durationBeats: 0.25, velocity: 105 },
+      { bar: 2, beat: 2, pitch: 42, durationBeats: 0.25, velocity: 105 },
+      { bar: 2, beat: 3, pitch: 42, durationBeats: 0.25, velocity: 105 },
+      { bar: 2, beat: 4, pitch: 42, durationBeats: 0.25, velocity: 105 },
+    ],
+  });
+
+  let kickDry, hatDry;
+  try {
+    kickDry = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: false });
+    hatDry = await call('audio_analyze_mix', { startBar: 2, endBar: 2, includeStems: false });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+
+  // Boost kick by +4 dB at center, attenuate closed-hihat by -4 dB and pan hard right (+0.85).
+  await call('track_configure', {
+    action: 'update', trackId: drumId,
+    instrument: {
+      patchId: 'sfz-acoustic-kit',
+      params: {
+        kit: {
+          kick: { gainDb: 4, pan: 0 },
+          'closed-hihat': { gainDb: -4, pan: 0.85 },
+        },
+      },
+    },
+  });
+  const kickMixed = await call('audio_analyze_mix', { startBar: 1, endBar: 1, includeStems: false });
+  assert.ok(Math.abs((kickMixed.master.integratedLufs - kickDry.master.integratedLufs) - 4) < 0.35,
+    `Kick LUFS should rise ~4 dB: before=${kickDry.master.integratedLufs}, after=${kickMixed.master.integratedLufs}`);
+
+  const hatWavPath = join(dir, 'hat-panned.wav');
+  await call('audio_export', { outputPath: hatWavPath, format: 'wav24_48k', startBar: 2, endBar: 2 });
+  const hatWav = await readFile(hatWavPath);
+  let leftSq = 0, rightSq = 0;
+  for (let offset = 44; offset + 6 <= hatWav.length; offset += 6) {
+    const l = hatWav.readIntLE(offset, 3) / 8388608;
+    const r = hatWav.readIntLE(offset + 3, 3) / 8388608;
+    leftSq += l * l;
+    rightSq += r * r;
+  }
+  const panRatioDb = 10 * Math.log10(rightSq / Math.max(leftSq, 1e-20));
+  assert.ok(panRatioDb > 8, `Closed hi-hat pan=0.85 should strongly favor right channel, got ${panRatioDb} dB`);
+  const hatMixed = await call('audio_analyze_mix', { startBar: 2, endBar: 2, includeStems: false });
+  assert.ok(hatMixed.master.integratedLufs < hatDry.master.integratedLufs - 2.5);
+
+  // Export full mix as FLAC24 reference, attenuate master by -6 dB, and check loudness-normalized delta is ~0 dB.
+  const refFlacPath = join(dir, 'reference.flac');
+  await call('audio_export', { outputPath: refFlacPath, format: 'flac24' });
+  await call('master_set_chain', { gainDb: -8 });
+  const sameShape = await call('audio_compare_reference', { referencePath: refFlacPath });
+  assert.ok(sameShape.delta.integratedLufs < -5, `Expected ~6 LU quieter mix, got ${sameShape.delta.integratedLufs}`);
+  for (const [band, deltaDb] of Object.entries(sameShape.delta.normalizedBandDeltaDb)) {
+    if (deltaDb !== null) {
+      assert.ok(Math.abs(deltaDb) < 0.15, `Band ${band} normalized delta should stay ~0 dB under uniform gain change, got ${deltaDb}`);
+    }
+  }
+
+  // Apply highshelf +8 dB on master and confirm presence/brilliance normalized delta becomes positive.
+  await call('master_set_chain', {
+    eq: { enabled: true, bands: [{ type: 'highshelf', freqHz: 4000, q: 0.707, gainDb: 8 }] },
+  });
+  const brighter = await call('audio_compare_reference', { referencePath: refFlacPath });
+  assert.ok(brighter.delta.normalizedBandDeltaDb.brilliance_6k_12k > 3,
+    `High-shelf boost must raise normalized brilliance delta: ${brighter.delta.normalizedBandDeltaDb.brilliance_6k_12k}`);
+  const overview = await call('project_get_overview', { includeBarSummary: false });
+  assert.deepEqual(overview.assets ?? {}, {});
 });

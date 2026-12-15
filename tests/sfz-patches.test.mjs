@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { createSfzPatch, parseSfz } from '../src/audio/instruments/sfz.js';
+import { createSfzPatch, parseSfz, withSfzPitchMix } from '../src/audio/instruments/sfz.js';
 import { PatchResolver } from '../mcp/backends/backend-interface.mjs';
 
 test('SFZ inherits mappings and preserves paths with spaces', () => {
@@ -278,4 +278,60 @@ test('guitar and brass have two recorded layers, valid loops and a combined 10 M
     }
   }
   assert.ok(bytes <= 10 * 1024 ** 2, String(bytes));
+});
+
+test('withSfzPitchMix applies per-piece gainDb and stereo pan only to configured drum pitches', () => {
+  const events = [];
+  const context = {
+    createBufferSource() {
+      return {
+        playbackRate: {},
+        connect(gainNode) {
+          this.gainNode = gainNode;
+          return gainNode;
+        },
+        start() {
+          events.push({
+            sample: this.buffer.name,
+            gain: this.gainNode.gain.value,
+            pan: this.gainNode.panner?.pan.value ?? null,
+          });
+        },
+        stop() {},
+      };
+    },
+    createGain() {
+      return {
+        gain: { value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} },
+        connect(target) {
+          if (target?.pan) this.panner = target;
+          return target;
+        },
+      };
+    },
+    createStereoPanner() {
+      return { pan: { value: 0 }, connect: target => target };
+    },
+  };
+  const basePatch = createSfzPatch(parseSfz(`
+    <global> loop_mode=one_shot
+    <region> key=36 sample=kick.wav
+    <region> key=38 sample=snare.wav
+    <region> key=42 sample=hat.wav
+  `).map(region => ({ ...region, buffer: { name: region.sample, duration: 0.5 } })));
+  const mixed = withSfzPitchMix(basePatch, new Map([
+    [36, { gainDb: 6, pan: 0 }],
+    [42, { gainDb: -6, pan: 0.65 }],
+  ]));
+  const play = mixed.createPlayer(context);
+  play({}, 36, 0, 0.1, 127);
+  play({}, 38, 0.25, 0.1, 127);
+  play({}, 42, 0.5, 0.1, 127, null, 25);
+  assert.equal(events.length, 3);
+  assert.ok(Math.abs(events[0].gain - 10 ** (6 / 20)) < 1e-6);
+  assert.equal(events[0].pan, null);
+  assert.ok(Math.abs(events[1].gain - 1) < 1e-6);
+  assert.equal(events[1].pan, null);
+  assert.ok(Math.abs(events[2].gain - 10 ** (-6 / 20)) < 1e-6);
+  assert.equal(events[2].pan, 0.65);
 });

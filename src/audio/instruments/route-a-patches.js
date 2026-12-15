@@ -1,7 +1,7 @@
 import { findRouteAPatch } from '../../core/patch-catalog.js';
 import { findLegacyAuxBus } from '../../core/migrate-v1.js';
 import { FDN_ROOM, normalizeEffectParams } from '../../core/effect-params.js';
-import { createSfzPatch, parseSfz } from './sfz.js';
+import { createSfzPatch, parseSfz, withSfzPitchMix } from './sfz.js';
 import { createWasmFmPatch } from './wasm-fm.js';
 
 const rootUrl = new URL('../../../', import.meta.url);
@@ -110,7 +110,8 @@ export async function prepareRouteAPatches(project, tracks, sampleRate = 48000) 
   }
   for (const [index, track] of project.tracks.entries()) {
     const { patchId, assetId, params } = track.instrument;
-    const catalogAsset = findRouteAPatch(patchId)?.asset;
+    const catalogEntry = findRouteAPatch(patchId);
+    const catalogAsset = catalogEntry?.asset;
     const asset = assetId === undefined ? catalogAsset : project.assets?.[assetId];
     const type = catalogAsset?.kind === 'wasm-module' ? 'wasm-module'
       : catalogAsset?.kind === 'sfz' || asset?.kind === 'sfz' ? 'sfz' : null;
@@ -120,7 +121,18 @@ export async function prepareRouteAPatches(project, tracks, sampleRate = 48000) 
       if (asset?.kind !== type) throw new Error('Missing ' + (type === 'sfz' ? 'SFZ' : 'WASM') + ' asset: ' + assetId);
       const url = assetUrl(asset.uri);
       if (type === 'sfz') {
-        prepared.set(tracks[index], await loadSfz(url));
+        const basePatch = await loadSfz(url);
+        const kit = params?.kit;
+        if (kit && typeof kit === 'object' && catalogEntry?.notes?.length) {
+          const pitchMix = new Map();
+          for (const { id, pitch } of catalogEntry.notes) {
+            const mix = kit[id];
+            if (mix && ((mix.gainDb ?? 0) !== 0 || (mix.pan ?? 0) !== 0)) pitchMix.set(pitch, mix);
+          }
+          prepared.set(tracks[index], pitchMix.size ? withSfzPitchMix(basePatch, pitchMix) : basePatch);
+        } else {
+          prepared.set(tracks[index], basePatch);
+        }
       } else {
         const module = await cachedPromise(wasmModuleCache, url.href,
           () => loadAsset(url).then(file => file.arrayBuffer()).then(bytes => WebAssembly.compile(bytes)));

@@ -72,3 +72,67 @@ test('loading V1 migrates to IR v2 and failed loads preserve the current session
   assert.deepEqual(store.session.getOverview({ includeBarSummary: false }), migrated);
   assert.deepEqual(await store.manage({ action: 'restore', snapshotId }), migrated);
 });
+
+test('audio_compare_reference analyzes WAV and 24-bit FLAC without mutating project assets and validates kit mix schema', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-ref-unit-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sr = 48000;
+  const frames = sr * 4;
+  const wav = Buffer.alloc(44 + frames * 4);
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22);
+  wav.writeUInt32LE(sr, 24); wav.writeUInt32LE(sr * 4, 28); wav.writeUInt16LE(4, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(frames * 4, 40);
+  for (let i = 0; i < frames; i++) {
+    const low = 0.2 * Math.sin(2 * Math.PI * 110 * i / sr);
+    const high = 0.1 * Math.sin(2 * Math.PI * 3000 * i / sr);
+    wav.writeInt16LE(Math.round((low + high) * 32767), 44 + i * 4);
+    wav.writeInt16LE(Math.round((low - high) * 32767), 46 + i * 4);
+  }
+  const wavPath = join(dir, 'ref.wav');
+  await writeFile(wavPath, wav);
+
+  const { analyzeReferenceAudio } = await import('../mcp/reference-compare.mjs');
+  const refMetrics = await analyzeReferenceAudio(wavPath);
+  const flacMetrics = await analyzeReferenceAudio('assets/instruments/sfz-acoustic-kit/samples/mid_kick_snon_vl4_rr1.flac', { maxSeconds: 1.0 });
+  assert.equal(flacMetrics.sampleRate, 48000);
+  assert.ok(flacMetrics.durationSec <= 1.001 && flacMetrics.durationSec > 0.5);
+
+  class MockCompareBackend extends AudioBackendAdapter {
+    async analyzeMix() {
+      const gainDb = -6;
+      return {
+        range: { startBar: 1, endBar: 2, sampleRate: sr, durationSec: 4 },
+        master: {
+          ...refMetrics,
+          integratedLufs: refMetrics.integratedLufs + gainDb,
+          rmsDbfs: refMetrics.rmsDbfs + gainDb,
+          truePeakDbtp: refMetrics.truePeakDbtp + gainDb,
+          bandRmsDbfs: Object.fromEntries(Object.entries(refMetrics.bandRmsDbfs)
+            .map(([band, db]) => [band, Number.isFinite(db) ? db + gainDb : db])),
+        },
+        stems: [],
+      };
+    }
+  }
+
+  const store = new SessionStore();
+  const call = createToolHandler(store, new MockCompareBackend());
+  const cmp = await call('audio_compare_reference', { referencePath: wavPath });
+  assert.ok(Math.abs(cmp.delta.integratedLufs - (-6)) < 1e-6);
+  for (const val of Object.values(cmp.delta.normalizedBandDeltaDb)) {
+    if (val !== null) assert.ok(Math.abs(val) < 1e-6, `Expected 0 loudness-normalized band delta, got ${val}`);
+  }
+  assert.deepEqual(store.session.getProject().assets ?? {}, {});
+
+  await assert.rejects(call('track_configure', {
+    action: 'add', instrument: { patchId: 'sfz-acoustic-kit', params: { kit: { cowbell: { gainDb: 2 } } } },
+  }), /unexpected property cowbell/);
+  await assert.rejects(call('track_configure', {
+    action: 'add', instrument: { patchId: 'sfz-acoustic-kit', params: { kit: { kick: { gainDb: 30 } } } },
+  }), /number out of range/);
+  const { trackId } = await call('track_configure', {
+    action: 'add', instrument: { patchId: 'sfz-acoustic-kit', params: { kit: { kick: { gainDb: 2, pan: 0 }, 'closed-hihat': { gainDb: -3, pan: 0.4 } } } },
+  });
+  assert.ok(trackId);
+});

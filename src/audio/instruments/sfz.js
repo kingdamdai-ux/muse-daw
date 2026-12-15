@@ -91,7 +91,7 @@ function isLooped(region) {
   return region.loop_mode === 'loop_continuous' || region.loop_mode === 'loop_sustain';
 }
 
-function playRegion(context, destination, region, midi, time, duration, velocity, controls) {
+function playRegion(context, destination, region, midi, time, duration, velocity, controls, pieceMix = null) {
   const source = context.createBufferSource();
   source.buffer = region.buffer;
   source.playbackRate.value = 2 ** ((midi - region.pitch_keycenter + (region.tune ?? 0) / 100) / 12);
@@ -104,7 +104,8 @@ function playRegion(context, destination, region, midi, time, duration, velocity
   }
   const gain = context.createGain();
   const tracking = (region.amp_veltrack ?? 100) / 100;
-  const level = ((1 - tracking) + tracking * (velocity / 127)) * 10 ** ((region.volume ?? 0) / 20);
+  const pieceGainDb = pieceMix?.gainDb ?? 0;
+  const level = ((1 - tracking) + tracking * (velocity / 127)) * 10 ** (((region.volume ?? 0) + pieceGainDb) / 20);
   const attack = region.ampeg_attack ?? 0;
   const oneShot = region.loop_mode === 'one_shot' || region.trigger === 'release';
   let releaseStart = !oneShot && duration !== null ? time + duration : Infinity;
@@ -127,7 +128,14 @@ function playRegion(context, destination, region, midi, time, duration, velocity
       controls.mod.disconnect(source.detune);
     }, { once: true });
   }
-  source.connect(gain).connect(destination);
+  const piecePan = pieceMix?.pan ?? 0;
+  if (piecePan !== 0 && typeof context.createStereoPanner === 'function') {
+    const panner = context.createStereoPanner();
+    panner.pan.value = piecePan;
+    source.connect(gain).connect(panner).connect(destination);
+  } else {
+    source.connect(gain).connect(destination);
+  }
   source.start(time, offset);
   function fade(when, seconds, startLevel) {
     gain.gain.setValueAtTime(startLevel, when);
@@ -179,7 +187,7 @@ export function createSfzPatch(regions) {
       region.loop_mode === 'one_shot' || region.trigger === 'release'
         ? region.buffer.duration * 2 ** ((region.pitch_keycenter - region.lokey - (region.tune ?? 0) / 100) / 12)
         : region.ampeg_release ?? CHOKE_SECONDS)),
-    createPlayer(context) {
+    createPlayer(context, _onError, pitchMix = null) {
       const sequence = new Map();
       let voices = [];
       function select(midi, velocity, trigger) {
@@ -198,6 +206,7 @@ export function createSfzPatch(regions) {
         });
       }
       return (destination, midi, time, duration, velocity, controls, detuneCents = 0) => {
+        const pieceMix = pitchMix?.get(midi) ?? null;
         voices = voices.filter(({ voice }) => voice.end > time);
         const attacks = select(midi, velocity, 'attack');
         const groups = new Set(attacks.map(region => region.group).filter(group => group !== undefined));
@@ -208,13 +217,13 @@ export function createSfzPatch(regions) {
         });
         const sustained = [];
         for (const region of attacks) {
-          const voice = playRegion(context, destination, region, midi + detuneCents / 100, time, duration, velocity, controls);
+          const voice = playRegion(context, destination, region, midi + detuneCents / 100, time, duration, velocity, controls, pieceMix);
           if (voice.noteOff) sustained.push(voice);
           if (region.off_by !== undefined) voices.push({ offBy: region.off_by, voice });
         }
         function playReleases(when) {
           for (const region of select(midi, velocity, 'release')) {
-            playRegion(context, destination, region, midi + detuneCents / 100, when, null, velocity, controls);
+            playRegion(context, destination, region, midi + detuneCents / 100, when, null, velocity, controls, pieceMix);
           }
         }
         if (attacks.length && duration !== null) playReleases(time + duration);
@@ -228,6 +237,15 @@ export function createSfzPatch(regions) {
           playReleases(when);
         };
       };
+    },
+  };
+}
+
+export function withSfzPitchMix(patch, pitchMix) {
+  return {
+    tailSeconds: patch.tailSeconds,
+    createPlayer(context, onError) {
+      return patch.createPlayer(context, onError, pitchMix);
     },
   };
 }
