@@ -70,8 +70,8 @@ export async function loadExternalStems(project, tracks, externalStems){
   }));
 }
 
-async function renderRange({ project, externalStems, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
-  const key = await masterKey(project, externalStems, startBar, endBar, wavFormat);
+async function renderRange({ project, bounce, externalStems, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
+  const key = bounce ? null : await masterKey(project, externalStems, startBar, endBar, wavFormat);
   const hit = key && lastMaster?.key === key ? lastMaster : null;
   if (hit && !includeStems && !includeMasking) return { ...hit, buffer: copyMaster(hit.buffer), reused: true };
   const source = await toLegacyProject(project);
@@ -95,8 +95,22 @@ async function renderRange({ project, externalStems, startBar = 1, endBar, inclu
   };
   if (isProjectV2(project)) {
     await loadExternalStems(project, audioProject.tracks, externalStems);
+    const groups = (project.buses ?? []).filter(b => b.kind === 'group');
+    const targets = [...groups.map(b => ({ id: '@group:' + b.id })), { id: '@master' }];
+    await loadExternalStems({ tracks: targets }, targets, externalStems);
+    audioProject.masterFx = targets.at(-1).externalStemBuffer;
+    audioProject.bounce = bounce;
+    for (const [i, folder] of (audioProject.folders ?? []).entries()){
+      folder.fxBuffer = targets[i].externalStemBuffer;
+      folder.bounce = bounce === targets[i].id;
+      if (folder.fxBuffer){
+        const bus = groups[i];
+        const last = bus.inserts?.findLastIndex(f => f.enabled && f.type === 'clap-fx') ?? -1;
+        if (last >= 0) groups[i] = { ...bus, inserts: bus.inserts.slice(last + 1) };
+      }
+    }
     const sampleRate = wavSampleRate(audioProject);
-    Object.assign(audioProject, await prepareProjectRouteAudio(project, audioProject.tracks, sampleRate, audioProject.folders, '/__muse_assets/'));
+    Object.assign(audioProject, await prepareProjectRouteAudio({ ...project, buses: [...groups, ...(project.buses ?? []).filter(b => b.kind !== 'group')] }, audioProject.tracks, sampleRate, audioProject.folders, '/__muse_assets/'));
   }
   await prepareProjectAudio(audioProject);
   const firstStep = (startBar - 1) * DEFAULT_STEPS;
@@ -162,11 +176,11 @@ function copyMaster(source){
 }
 
 /** Return the master and optional stems as AudioBuffers and WAV Blobs. Bars are one-based and inclusive. */
-export async function renderProject({ project, externalStems, startBar, endBar, stems = false, wavFormat = 'pcm24', dither = false }){
+export async function renderProject({ project, bounce, externalStems, startBar, endBar, stems = false, wavFormat = 'pcm24', dither = false }){
   if (!['pcm16', 'pcm24', 'float32'].includes(wavFormat)) throw new RangeError('Unknown WAV format');
   const renderedStems = [];
   const { buffer, reused } = await renderRange({
-    project, externalStems, startBar, endBar, includeStems: stems, wavFormat,
+    project, bounce, externalStems, startBar, endBar, includeStems: stems, wavFormat,
     onStem(stem){ renderedStems.push({ ...stem, wav: encodeWav(stem.buffer, wavFormat, { dither }) }); },
   });
   return { master: { buffer, reused, wav: encodeWav(buffer, wavFormat, { dither }) }, stems: renderedStems };

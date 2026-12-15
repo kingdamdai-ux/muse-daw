@@ -59,7 +59,7 @@ export const editingTools = {
   mixer_set_channel: ['setChannelStrip', 'Set gain, pan, mute, solo, EQ, inserts, sends, or sidechain.',
     object({ trackId: string, ...defs.channelStrip.properties }, ['trackId'])],
   master_set_chain: ['setMasterChain', 'Set master gain, quality, up to eight parametric EQ bands, multiband compression, or maximizer.',
-    object(fields(master, 'gainDb', 'eq', 'quality', 'multiband', 'maximizer'))],
+    object(fields(master, 'inserts', 'gainDb', 'eq', 'quality', 'multiband', 'maximizer'))],
 };
 
 const batchOperation = array({

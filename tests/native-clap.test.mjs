@@ -496,8 +496,32 @@ test('CLAP FX compensates 128-sample PDC and applies Gain via HybridBackend with
   await exportRead('half-cached.wav');
   assert.equal(backend.cacheStats().hostRuns, runsBefore);
 
-  const { busId } = await call('bus_configure', { kind: 'group', name: 'Grp' });
+  const { busId } = await call('bus_configure', { kind: 'aux', name: 'Aux' });
   await assert.rejects(call('bus_configure', { busId, inserts: [
     { id: 'fx', type: 'clap-fx', preset: 'delay-fx', enabled: true },
   ] }), /requires a track/);
+});
+
+test('v7 TempoEcho tracks BPM and Gain changes at the compensated sample', async t => {
+  const { plugin, request, dir, render } = await fixture(t);
+  await render();
+  const wav = await readFile(request.outputPath);
+  wav.fill(0, 44);
+  for (const f of [100, 10000, 20000, 20001]) wav.writeIntLE(2000000, 44 + 6 * f, 3);
+  await writeFile(request.outputPath, wav);
+  const backend = new ClapBackend();
+  t.after(() => backend.dispose());
+  const outputPath = join(dir, 'echo.wav');
+  await backend.renderAudioFx({ inputPath: request.outputPath, outputPath, frames: 96000,
+    plugin: { ...plugin, pluginId: 'org.muse-daw.reference-delay-fx' },
+    params: { TempoEcho: 1 },
+    tempoSegments: [120, 150].map((bpm, i) => ({ bpm, frame: i * 8000, beatPos: i / 3,
+      slope: 0, numerator: 4, denominator: 4, barStartBeat: 0, barNumber: 0 })),
+    paramEvents: [{ name: 'Gain', value: 0, frame: 20001 }],
+  });
+  const pcm = (await readFile(outputPath)).subarray(44);
+  for (const f of [1600, 11200]) assert.ok(Math.abs(sample(pcm, f) - 1000000) < 3);
+  assert.equal(sample(pcm, 11500), 0);
+  assert.ok(sample(pcm, 20000) > 1900000);
+  assert.equal(sample(pcm, 20001), 0);
 });

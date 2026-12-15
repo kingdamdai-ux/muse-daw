@@ -143,7 +143,11 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, const RenderPla
         // A note may end exactly at the song boundary. Process that off in
         // one extra frame without extending the exported PCM.
         const uint32_t remaining = start < totalFrames ? totalFrames - start : 0;
-        const uint32_t count = std::min(blockSize, remaining);
+        uint32_t count = std::min(blockSize, remaining);
+        if (plan.fx && !song.tempo.empty()) {
+            while (segment + 1 < song.tempo.size() && song.tempo[segment + 1].frame <= start) ++segment;
+            if (segment + 1 < song.tempo.size()) count = std::min(count, song.tempo[segment + 1].frame - start);
+        }
         block.frames_count = count ? count : 1;
         block.steady_time = start;
         if (!song.tempo.empty()) {
@@ -290,7 +294,7 @@ void bindFxParams(Plugin p, const clap_plugin_params_t *params, const std::vecto
             value = std::clamp(std::round(value), it->min_value, it->max_value);
         }
         clap_event_param_value_t msg{};
-        msg.header = {sizeof(msg), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+        msg.header = {sizeof(msg), setting.frame, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
         msg.param_id = it->id;
         msg.cookie = it->cookie;
         msg.note_id = msg.port_index = msg.channel = msg.key = -1;

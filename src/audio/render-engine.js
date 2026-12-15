@@ -799,6 +799,14 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     renderPlugins.onPluginError?.(plugin, error);
   }
   var maximizer = null;
+  const bounce = routing === 'mix' && project.bounce;
+  const masterFx = routing === 'mix' && project.masterFx;
+  function playBounce(buffer, destination){
+    const node = c.createBufferSource();
+    node.buffer = buffer;
+    node.connect(destination);
+    node.start(0, hooks.offset ?? 0);
+  }
   var bypassMaster = !usesMasterBus(project, routing);
   var mix = c.createGain();
   var masterMeter = null;
@@ -810,7 +818,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   else {
     var master = c.createGain();
     var compressor = c.createDynamicsCompressor();
-    var multiband, firstStage, finalStage;
+    var masterInput, multiband, firstStage, finalStage;
     var masterFilters = [], previousEq;
     var output = c.createGain();
     var limiter = createLimiter(c, output);
@@ -824,7 +832,8 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       output.connect(mixMonitor).connect(c.destination);
       referenceLevel.connect(referenceMonitor).connect(c.destination);
     } else {
-      output.connect(c.destination);
+      if (masterFx) output.connect(master).connect(c.destination);
+      else if (!bounce) output.connect(c.destination);
     }
 
     var chorusDelay = c.createDelay(0.05);
@@ -836,10 +845,10 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     chorusDepth.connect(chorusDelay.delayTime);
     chorusLfo.start();
 
-    masterSource.connect(master);
+    if (!masterFx) masterSource.connect(master);
     masterSource.connect(chorusDelay);
     chorusDelay.connect(chorusWet);
-    chorusWet.connect(master);
+    if (!masterFx) chorusWet.connect(master);
   }
 
   var delayInput = c.createGain();
@@ -923,6 +932,14 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         dry.nodes.forEach((node, i) => node.connect(dry.nodes[i + 1] ?? dry.gain));
         dry.effects = effects;
       }
+      if (folder.bounce && !dry.tapped){
+        dry.output.connect(c.destination);
+        dry.tapped = true;
+      }
+      if (folder.fxBuffer && !dry.injected){
+        playBounce(folder.fxBuffer, dry.nodes?.[0] ?? dry.gain);
+        dry.injected = true;
+      }
       Object.values(buses).forEach(function(bus){
         var volume = folder.mute ? 0 : folder.vol;
         if (withMeters){
@@ -937,6 +954,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     channels.forEach(function(channel, track){
       var buses = folderBuses.get(trackFolder(track, project));
       function route(key, source){
+        if (key === 'dry' && buses?.dry.injected) return;
         var destination = buses?.[key].nodes?.[0] ?? buses?.[key].gain ?? outputDestinations[key];
         var previous = channel.destinations[key];
         if (previous === destination) return;
@@ -1318,7 +1336,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     masterQuality?.apply(project.quality);
     if (bypassMaster) return;
 
-    master.gain.value = project.master;
+    master.gain.value = bounce ? 1 : project.master;
 
     var processing = withMeters ? (hooks.getMasterPreview?.() ?? project) : project;
     var strength = processing.compressor.strength / 100;
@@ -1338,12 +1356,19 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     const bands = project.masterEq?.enabled ? project.masterEq.bands : [];
     const signature = JSON.stringify(bands);
     if (first !== firstStage || last !== finalStage || signature !== previousEq){
-      master.disconnect();
+      if (!masterFx) master.disconnect();
       compressor.disconnect();
       multiband?.output.disconnect();
       maximizer?.disconnect();
       masterFilters.forEach(node => node.disconnect());
-      masterFilters = connectMidSideEq(c, master, first ?? last,
+      if (masterFx){
+        if (!masterInput){
+          masterInput = c.createGain();
+          playBounce(masterFx, masterInput);
+        }
+        masterInput.disconnect();
+        masterInput.connect(first ?? last);
+      } else masterFilters = connectMidSideEq(c, master, bounce === '@master' ? c.destination : first ?? last,
         bands.map(({ type, freqHz, q, gainDb, channel: bandChannel }) =>
           ({ type, frequency: freqHz, q, gain: gainDb, channel: bandChannel })));
       previousEq = signature;
@@ -1429,6 +1454,7 @@ function restoreProjectMix(p){
   project.reverbMix = p.reverbMix ?? 0.25;
   project.reverbEnabled = p.reverbEnabled ?? false;
   project.compressor = Object.assign({}, DEFAULT_COMPRESSOR, p.compressor);
+  project.masterInserts = p.masterInserts && structuredClone(p.masterInserts);
   project.masterEq = p.masterEq && structuredClone(p.masterEq);
   project.masterAutomation = p.masterAutomation && structuredClone(p.masterAutomation);
   project.busAutomation = p.busAutomation && structuredClone(p.busAutomation);
@@ -2906,8 +2932,9 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
     const patch = audioProject.instrumentPatches?.get(track);
     if (patch?.prepareContext) await patch.prepareContext(off);
   }
-  var g = buildGraph(off, false, audioProject, routing, insertsReady, renderPlugins);
   var firstTick = (loop?.start ?? 0) * TICKS_PER_STEP;
+  var g = buildGraph(off, false, audioProject, routing, insertsReady, renderPlugins,
+    { offset: secondsBetweenTicks(project, 0, firstTick) });
   var end = (loop ? loop.end + 1 : project.stepCount) * TICKS_PER_STEP;
   tracks.forEach(function(track){
     if ((track.externalStemBuffer || g.timelineClips(track)) && !track.frozen) {

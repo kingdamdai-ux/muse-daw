@@ -74,6 +74,12 @@ export function validateEffectSettings(project) {
       }
     }
   }
+  for (const effect of project.master?.inserts ?? []) {
+    const path = 'master insert ' + effect.id;
+    if (effect.type === 'clap-fx') validateClapFx(effect, path);
+    else if (isTrackEffect(effect.type)) normalizeEffectParams(effect.type, effect.params, path);
+    else throw new Error(path + ': unsupported master effect');
+  }
   for (const bus of project.buses ?? []) {
     for (const effect of bus.inserts ?? []) {
       const path = `bus ${bus.id} insert ${effect.id}`;
@@ -81,7 +87,10 @@ export function validateEffectSettings(project) {
         if (bus.kind !== 'group') throw new Error(`${path}: ${effect.type} requires a track or group`);
         normalizeEffectParams(effect.type, effect.params, path);
       }
-      if (effect.type === 'clap-fx') throw new Error(`${path}: clap-fx requires a track`);
+      if (effect.type === 'clap-fx') {
+        if (bus.kind !== 'group') throw new Error(path + ': clap-fx requires a track or group');
+        validateClapFx(effect, path);
+      }
       if (effect.type === 'reverb' && effect.preset === FDN_ROOM) {
         if (bus.kind !== 'aux') throw new Error(`${path}: ${FDN_ROOM} requires an aux bus`);
         if (effect.assetId !== undefined) throw new Error(`${path}.assetId: unsupported for ${FDN_ROOM}`);

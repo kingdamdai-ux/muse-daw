@@ -173,6 +173,7 @@ function toTransport(project, transport){
 }
 
 function toMaster(project, master, scale){
+  if (project.masterInserts) master.inserts = structuredClone(project.masterInserts);
   if (project.masterEq) master.eq = structuredClone(project.masterEq);
   if (project.masterAutomation && Object.keys(project.masterAutomation).length){
     master.automation = Object.fromEntries(Object.entries(project.masterAutomation)
@@ -493,6 +494,7 @@ export function findLegacyAuxBus(doc, type){
 
 function fromMix(doc, lastTick){
   const result = { master: gain(doc.master.gainDb) };
+  if (doc.master.inserts) result.masterInserts = structuredClone(doc.master.inserts);
   if (doc.master.eq) result.masterEq = structuredClone(doc.master.eq);
   if (doc.master.automation){
     const lanes = fromAutomation(doc.master.automation, lastTick, ['vol']);

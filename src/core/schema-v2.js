@@ -117,6 +117,17 @@ export function validateProjectV2(doc){
       if (/^macro\d+$/.test(key)) for (const point of lane.points) check(key, point.value);
     }
   }
+  for (const target of [...doc.tracks, ...doc.buses ?? [], doc.master]){
+    for (const [key, lane] of Object.entries(target.automation ?? {})){
+      if (!key.startsWith('fx:')) continue;
+      const inserts = (target.channel ?? target).inserts ?? [];
+      if (!inserts.some(fx => fx.type === 'clap-fx' && key.startsWith('fx:' + fx.id + ':') &&
+          key.length > fx.id.length + 4)) throw new Error('Invalid FX lane: ' + key);
+      if (lane.points.some(({ value }) => !Number.isFinite(value) || value < 0 || value > 1)){
+        throw new RangeError('Expected FX automation in range 0..1');
+      }
+    }
+  }
   validateEffectSettings(doc);
   return doc;
 }

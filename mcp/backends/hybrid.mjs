@@ -1,5 +1,6 @@
 import { AudioBackendAdapter, PatchResolver } from './backend-interface.mjs';
 import { ClapStemCache, fxStemKey } from './stem-cache.mjs';
+import { fxAutomation, fxClock } from './clap-render.mjs';
 import { ClapBackend } from './clap.mjs';
 import { WebHeadlessBackend } from './web-headless.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -89,6 +90,23 @@ export class HybridBackend extends AudioBackendAdapter {
     return { key, trackId: track.id, name: track.name, role: track.role ?? track.kind, path, frames };
   }
 
+  async #bounce(project, stems, dir, assetPaths, trackId) {
+    const key = createHash('sha256').update(JSON.stringify({
+      kind: 'pre-fader-v7', project, trackId, inputs: stems.map(s => [s.trackId, s.key]),
+    })).digest('hex');
+    const path = join(dir, randomUUID() + '.wav');
+    let frames = this.#webDryFrames.get(key);
+    if (!frames || !await this.#cache.acquire(key, path, { frames, sampleRate: 48000 })) {
+      const { bytes } = await this.#web.withStems(stems, externalStems => this.#web.renderExport({
+        project: JSON.parse(JSON.stringify(project)), externalStems, assetPaths, bounce: trackId, outputPath: path, format: 'wav24_48k',
+      }));
+      frames = (bytes - 44) / 6;
+      await this.#cache.put(key, path, { frames, sampleRate: 48000 });
+      this.#webDryFrames.set(key, frames);
+    }
+    return { key, trackId, path, frames };
+  }
+
   async withStems(project, consume, outputPath, assetPaths) {
     const registered = new Set((await this.patchResolver.registered())
       .filter(s => s.kind !== 'effect').map(s => s.patchId));
@@ -96,7 +114,11 @@ export class HybridBackend extends AudioBackendAdapter {
       registered.has(t.instrument.patchId));
     const fxTracks = project.tracks.filter(t => !t.channel.mute &&
       t.channel.inserts?.some(insert => insert.enabled && insert.type === 'clap-fx'));
-    if (!clapTracks.length && !fxTracks.length) return consume([]);
+    const activeFx = effect => effect.enabled && effect.type === 'clap-fx';
+    const groups = (project.buses ?? []).filter(bus => bus.kind === 'group' && !bus.mute &&
+      bus.inserts?.some(activeFx) && project.tracks.some(t => !t.channel.mute && t.outputBusId === bus.id));
+    const masterFx = project.master.inserts?.some(activeFx);
+    if (!clapTracks.length && !fxTracks.length && !groups.length && !masterFx) return consume([]);
     if (clapTracks.length > 32 || new Set(clapTracks.map(t => t.id)).size !== clapTracks.length) {
       throw new Error('Expected up to 32 unique CLAP tracks');
     }
@@ -109,13 +131,13 @@ export class HybridBackend extends AudioBackendAdapter {
           stemMap.set(stem.trackId, stem);
         }
       }
-      if (fxTracks.length) {
+      if (fxTracks.length || groups.length || masterFx) {
         const host = await this.#clap.hostFingerprint();
-        for (const track of fxTracks) {
-          let stem = stemMap.get(track.id) ?? await this.#renderWebDryStem(project, track, dir, assetPaths);
+        const clock = fxClock(project);
+        const processFx = async (stem, inserts, automation) => {
           const frames = stem.frames ?? ((await stat(stem.path)).size - 44) / 6;
           const plan = { frames, sampleRate: 48000 };
-          for (const effect of track.channel.inserts) {
+          for (const effect of inserts) {
             if (!effect.enabled || effect.type !== 'clap-fx') continue;
             const fxPlugin = await this.patchResolver.native.resolveFx(effect);
             if (!fxPlugin) throw new Error('Unregistered CLAP effect preset: ' + effect.preset);
@@ -126,19 +148,43 @@ export class HybridBackend extends AudioBackendAdapter {
                 throw new Error('Unknown CLAP FX parameter: ' + name);
               }
             }
-            const key = fxStemKey(host, fxPlugin, stem.key, params);
+            const tempoSegments = clock.tempoSegments.filter(s => s.frame <= frames);
+            const paramEvents = fxAutomation(automation, effect.id, fxPlugin.parameters, clock);
+            const key = fxStemKey(host, fxPlugin, stem.key, params, tempoSegments, paramEvents);
             const path = join(dir, 'fx-' + randomUUID() + '.wav');
             if (!await this.#cache.acquire(key, path, plan)) {
               this.#cache.hostStarted();
-              await this.#clap.renderAudioFx({ plugin: fxPlugin, inputPath: stem.path, outputPath: path, frames, params });
+              await this.#clap.renderAudioFx({ plugin: fxPlugin, inputPath: stem.path, outputPath: path, frames, params, tempoSegments, paramEvents });
               await this.#cache.put(key, path, plan);
             }
             stem = { ...stem, key, path, frames };
           }
-          stemMap.set(track.id, stem);
+          stemMap.set(stem.trackId, stem);
+        };
+        for (const track of fxTracks) {
+          const input = stemMap.get(track.id) ?? await this.#renderWebDryStem(project, track, dir, assetPaths);
+          await processFx(input, track.channel.inserts, track.automation);
+        }
+        for (const bus of groups) {
+          const id = '@group:' + bus.id;
+          let start = 0;
+          for (const [i, insert] of bus.inserts.entries()) {
+            if (!activeFx(insert)) continue;
+            const stage = { ...bus, gainDb: 0, pan: 0, automation: undefined, inserts: bus.inserts.slice(start, i) };
+            const pre = { ...project, master: { gainDb: 0 }, buses: project.buses.map(b => b === bus ? stage : b) };
+            const input = await this.#bounce(pre, [...stemMap.values()], dir, assetPaths, id);
+            await processFx(input, [insert], bus.automation);
+            start = i + 1;
+          }
+        }
+        if (masterFx) {
+          const { eq, quality } = project.master;
+          const pre = { ...project, master: { gainDb: 0, eq, quality } };
+          const input = await this.#bounce(pre, [...stemMap.values()], dir, assetPaths, '@master');
+          await processFx(input, project.master.inserts, project.master.automation);
         }
       }
-      return await consume(project.tracks.flatMap(t => stemMap.has(t.id) ? [stemMap.get(t.id)] : []));
+      return await consume([...stemMap.values()]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

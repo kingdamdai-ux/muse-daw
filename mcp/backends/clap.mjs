@@ -80,15 +80,15 @@ export class ClapBackend extends AudioBackendAdapter {
     return { mtimeMs, size };
   }
 
-  async renderAudioFx({ plugin, inputPath, outputPath, frames, params = {} }) {
+  async renderAudioFx({ plugin, inputPath, outputPath, frames, params = {}, tempoSegments, paramEvents }) {
     return this.#runExclusive(async () => {
       const temporaryPath = resolve(outputPath) + '.' + randomUUID() + '.tmp';
-      const plan = { version: 6, sampleRate: 48000, blockSize: 512, frames };
+      const plan = { version: tempoSegments || paramEvents ? 7 : 6, tempoSegments, paramEvents, sampleRate: 48000, blockSize: 512, frames };
       try {
         const result = await this.#runHost({
           ...plan, plugin, inputPath, outputPath: temporaryPath, params,
         });
-        if (result?.version !== 6 || result.pluginId !== plugin.pluginId || result.frames !== frames) {
+        if (result?.version !== plan.version || result.pluginId !== plugin.pluginId || result.frames !== frames) {
           throw new Error('Unexpected CLAP host response');
         }
         await verifyWav(temporaryPath, plan);

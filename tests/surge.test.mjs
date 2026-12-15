@@ -448,4 +448,21 @@ test('Surge XT Effects.clap processes both CLAP and audio stems in HybridBackend
   const runsBefore = backend.cacheStats().hostRuns;
   await call('audio_export', { outputPath: join(dir, 'mix.wav'), format: 'wav24_48k' });
   assert.equal(backend.cacheStats().hostRuns, runsBefore);
+
+  await t.test('v7 group and master automation reuse both processed bounces', async () => {
+    const { busId } = await call('bus_configure', { kind: 'group', name: 'Plucks', inserts: fx });
+    await call('track_configure', { action: 'update', trackId: leadId, outputBusId: busId });
+    await call('master_set_chain', { inserts: fx });
+    for (const targetId of [busId, 'master']) {
+      await call('automation_write', { targetId, param: 'fx:delay:Output Mix',
+        points: [{ tick: 0, value: 0.1, interp: 'linear' }, { tick: 3840, value: 0.9 }] });
+    }
+    const analyze = () => call('audio_analyze_mix', { startBar: 2, endBar: 2, includeStems: true });
+    const processed = await analyze();
+    assert.equal(backend.cacheStats().hostRuns, runsBefore + 2);
+    assert.notEqual(processed.master.integratedLufs, wet.master.integratedLufs);
+    assert.deepEqual(processed.stems, wet.stems);
+    assert.deepEqual((await analyze()).master, processed.master);
+    assert.equal(backend.cacheStats().hostRuns, runsBefore + 2);
+  });
 });

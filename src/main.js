@@ -6709,6 +6709,7 @@ function projectSnapshot(project = state, clone = structuredClone){
     reverbPreset: project.reverbPreset, reverbMix: project.reverbMix, reverbEnabled: project.reverbEnabled,
     compressor: Object.assign({}, project.compressor),
     mastering: clone(project.mastering),
+    ...(project.masterInserts && { masterInserts: clone(project.masterInserts) }),
     ...(project.masterEq && { masterEq: clone(project.masterEq) }),
     ...(project.masterAutomation && { masterAutomation: clone(project.masterAutomation) }),
     ...(project.busAutomation && { busAutomation: clone(project.busAutomation) }),

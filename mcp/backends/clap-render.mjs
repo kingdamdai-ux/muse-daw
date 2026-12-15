@@ -161,10 +161,20 @@ export const prepareClapRenderV5 = options => prepareExtended(options, 5);
 function prepareExtended({ project, tailSeconds = 2.5, dryUnityStems = false }, version) {
   const limit = version === 5 ? 32 : 8;
   const { transport, master, tracks } = validateProjectV2(project);
-  const { totalBars, timeSignatures = [], tempoMap = [], swing = 0 } = transport;
+  const { totalBars, swing = 0 } = transport;
   requireSupport(totalBars <= 128 && Number.isFinite(tailSeconds) && tailSeconds >= 0, '1–128 bars and a finite tail');
   requireSupport(tracks.length && tracks.length <= limit && tracks.every(t => t.kind === 'instrument') &&
     new Set(tracks.map(t => t.id)).size === tracks.length, '1–' + limit + ' unique instrument tracks');
+  const { frame, tick, frames, tempoSegments, barFrames } = fxClock(project, tailSeconds);
+  const selection = selectClapTracks(tracks);
+  return { version, sampleRate, blockSize: 512, frames, tempoSegments, barFrames,
+    masterGainDb: dryUnityStems ? 0 : master.gainDb,
+    tracks: tracks.map((t, i) => prepareTrack(project, t, tick, selection[i].inMix, { frame, swing, version }, dryUnityStems)) };
+}
+
+export function fxClock(project, tailSeconds = 0) {
+  const { transport } = project;
+  const { totalBars, tempoMap = [], timeSignatures = [] } = transport;
   requireSupport(tempoMap.every((p, i) => !i || p.tick > tempoMap[i - 1].tick), 'ordered tempo map');
   const meters = new Map(timeSignatures.map(m => [m.bar, m]));
   let [numerator, denominator] = transport.initialTimeSignature;
@@ -188,8 +198,17 @@ function prepareExtended({ project, tailSeconds = 2.5, dryUnityStems = false }, 
   requireSupport(frames <= sampleRate * 600, 'at most 600 seconds including release');
   tempoSegments.push({ frame: frame(tick), bpm: tempoAtTick(project, tick), slope: 0, beatPos: tick / V2_PPQN,
     barStartBeat: tick / V2_PPQN, barNumber: totalBars, numerator, denominator });
-  const selection = selectClapTracks(tracks);
-  return { version, sampleRate, blockSize: 512, frames, tempoSegments, barFrames,
-    masterGainDb: dryUnityStems ? 0 : master.gainDb,
-    tracks: tracks.map((t, i) => prepareTrack(project, t, tick, selection[i].inMix, { frame, swing, version }, dryUnityStems)) };
+  return { frame, tick, frames, tempoSegments, barFrames };
+}
+
+export function fxAutomation(automation, id, parameters, clock) {
+  const events = [];
+  const prefix = 'fx:' + id + ':';
+  for (const [key, lane] of Object.entries(automation ?? {})) {
+    if (!key.startsWith(prefix)) continue;
+    const name = key.slice(prefix.length);
+    if (!Object.hasOwn(parameters ?? {}, name)) throw new Error('Unknown CLAP FX parameter: ' + name);
+    interpolate(lane, p => clock.frame(p.tick), (frame, value) => events.push({ frame, name, value }));
+  }
+  return events.sort((a, b) => a.frame - b.frame);
 }

@@ -179,10 +179,11 @@ std::vector<float> readWavStereo48k(const std::filesystem::path &path) {
     return audio;
 }
 
+void parseTempo(const Json &, RenderPlan &);
+
 RenderPlan parsePlan(const Json &j) {
     const auto &version = j.at("version");
-    const bool v6 = version == 6;
-    if (v6) {
+    if (version == 6 || version == 7) {
         require(j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
                 "Unsupported CLAP FX protocol");
         const auto inputPath = textField(j.at("inputPath"));
@@ -202,7 +203,19 @@ RenderPlan parsePlan(const Json &j) {
                 track.paramSettings.push_back({key, number(val, 0, 1)});
             }
         }
-        return RenderPlan{frames, 0.0, {std::move(track)}, {}};
+        if (version == 7 && j.contains("paramEvents")) {
+            require(j.at("paramEvents").is_array(), "Expected paramEvents array");
+            uint32_t previous = 0;
+            for (const auto &event : j.at("paramEvents")) {
+                const auto frame = integer(event.at("frame"), frames);
+                require(frame >= previous, "Unordered FX events");
+                track.paramSettings.push_back({textField(event.at("name")), number(event.at("value"), 0, 1), frame});
+                previous = frame;
+            }
+        }
+        RenderPlan plan{frames, 0.0, {std::move(track)}, {}};
+        if (version == 7 && j.contains("tempoSegments")) parseTempo(j, plan);
+        return plan;
     }
     const bool v5 = version == 5;
     const bool v4 = version == 4 || v5;
@@ -220,21 +233,24 @@ RenderPlan parsePlan(const Json &j) {
                 v5 ? "Expected 1 to 32 tracks" : "Expected 1 to 8 tracks");
         for (const auto &track : tracks) plan.tracks.push_back(parseTrack(track, frames, false, v4, v5));
     }
-    if (v4) {
-        const auto &segments = j.at("tempoSegments");
-        require(segments.is_array() && !segments.empty(), "Expected tempo segments");
-        for (const auto &s : segments) {
-            const auto frame = integer(s.at("frame"), frames);
-            const auto num = integer(s.at("numerator"), 32), den = integer(s.at("denominator"), 32);
-            require((plan.tempo.empty() ? frame == 0 : frame > plan.tempo.back().frame) &&
-                    num && den && !(den & (den - 1)), "Invalid tempo segment");
-            plan.tempo.push_back({frame, number(s.at("bpm"), 4, 1000), number(s.at("slope"), -1e6, 1e6),
-                number(s.at("beatPos"), 0, 16384), number(s.at("barStartBeat"), 0, 16384),
-                static_cast<int32_t>(integer(s.at("barNumber"), 128)),
-                static_cast<uint16_t>(num), static_cast<uint16_t>(den)});
-        }
-    }
+    if (v4) parseTempo(j, plan);
     return plan;
+}
+
+void parseTempo(const Json &j, RenderPlan &plan) {
+    const auto frames = plan.frames;
+    const auto &segments = j.at("tempoSegments");
+    require(segments.is_array() && !segments.empty(), "Expected tempo segments");
+    for (const auto &s : segments) {
+        const auto frame = integer(s.at("frame"), frames);
+        const auto num = integer(s.at("numerator"), 32), den = integer(s.at("denominator"), 32);
+        require((plan.tempo.empty() ? frame == 0 : frame > plan.tempo.back().frame) &&
+                num && den && !(den & (den - 1)), "Invalid tempo segment");
+        plan.tempo.push_back({frame, number(s.at("bpm"), 4, 1000), number(s.at("slope"), -1e6, 1e6),
+            number(s.at("beatPos"), 0, 16384), number(s.at("barStartBeat"), 0, 16384),
+            static_cast<int32_t>(integer(s.at("barNumber"), 128)),
+            static_cast<uint16_t>(num), static_cast<uint16_t>(den)});
+    }
 }
 
 std::string sha256(HANDLE file) {
@@ -334,7 +350,7 @@ int main(int argc, char **argv) {
         } else if (argc == 2 && std::string(argv[1]) == "--probe-surge") {
             require(id == "org.surge-synth-team.surge-xt" && request.at("version") == 1, "Expected Surge XT probe");
             presets.push_back(openPreset(request.at("preset"), plan.tracks.front()));
-        } else if (request.at("version") == 6) {
+        } else if (request.at("version") == 6 || request.at("version") == 7) {
             if (request.contains("preset")) presets.push_back(openPreset(request.at("preset"), plan.tracks.front(), false));
         } else if (request.at("version") == 4 || request.at("version") == 5) {
             for (size_t i = 0; i < plan.tracks.size(); ++i) {

@@ -34,6 +34,7 @@ struct Tempo {
 struct ParamSetting {
     std::string name;
     double value;
+    uint32_t frame = 0;
 };
 
 struct TrackPlan {

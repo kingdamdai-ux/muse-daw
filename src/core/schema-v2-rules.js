@@ -194,6 +194,7 @@ export const projectV2Rules = {
       required: ["gainDb"],
       additionalProperties: false,
       properties: {
+        inserts: { type: "array", items: { $ref: "#/$defs/insertEffect" } },
         eq: { $ref: "#/$defs/channelStrip/properties/eq" },
         gainDb: { type: "number", minimum: -120, maximum: 12 },
         automation: {
