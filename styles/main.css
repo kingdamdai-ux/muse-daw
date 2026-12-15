@@ -334,3 +334,9 @@
 .take-timeline .available { color: var(--text); }
 .take-timeline .recorded { background: #244058; }
 .take-timeline .selected { color: #fff; background: #236345; }
+.route-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.route-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 12px;
+  background: #172230; border: 1px solid #2e4a66; color: #cfe6ff; font-variant-numeric: tabular-nums; }
+.route-badge[data-kind="audio-clip"] { background: #182b24; border-color: #2d6a52; color: #c9f5e1; }
+.route-badge[data-kind="clap-fx"] { background: #291d36; border-color: #5c3d82; color: #e6d4ff; }
+#masterEqBands .eq-band { margin: 6px 0; padding: 6px 8px; }

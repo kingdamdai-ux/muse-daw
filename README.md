@@ -59,7 +59,10 @@ npm run test:hybrid
 npm run demo:hybrid
 npm run demo:skyline
 npm run demo:meridian
+npm run demo:chrono
 ```
+
+「Chrono Horizon」は124 BPM、24小節の9トラック総合デモです。`sfz-acoustic-kit` のパーツ別音量・定位バランス（`instrument.params.kit`）、Drum Bus の VCA パラレルコンプレッサー（`mixPct`）、`Surge XT Effects.clap` の CLAP Audio FX インサート、タイムライン Audio クリップ、グループ／Aux／マスターのボリュームオートメーション、M/S 独立 8 バンド EQ と Multiband、`audio_compare_reference` による基準音源スペクトル比較、16-bit TPDF ディザー WAV・24-bit WAV・FLAC・ステムZIP書き出しを一気通貫で実行します。出力先は既定で `.tmp/Chrono-Horizon/` です。
 
 「Velvet Meridian」は118 BPM、24小節の9トラック曲です。実録6音源、Surge XTの2音色とステレオのライザーを重ねます。`npm run demo:meridian` は `MUSE_SURGE_ROOT` の検証用音源から一時マップを作り、`.tmp/Velvet-Meridian/` にプロジェクト、ライザー素材、解析・比較JSON、24-bit WAV、FLAC、ステムZIPを保存します。別のテイクには未作成の出力先を引数で渡してください。
 

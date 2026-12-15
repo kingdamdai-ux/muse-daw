@@ -942,3 +942,89 @@ test('late browser connections and reloads replay the latest preview state safel
   assert.equal(state2.stepCount, 64);
   assert.ok(!state2.playing.includes('再生中'));
 });
+
+test('browser UI renders Master M/S EQ, track M/S EQ, group bus parallel VCA badges, and timeline audio/CLAP FX/kit badges', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  t.after(async () => { await browser.close(); server.close(); });
+
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await Promise.all([page.waitForResponse(base + '/__muse_sync/events'), page.goto(base + '/index.html')]);
+
+  const doc = createEmptyProjectV2({ title: 'M9 Studio UI', initialBpm: 124, totalBars: 4 });
+  doc.assets = { sweep: { kind: 'audio', uri: 'assets/instruments/sfz-demo/soft.wav' } };
+  doc.buses = [{
+    id: 'drum-bus', kind: 'group', name: 'Drum Bus', gainDb: 0, pan: 0, mute: false, solo: false,
+    inserts: [{ id: 'ny', type: 'vca-compressor', enabled: true, params: { thresholdDb: -20, ratio: 4, mixPct: 45 } }],
+  }];
+  doc.master = {
+    gainDb: -2,
+    eq: {
+      enabled: true,
+      bands: [
+        { type: 'highpass', channel: 'side', freqHz: 160, q: 0.707, gainDb: 0 },
+        { type: 'highshelf', channel: 'side', freqHz: 9000, q: 0.707, gainDb: 2.5 },
+      ],
+    },
+  };
+  doc.tracks.push(
+    {
+      id: 'kit', name: 'Acoustic Kit', kind: 'instrument', outputBusId: 'drum-bus',
+      instrument: { patchId: 'sfz-acoustic-kit', params: { kit: { kick: { gainDb: 2, pan: 0 }, 'closed-hihat': { gainDb: -3, pan: 0.35 } } } },
+      channel: {
+        gainDb: 0, pan: 0, mute: false, solo: false,
+        eq: { enabled: true, bands: [{ type: 'highpass', channel: 'mid', freqHz: 40, q: 0.707, gainDb: 0 }] },
+        inserts: [{ id: 'fx1', type: 'clap-fx', preset: 'surge-xt-fx', enabled: true, params: { 'Output Mix': 0.3 } }],
+      },
+      clips: [{ id: 'c1', startTick: 0, durationTicks: 3840, notes: [{ tick: 0, duration: 480, pitch: 36, velocity: 110 }] }],
+    },
+    {
+      id: 'riser', name: 'Sweep FX', kind: 'audio', instrument: { patchId: 'audio-sample' },
+      channel: { gainDb: 0, pan: 0, mute: false, solo: false },
+      clips: [{ id: 'a1', audioAssetId: 'sweep', startTick: 3840, durationTicks: 1920, gainDb: -3, fadeInSec: 0.2, fadeOutSec: 0.1 }],
+    },
+  );
+
+  const pushRes = await fetch(base + '/__muse_sync/push', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: doc }),
+  });
+  assert.equal(pushRes.ok, true);
+  await page.waitForFunction(() => document.querySelector('#projectName').value === 'M9 Studio UI');
+
+  const ui = await page.evaluate(() => {
+    const masterBands = Array.from(document.querySelectorAll('#masterEqBands .master-eq-band'));
+    const badges = Array.from(document.querySelectorAll('.route-badge')).map(el => el.textContent);
+    return {
+      masterEqChecked: document.querySelector('#masterEqEnabled').checked,
+      masterSummary: document.querySelector('#masterEqSummary').value,
+      masterChannels: masterBands.map(row => row.querySelector('.eq-channel').value),
+      badges,
+    };
+  });
+  assert.equal(ui.masterEqChecked, true);
+  assert.deepEqual(ui.masterChannels, ['side', 'side']);
+  assert.match(ui.masterSummary, /Side/);
+  assert.ok(ui.badges.some(b => b.includes('VCA コンプレッサー (Mix 45%)')), JSON.stringify(ui.badges));
+  assert.ok(ui.badges.some(b => b.includes('Kit Mix: 2')), JSON.stringify(ui.badges));
+  assert.ok(ui.badges.some(b => b.includes('CLAP FX: surge-xt-fx')), JSON.stringify(ui.badges));
+  assert.ok(ui.badges.some(b => b.includes('Audio Clip: 小節 2 拍 1')), JSON.stringify(ui.badges));
+
+  // Edit Master EQ band 2 channel to Mid in browser UI and verify IR v2 round-trip.
+  await page.selectOption('#masterEqBands .master-eq-band:nth-child(2) .eq-channel', 'mid');
+  const exported = await page.evaluate(() => {
+    const downloads = [];
+    const orig = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function() { downloads.push(this.href); };
+    document.querySelector('#btnProjectExportV2')?.click();
+    HTMLAnchorElement.prototype.click = orig;
+    return window.__MUSE_DAW__.getState().masterEq;
+  });
+  assert.equal(exported.bands[1].channel, 'mid');
+  assert.deepEqual(errors, []);
+});

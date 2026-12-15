@@ -313,6 +313,15 @@
     </div>
     <fieldset id="masteringControls">
       <legend>マスタリングチェーン</legend>
+      <fieldset id="masterEqControls">
+        <legend>マスター 8バンド EQ（M/S 対応）</legend>
+        <div class="row">
+          <label><input type="checkbox" id="masterEqEnabled"> オン</label>
+          <button type="button" id="masterEqAdd" class="small">バンドを追加</button>
+          <output id="masterEqSummary" class="small"></output>
+        </div>
+        <div id="masterEqBands"></div>
+      </fieldset>
       <fieldset>
         <legend>マルチバンドコンプレッサー</legend>
         <label><input type="checkbox" id="multibandEnabled"> オン</label>

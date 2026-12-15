@@ -7,6 +7,7 @@ import { registerSurge } from '../tools/native/register-surge.mjs';
 import { HybridBackend } from '../mcp/backends/hybrid.mjs';
 import { SessionStore } from '../mcp/session-store.mjs';
 import { createToolHandler } from '../mcp/tools/index.mjs';
+import { createChronoHorizon } from '../tools/native/chrono-horizon.mjs';
 import { createVelvetMeridian } from '../tools/native/velvet-meridian.mjs';
 import { createGlassSkyline } from '../tools/native/glass-skyline.mjs';
 import { createMidnightCircuit } from '../tools/native/midnight-circuit.mjs';
@@ -195,4 +196,58 @@ test('Velvet Meridian: 24 bars of acoustic, CLAP and recorded audio through one 
       assert.ok(stem.subarray(44).some(v => v));
     }
     assert.ok(Number.isFinite(JSON.parse(await read('-comparison.json')).delta.integratedLufs));
+  });
+
+test('Chrono Horizon: 24 bars at 124 BPM with M/S EQ, Surge XT Effects CLAP FX, kit mix, reference compare and dithered export',
+  { timeout: 1200000 }, async t => {
+    const local = await mkdtemp(join(tmpdir(), 'Muse M9 '));
+    const backend = new HybridBackend({ mapPath: await registerSurge(local, { includeEffects: true }) });
+    t.after(async () => {
+      await backend.dispose();
+      await rm(local, { recursive: true, force: true });
+    });
+    const dir = process.env.MUSE_CHRONO_TEST_OUTPUT || join(local, 'mix');
+    const call = createToolHandler(new SessionStore(), backend);
+    const report = await createChronoHorizon(call, dir);
+    const read = suffix => readFile(join(dir, 'Chrono-Horizon' + suffix));
+    const doc = validateProjectV2(JSON.parse(await read('.muse.json')));
+    const { master, sections, stems } = report;
+    const lift = sections.find(s => s.id === 'chorus').integratedLufs - sections.find(s => s.id === 'verse').integratedLufs;
+    const stats = backend.cacheStats();
+    t.diagnostic(JSON.stringify({ lift, lufs: master.integratedLufs, peak: master.truePeakDbtp, stats }));
+
+    assert.equal(doc.transport.initialBpm, 124);
+    assert.equal(doc.transport.totalBars, 24);
+    assert.deepEqual(sections.map(s => s.startBar), [1, 5, 13, 17, 23]);
+    assert.ok(doc.master.eq.enabled && doc.master.eq.bands.some(b => b.channel === 'side'));
+    assert.ok(doc.master.multiband.enabled && doc.master.maximizer.enabled && doc.master.automation?.vol);
+    const drumBus = doc.buses.find(b => b.id === 'drum');
+    assert.equal(drumBus.inserts.find(i => i.type === 'vca-compressor').params.mixPct, 45);
+    assert.ok(doc.buses.find(b => b.id === 'synth').automation?.vol);
+    assert.ok(doc.buses.find(b => b.id === 'room').automation?.vol);
+    const kitTrack = doc.tracks.find(tr => tr.instrument.patchId === 'sfz-acoustic-kit');
+    assert.equal(Object.keys(kitTrack.instrument.params.kit).length, 8);
+    const leadTrack = doc.tracks.find(tr => tr.name === 'Chrono Lead');
+    assert.equal(leadTrack.channel.inserts[0].type, 'clap-fx');
+    assert.equal(leadTrack.channel.inserts[0].preset, 'surge-xt-fx');
+    assert.doesNotMatch(JSON.stringify(doc), /bindings|sha256|pluginId|__muse_|file:|[a-z]:[\\\/](?!\/)|\/tmp\/|base64/i);
+
+    assert.ok(lift > 2 && Math.abs(master.integratedLufs + 13) <= 1 && master.truePeakDbtp <= -0.95);
+    assert.equal(stems.length, doc.tracks.length);
+    assert.ok(stems.every(s => Number.isFinite(s.integratedLufs)));
+    // 1 dry batch for Surge instruments + 1 CLAP FX run for Surge XT Effects, then 100% cache reuse.
+    assert.equal(stats.hostRuns, 2);
+    assert.equal(stats.misses, 3);
+    assert.ok(stats.hits >= 15);
+
+    const wav24 = await read('.wav');
+    assert.equal(wav24.readUInt16LE(34), 24);
+    const wav16 = await read('-16bit-dithered.wav');
+    assert.equal(wav16.readUInt16LE(34), 16);
+    assert.equal((await read('.flac')).toString('ascii', 0, 4), 'fLaC');
+    const archive = readStemArchive(await read('-stems.zip'));
+    assert.equal(archive.size, stems.length);
+    const refReport = JSON.parse(await read('-reference.json'));
+    assert.ok(Number.isFinite(refReport.delta.integratedLufs));
+    assert.equal(Object.keys(refReport.delta.normalizedBandDeltaDb).length, 7);
   });

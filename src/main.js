@@ -10942,6 +10942,75 @@ var masterFxSliders = [
   { effect: 'chorus', key: 'depth', id: 'chorusDepth', decimals: 1, unit: ' ms' },
   { effect: 'chorus', key: 'rate', id: 'chorusRate', decimals: 1, unit: ' Hz' },
 ];
+const EQ_CHANNELS = { stereo: 'L/R', mid: 'Mid', side: 'Side' };
+
+function renderMasterEqControls(){
+  const eq = state.masterEq;
+  const bands = eq?.bands ?? [];
+  const enabledInput = /** @type {HTMLInputElement} */ ($('masterEqEnabled'));
+  const addButton = /** @type {HTMLButtonElement} */ ($('masterEqAdd'));
+  const summary = /** @type {HTMLOutputElement} */ ($('masterEqSummary'));
+  const container = $('masterEqBands');
+  enabledInput.checked = Boolean(eq?.enabled);
+  addButton.disabled = bands.length >= MAX_EQ_BANDS;
+  summary.value = !bands.length
+    ? 'バイパス（バンド未設定）'
+    : (eq?.enabled ? '有効' : 'オフ') + ' · ' + bands.length + ' バンド（' +
+      bands.map(b => EQ_CHANNELS[b.channel ?? 'stereo'] + ' ' + EQ_TYPES[b.type] + ' ' + Math.round(b.freqHz) + 'Hz').join(' / ') + '）';
+  container.replaceChildren();
+  bands.forEach(function(band, index){
+    const row = document.createElement('fieldset');
+    row.className = 'row eq-band master-eq-band';
+    row.innerHTML = '<legend>バンド ' + (index + 1) + '</legend>' +
+      '<label>種別 <select class="eq-type"></select></label>' +
+      '<label>チャンネル <select class="eq-channel" name="channel"></select></label>' +
+      '<label>周波数 (Hz) <input type="number" name="freqHz"></label>' +
+      '<label>ゲイン (dB) <input type="number" name="gainDb"></label>' +
+      '<label>Q <input type="number" name="q"></label>' +
+      '<button type="button" class="small">削除</button>';
+    const type = /** @type {HTMLSelectElement} */ (row.querySelector('.eq-type'));
+    Object.entries(EQ_TYPES).forEach(([value, label]) => type.add(new Option(label, value)));
+    type.value = band.type;
+    const channel = /** @type {HTMLSelectElement} */ (row.querySelector('.eq-channel'));
+    Object.entries(EQ_CHANNELS).forEach(([value, label]) => channel.add(new Option(label, value)));
+    channel.value = band.channel ?? 'stereo';
+    const gain = /** @type {HTMLInputElement} */ (row.querySelector('[name=gainDb]'));
+    gain.disabled = isCutBand(band.type);
+    type.onchange = trackEdit(function(){
+      band.type = this.value;
+      gain.disabled = isCutBand(band.type);
+      refreshEditedMaster();
+    });
+    channel.onchange = trackEdit(function(){
+      if (this.value === 'stereo') delete band.channel;
+      else band.channel = this.value;
+      refreshEditedMaster();
+    });
+    [
+      ['freqHz', MIN_EQ_FREQUENCY, MAX_EQ_FREQUENCY, 1],
+      ['gainDb', -MAX_EQ_GAIN, MAX_EQ_GAIN, 0.1],
+      ['q', MIN_EQ_Q, MAX_EQ_Q, 0.01],
+    ].forEach(function([key, min, max, step]){
+      const input = /** @type {HTMLInputElement} */ (row.querySelector('[name=' + key + ']'));
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.value = String(key === 'q' ? Number(band.q.toFixed(3)) : band[key]);
+      input.onchange = trackEdit(function(){
+        const value = this.valueAsNumber;
+        if (Number.isFinite(value)) band[key] = Math.min(max, Math.max(min, value));
+        this.value = String(band[key]);
+        refreshEditedMaster();
+      });
+    });
+    row.querySelector('button').onclick = trackEdit(function(){
+      state.masterEq.bands.splice(index, 1);
+      refreshEditedMaster();
+    });
+    container.appendChild(row);
+  });
+}
+
 function mountMasteringControls(){
   function bindFields(container, fields, prefix, selectValues){
     fields.forEach(function([key, label, min, max, step]){
@@ -10999,6 +11068,18 @@ function mountMasteringControls(){
       refreshEditedMaster();
     });
   });
+  $('masterEqEnabled').onchange = trackEdit(function(){
+    state.masterEq ??= { enabled: false, bands: [] };
+    state.masterEq.enabled = this.checked;
+    refreshEditedMaster();
+  });
+  $('masterEqAdd').onclick = trackEdit(function(){
+    state.masterEq ??= { enabled: true, bands: [] };
+    if (state.masterEq.bands.length >= MAX_EQ_BANDS) return;
+    state.masterEq.bands.push({ type: 'highpass', freqHz: 30, q: SHELF_Q, gainDb: 0 });
+    refreshEditedMaster();
+    $('masterEqBands').lastElementChild?.querySelector('select')?.focus();
+  });
 }
 
 function syncMasteringControls(){
@@ -11006,6 +11087,7 @@ function syncMasteringControls(){
     fields.forEach(([key]) => { $(prefix + '-' + key).value = values[key]; });
   }
   var { multiband, maximizer } = state.mastering;
+  renderMasterEqControls();
   $('targetLufs').value = state.mastering.targetLufs ?? '';
   $('masterStems').checked = state.mastering.applyToStems === true;
   syncMasterComparison();
@@ -11781,13 +11863,22 @@ function mountTrackEq(track, effects){
       row.className = 'row eq-band';
       row.innerHTML = '<legend>バンド ' + (index + 1) + '</legend>' +
         '<label>種別 <select class="eq-type"></select></label>' +
+        '<label>チャンネル <select class="eq-channel" name="channel"></select></label>' +
         '<label>周波数 (Hz) <input type="number" name="frequency"></label>' +
         '<label>ゲイン (dB) <input type="number" name="gain"></label>' +
         '<label>Q <input type="number" name="q"></label>' +
         '<button type="button" class="small">削除</button>';
-      var type = row.querySelector('select');
+      var type = row.querySelector('.eq-type');
       Object.entries(EQ_TYPES).forEach(function([value, label]){ type.add(new Option(label, value)); });
       type.value = band.type;
+      var channel = row.querySelector('.eq-channel');
+      Object.entries(EQ_CHANNELS).forEach(function([value, label]){ channel.add(new Option(label, value)); });
+      channel.value = band.channel ?? 'stereo';
+      channel.onchange = trackEdit(function(){
+        if (this.value === 'stereo') delete band.channel;
+        else band.channel = this.value;
+        apply();
+      });
       var gain = row.querySelector('[name=gain]');
       gain.disabled = isCutBand(band.type);
       type.onchange = trackEdit(function(){
@@ -12066,12 +12157,38 @@ function mountBassRoutePresets(track, controls){
   syncFmControls(track, fm);
 }
 
-function mountRouteTrackEffects(track, editor, field = 'routeEffects'){
-  for (const [type, label] of [
-    ['vca-compressor', 'VCA コンプレッサー'],
-    ['transient-shaper', 'トランジェントシェイパー'],
-    ['dynamic-eq', 'ダイナミックEQ'],
-  ]){
+const ROUTE_EFFECT_LABELS = [
+  ['vca-compressor', 'VCA コンプレッサー'],
+  ['transient-shaper', 'トランジェントシェイパー'],
+  ['dynamic-eq', 'ダイナミックEQ'],
+];
+
+function formatRouteInsertBadges(inserts = []){
+  const names = new Map(ROUTE_EFFECT_LABELS);
+  return inserts.filter(insert => insert?.enabled).map(insert => {
+    if (insert.type === 'vca-compressor' && Number.isFinite(insert.params?.mixPct) && insert.params.mixPct < 100){
+      return { kind: insert.type, text: 'VCA コンプレッサー (Mix ' + Math.round(insert.params.mixPct) + '%)' };
+    }
+    if (insert.type === 'clap-fx'){
+      return { kind: 'clap-fx', text: 'CLAP FX: ' + (insert.preset ?? insert.id) };
+    }
+    return { kind: insert.type, text: names.get(insert.type) ?? insert.type };
+  });
+}
+
+function renderBadgeRow(container, items){
+  container.replaceChildren(...items.map(({ kind, text }) => {
+    const badge = document.createElement('span');
+    badge.className = 'route-badge';
+    badge.dataset.kind = kind;
+    badge.textContent = text;
+    return badge;
+  }));
+  container.hidden = !items.length;
+}
+
+function mountRouteTrackEffects(track, editor, field = 'routeEffects', onChange = null){
+  for (const [type, label] of ROUTE_EFFECT_LABELS){
     const group = document.createElement('fieldset');
     group.className = 'track-insert-settings row';
     group.dataset.routeEffect = type;
@@ -12089,6 +12206,7 @@ function mountRouteTrackEffects(track, editor, field = 'routeEffects'){
       const effect = { id: previous?.id ?? type, type, enabled: toggle.checked, params: {}, ...previous, ...change };
       track[field] = previous ? track[field].map(insert => insert === previous ? effect : insert)
         : [...(track[field] ?? []), effect];
+      onChange?.();
     }
     toggle.checked = existing()?.enabled ?? false;
     toggle.onchange = trackEdit(() => update({ enabled: toggle.checked }));
@@ -12967,6 +13085,41 @@ function mountMidiLane(track, view){
   sync();
 }
 
+function mountTimelineRouteBadges(track, section){
+  const sourceTrack = track.routeId && state.routeProject?.source?.tracks?.find(item => item.id === track.routeId);
+  const items = [];
+  if (track.routeKind === 'audio' && sourceTrack?.clips){
+    for (const clip of sourceTrack.clips){
+      if (clip.audioAssetId === undefined) continue;
+      const startBar = Math.floor(clip.startTick / 3840) + 1;
+      const startBeat = Number(((clip.startTick % 3840) / 960 + 1).toFixed(2));
+      const beats = Number((clip.durationTicks / 960).toFixed(2));
+      const gainText = clip.gainDb ? (clip.gainDb > 0 ? '+' : '') + Number(clip.gainDb.toFixed(1)) + ' dB' : '0 dB';
+      const fadeText = (clip.fadeInSec || clip.fadeOutSec)
+        ? ' · Fade ' + (clip.fadeInSec ?? 0) + 's / ' + (clip.fadeOutSec ?? 0) + 's'
+        : '';
+      items.push({
+        kind: 'audio-clip',
+        text: 'Audio Clip: 小節 ' + startBar + ' 拍 ' + startBeat + ' · ' + beats + '拍 · Gain ' + gainText + fadeText,
+      });
+    }
+  }
+  for (const fx of sourceTrack?.channel?.inserts ?? []){
+    if (fx.enabled && fx.type === 'clap-fx'){
+      items.push({ kind: 'clap-fx', text: 'CLAP FX: ' + (fx.preset ?? fx.id) });
+    }
+  }
+  const kitKeys = Object.keys(track.routePatch?.params?.kit ?? {});
+  if (kitKeys.length){
+    items.push({ kind: 'kit-mix', text: 'Kit Mix: ' + kitKeys.length + ' パーツ個別調整' });
+  }
+  if (!items.length) return;
+  const row = document.createElement('div');
+  row.className = 'row route-badges timeline-audio-clips';
+  renderBadgeRow(row, items);
+  section.querySelector('.track-actions').after(row);
+}
+
 function mountTrack(track){
   var section = $(track.type + 'TrackTemplate').content.firstElementChild.cloneNode(true);
   var controls = {};
@@ -12982,6 +13135,7 @@ function mountTrack(track){
   section.querySelector('h2').after($('trackActions').content.cloneNode(true));
   if (supportsTakes(track)) mountTakeEditor(track, view);
   mountTrackEffects(track, section);
+  mountTimelineRouteBadges(track, section);
   if (supportsMidiEffects(track)) mountMidiEffects(track, section);
   section.querySelector('.freeze-track').onclick = function(){ toggleTrackFreeze(track); };
   view.folderSelect = /** @type {HTMLSelectElement} */ (section.querySelector('.track-folder-select'));
@@ -13144,10 +13298,17 @@ function mountTrackFolder(folder){
   const effects = document.createElement('details');
   effects.className = 'folder-inserts';
   const summary = document.createElement('summary');
-  summary.textContent = 'グループバスのエフェクト';
+  const badgeRow = document.createElement('div');
+  badgeRow.className = 'route-badges folder-insert-badges';
+  function syncFolderInserts(){
+    const items = formatRouteInsertBadges(folder.inserts);
+    summary.textContent = 'グループバスのエフェクト' + (items.length ? ' · ' + items.map(i => i.text).join(' / ') : '');
+    renderBadgeRow(badgeRow, items);
+  }
   effects.append(summary);
-  mountRouteTrackEffects(folder, effects, 'inserts');
-  members.before(effects);
+  mountRouteTrackEffects(folder, effects, 'inserts', syncFolderInserts);
+  syncFolderInserts();
+  members.before(badgeRow, effects);
   members.id = 'folder-members-' + folder.id;
   collapse.setAttribute('aria-controls', members.id);
   collapse.onclick = trackEdit(function(){
@@ -13195,6 +13356,7 @@ function mountTrackFolder(folder){
     collapse.textContent = folder.collapsed ? '展開' : '折りたたむ';
     collapse.setAttribute('aria-expanded', String(!folder.collapsed));
     members.hidden = folder.collapsed;
+    syncFolderInserts();
     for (var key of /** @type {const} */ (['mute', 'solo'])){
       toggles[key].setAttribute('aria-pressed', String(folder[key]));
       toggles[key].classList.toggle(key === 'mute' ? 'on-m' : 'on-s', folder[key]);
