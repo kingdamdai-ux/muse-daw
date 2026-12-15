@@ -337,6 +337,9 @@ export const projectV2Rules = {
           additionalProperties: false,
           properties: {
             enabled: { type: "boolean" },
+            mode: { type: "string", enum: ["note", "audio"] },
+            attackMs: { type: "number", minimum: 0.5, maximum: 100 },
+            maxFreqHz: { type: "number", minimum: 40, maximum: 2000 },
             sourceTrackId: { type: "string" },
             depthPct: { type: "number", minimum: 0, maximum: 100 },
             releaseMs: { type: "number", minimum: 20, maximum: 1000 },

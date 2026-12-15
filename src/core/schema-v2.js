@@ -128,6 +128,15 @@ export function validateProjectV2(doc){
       }
     }
   }
+  const keys = new Map(doc.tracks.filter(t => t.channel.sidechain?.mode === 'audio' && t.channel.sidechain.enabled)
+    .map(t => [t.id, t.channel.sidechain.sourceTrackId]));
+  for (const id of keys.keys()){
+    const path = new Set();
+    for (let key = id; keys.has(key); key = keys.get(key)){
+      if (path.has(key)) throw new Error('Circular audio sidechain: ' + key);
+      path.add(key);
+    }
+  }
   validateEffectSettings(doc);
   return doc;
 }

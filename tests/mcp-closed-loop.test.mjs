@@ -1169,3 +1169,37 @@ test('audio_compare_reference matches loudness-normalized FLAC/WAV spectra and s
   const overview = await call('project_get_overview', { includeBarSummary: false });
   assert.deepEqual(overview.assets ?? {}, {});
 });
+
+test('audio sidechain ducks only the bass band at each kick inside a single audio clip', async t => {
+  const { encodeWav } = await import('../src/audio/render-engine.js');
+  const dir = await mkdtemp(join(tmpdir(), 'muse-duck-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { call } = startClient(t);
+  await call('project_manage', { action: 'create' });
+  await call('arrangement_set_structure', { totalBars: 1, initialBpm: 120 });
+  async function audio(name, signal) {
+    const { trackId } = await call('track_configure', { action: 'add', kind: 'audio', name });
+    const samples = Float32Array.from({ length: 96000 }, (_, i) => signal(hz => Math.sin(i * Math.PI * hz / 24000), i));
+    const wav = encodeWav({ sampleRate: 48000, numberOfChannels: 1, length: samples.length, getChannelData: () => samples });
+    const path = join(dir, name + '.wav');
+    await writeFile(path, new Uint8Array(await wav.arrayBuffer()));
+    await call('audio_clip_write', { trackId, startBar: 1, path });
+    return trackId;
+  }
+  const sourceTrackId = await audio('Kick', (s, i) => i % 24000 < 11000 ? 0.6 * s(80) : 0);
+  const trackId = await audio('Bass', s => 0.2 * (s(55) + s(1500)));
+  async function stem(name) {
+    const outputPath = join(dir, name + '.zip');
+    await call('audio_export', { outputPath, format: 'wav24_48k', stems: true });
+    return [...readStemArchive(await readFile(outputPath)).values()][1];
+  }
+  const dry = await stem('dry');
+  await call('mixer_set_channel', { trackId, sidechain: { sourceTrackId, enabled: true,
+    mode: 'audio', maxFreqHz: 160, attackMs: 4, depthPct: 75, releaseMs: 45 } });
+  const wet = await stem('wet');
+  for (const beat of [0, 24000, 48000, 72000]) {
+    const ratio = (f, offset) => tonePower(wet, f, beat + offset, 6400) / tonePower(dry, f, beat + offset, 6400);
+    assert.ok(ratio(55, 3600) < 0.3 && ratio(55, 17200) > 0.85);
+    assert.ok(Math.abs(10 * Math.log10(ratio(1500, 3600))) < 0.3);
+  }
+});

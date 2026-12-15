@@ -484,6 +484,7 @@ function refreshLiveRoute(){
     const prepared = await prepareProjectRouteAudio(ir, request.tracks, context.sampleRate, request.folders);
     await Promise.all([
       ...Array.from(prepared.instrumentPatches.values(), patch => patch.prepareContext?.(context)),
+      [...prepared.routeSidechains.values()].some(s => s.mode === 'audio' || s.maxFreqHz) ||
       prepared.fdnReverb || prepared.trackEffects.size || prepared.busEffects.size ? loadRouteEffects(context) : undefined,
     ]);
     if (liveRoute !== request) return false;
@@ -7976,7 +7977,10 @@ function validMastering(settings){
 
 function validSidechain(duck, tracks, index){
   return duck === undefined || (duck && typeof duck.enabled === 'boolean' &&
-    Number.isInteger(duck.trigger) && duck.trigger !== index && isDuckTrigger(tracks[duck.trigger]) &&
+    Number.isInteger(duck.trigger) && duck.trigger !== index &&
+    ((duck.mode === 'audio' || duck.maxFreqHz) ? !!tracks[duck.trigger] : isDuckTrigger(tracks[duck.trigger])) &&
+    (duck.attackMs === undefined || inRange(duck.attackMs, 0.5, 100)) &&
+    (duck.maxFreqHz === undefined || inRange(duck.maxFreqHz, 40, 2000)) &&
     Number.isInteger(duck.depth) && inRange(duck.depth, 0, 100) &&
     Number.isInteger(duck.release) && inRange(duck.release, 20, 1000));
 }

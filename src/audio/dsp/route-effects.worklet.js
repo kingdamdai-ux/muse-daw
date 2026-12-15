@@ -1,3 +1,4 @@
+import { createDucker } from './sidechain.js';
 import { createCompressor } from './dynamics.js';
 import { createTransientShaper } from './transient-shaper.js';
 import { createFdnRoom } from './fdn-room.js';
@@ -21,3 +22,16 @@ class RouteEffectProcessor extends AudioWorkletProcessor {
 }
 
 registerProcessor('muse-route-effect', RouteEffectProcessor);
+
+class SidechainDucker extends AudioWorkletProcessor {
+  constructor({ processorOptions }){
+    super();
+    this.duck = createDucker(sampleRate, processorOptions);
+  }
+  process([input, key], [output]){
+    this.duck(input, key, output);
+    return true;
+  }
+}
+
+registerProcessor('muse-sidechain-ducker', SidechainDucker);

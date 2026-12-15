@@ -982,7 +982,36 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     depth.gain.value = 0;
     clamp.connect(depth).connect(gain.gain);
     input.connect(gain);
-    return { gain: gain, clamp: clamp, depth: depth };
+    return { input, gain, clamp, depth };
+  }
+
+  function syncDuckers(){
+    for (const [track, { duck }] of channels){
+      const settings = routeAudio.routeSidechains?.get(track) ?? track.sidechain;
+      const source = (project.keyTracks ?? project.tracks)[settings?.trigger];
+      const key = settings?.mode === 'audio' && source && !trackMuted(source, project)
+        ? channels.get(source)?.duck.input : undefined;
+      const signature = settings?.enabled && (settings.mode === 'audio' || settings.maxFreqHz)
+        ? JSON.stringify(settings) : undefined;
+      if (signature === duck.signature && duck.key === key) continue;
+      if (duck.node){
+        duck.key?.disconnect(duck.node);
+        duck.node.disconnect();
+        duck.input.disconnect(duck.node);
+        duck.input.connect(duck.gain);
+        duck.node = duck.key = duck.signature = undefined;
+      }
+      if (!signature) continue;
+      const node = new AudioWorkletNode(c, 'muse-sidechain-ducker', {
+        numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [2],
+        processorOptions: { ...settings, depthPct: settings.depth, releaseMs: settings.release },
+      });
+      node.onprocessorerror = () => reportRouteEffectError(new Error('Sidechain processor stopped'));
+      duck.input.disconnect(duck.gain);
+      duck.input.connect(node).connect(duck.gain);
+      key?.connect(node, 0, 1);
+      Object.assign(duck, { node, key, signature });
+    }
   }
 
   function triggerDuck(track, time){
@@ -990,11 +1019,15 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var settings = routeAudio.routeSidechains?.get(track) ?? track.sidechain;
     var pulse = c.createConstantSource();
     pulse.offset.setValueAtTime(0, time);
-    pulse.offset.linearRampToValueAtTime(1, time + DUCK_ATTACK);
-    var end = time + DUCK_ATTACK + settings.release / 1000;
+    const attack = settings.attackMs ? settings.attackMs / 1000 : DUCK_ATTACK;
+    pulse.offset.linearRampToValueAtTime(1, time + attack);
+    var end = time + attack + (control.node ? 0.002 : settings.release / 1000);
     pulse.offset.linearRampToValueAtTime(0, end);
-    control.depth.gain.setValueAtTime(settings.depth / 100, time);
-    pulse.connect(control.clamp);
+    if (control.node) pulse.connect(control.node, 0, 1);
+    else {
+      control.depth.gain.setValueAtTime(settings.depth / 100, time);
+      pulse.connect(control.clamp);
+    }
     pulse.start(time);
     pulse.stop(end);
     duckSources.add(pulse);
@@ -1022,7 +1055,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       trim.gain.value = routing === 'analysis' ? 1 : frozenFaderGain(track);
       playback.connect(trim);
       var frozenDuck = duckControl(trim);
-      if (!folderRouting) frozenDuck.gain.connect(mix);
+      if (!folderRouting && !project.keyOnly?.has(track)) frozenDuck.gain.connect(mix);
       inputs.set(track, { meter: withMeters ? stereoMeter(c, frozenDuck.gain) : null });
       channels.set(track, { frozen: track.frozen, playback: playback, trim: trim,
                             duck: frozenDuck, output: frozenDuck.gain, destinations: {} });
@@ -1043,7 +1076,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var quality = createQualityChain(c);
     var dynamics = c.createGain();
     var duck = duckControl(dynamics);
-    if (!folderRouting) duck.gain.connect(mix);
+    if (!folderRouting && !project.keyOnly?.has(track)) duck.gain.connect(mix);
     var output = duck.gain;
     let effectOutput = quality.input;
     if (track.type === 'drum'){
@@ -1058,7 +1091,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       var send = sends[key] = c.createGain();
       send.gain.value = track[key];
       output.connect(send);
-      if (!folderRouting && !masking && routing !== 'analysis') send.connect(outputDestinations[key]);
+      if (!folderRouting && !project.keyOnly?.has(track) && !masking && routing !== 'analysis') send.connect(outputDestinations[key]);
     });
     var midi;
     if (supportsMidiLanes(track)){
@@ -1255,6 +1288,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       if (active.has(track) && channel.frozen === track.frozen &&
           (channel.frozen || channel.external === track.externalStemBuffer)) return;
       if (channel.output === spectrumSource) selectSpectrum(null);
+      channel.duck.node?.disconnect();
       channel.duck.gain.disconnect();
       channel.duck.depth.disconnect();
       if (channel.frozen){
@@ -1305,6 +1339,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     project.tracks.forEach(function(track){
       if (!channels.has(track)) addChannel(track);
     });
+    if (!withMeters || routeAudio !== project) syncDuckers();
     syncFolderMix();
   }
 
@@ -1395,6 +1430,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
            },
            setRouteAudio(prepared){
              routeAudio = prepared;
+             syncDuckers();
              syncFolderMix();
              syncInstrumentPlayers();
              for (const [track, channel] of channels){
@@ -1693,7 +1729,7 @@ function scheduleDucking(c, g, tick, time, project, targets, sources, firstTick,
   var hits = new Map();
   targets.forEach(function(target){
     var settings = g.routeSidechain(target);
-    if (!settings?.enabled || !settings.depth) return;
+    if (!settings?.enabled || !settings.depth || settings.mode === 'audio') return;
     var trigger = project.tracks[settings.trigger];
     if (!sources.has(trigger) || trackFolder(trigger, project)?.vol === 0 || (trigger.frozen && tick >= trigger.frozen.stepCount * TICKS_PER_STEP)) return;
     var isLegacyTrigger = trigger.type === 'drum' || trigger.type === 'sample';
@@ -2918,14 +2954,29 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   var useMaximizer = usesMasterBus(project, routing) && settings.maximizer.enabled;
   var off = new OfflineAudioContext(2, Math.ceil(sr * totalSec), sr);
   const separateTrack = routing === 'stem' || routing === 'masking';
+  // A solo stem still needs the detector signal, without mixing the key or its sends.
+  const keyOnly = new Set();
+  if (separateTrack){
+    for (const track of tracks){
+      const sc = project.routeSidechains?.get(track) ?? track.sidechain;
+      if (!sc?.enabled || sc.mode !== 'audio') continue;
+      const source = project.tracks[sc.trigger];
+      if (source && !trackMuted(source, project) && !tracks.includes(source)) keyOnly.add(source);
+    }
+    if (keyOnly.size) tracks = [...tracks, ...keyOnly];
+  }
   var audioProject = separateTrack || useMaximizer ? {
     ...project,
     tracks: separateTrack ? tracks : project.tracks,
+    keyTracks: project.tracks, keyOnly,
     ...(useMaximizer && { mastering: structuredClone(settings) }),
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
-  const routeEffectsReady = (routing === 'mix' && audioProject.busEffects?.size > 0) || (routing !== 'masking' && audioProject.fdnReverb && needsSend(audioProject.tracks, 'reverbSend')) ||
+  const routeEffectsReady = audioProject.tracks.some(track => {
+    const sc = project.routeSidechains?.get(track) ?? track.sidechain;
+    return sc?.enabled && (sc.mode === 'audio' || sc.maxFreqHz);
+  }) || (routing === 'mix' && audioProject.busEffects?.size > 0) || (routing !== 'masking' && audioProject.fdnReverb && needsSend(audioProject.tracks, 'reverbSend')) ||
     audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
   if (routeEffectsReady) await loadRouteEffects(off);
   for (const track of audioProject.tracks) {

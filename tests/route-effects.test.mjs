@@ -170,3 +170,17 @@ test('VCA mixPct blends compressed wet and dry signals linearly', () => {
   assert.ok(Math.abs(dry.at(-1) - peak) < 1e-6);
   assert.ok(Math.abs(half.at(-1) - 0.5 * (peak + full.at(-1))) < 1e-6);
 });
+
+test('sidechain reconstructs exactly without a key and preserves treble under low-band reduction', async () => {
+  const { createDucker } = await import('../src/audio/dsp/sidechain.js');
+  const sine = hz => Float32Array.from({ length: 48000 }, (_, i) => Math.sin(i * hz * Math.PI / 24000));
+  const input = [sine(60), sine(2000)];
+  const output = input.map(x => new Float32Array(x.length));
+  const duck = createDucker(48000, { maxFreqHz: 150, depthPct: 75 });
+  duck(input, [], output);
+  assert.deepEqual(output, input);
+  duck(input, [sine(55)], output);
+  const power = x => x.subarray(24000).reduce((sum, v) => sum + v * v, 0);
+  const db = i => 10 * Math.log10(power(output[i]) / power(input[i]));
+  assert.ok(db(0) < -6 && Math.abs(db(1)) < 0.3, JSON.stringify([db(0), db(1)]));
+});

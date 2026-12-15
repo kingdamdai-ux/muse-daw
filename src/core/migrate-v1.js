@@ -97,7 +97,7 @@ function toChannel(track, tracks){
   }
   if (track.sidechain){
     const { enabled, trigger, depth, release } = track.sidechain;
-    channel.sidechain = { enabled, depthPct: depth, releaseMs: release,
+    channel.sidechain = { ...pick(track.sidechain, ['mode', 'attackMs', 'maxFreqHz']), enabled, depthPct: depth, releaseMs: release,
       ...(tracks[trigger] && { sourceTrackId: trackId(tracks[trigger], trigger) }) };
   }
   return channel;
@@ -468,9 +468,9 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   if (track.automation) result.automation = fromAutomation(track.automation, lastTick);
   const sidechain = track.channel.sidechain;
   if (sidechain){
-    const trigger = doc.tracks.findIndex(item => item.id === sidechain.sourceTrackId && item.kind !== 'instrument');
+    const trigger = doc.tracks.findIndex(item => item.id === sidechain.sourceTrackId && (sidechain.mode === 'audio' || sidechain.maxFreqHz !== undefined || item.kind !== 'instrument'));
     if (trigger >= 0 && index !== trigger){
-      result.sidechain = { enabled: sidechain.enabled ?? false, trigger, depth: Math.round(sidechain.depthPct ?? 0),
+      result.sidechain = { ...pick(sidechain, ['mode', 'attackMs', 'maxFreqHz']), enabled: sidechain.enabled ?? false, trigger, depth: Math.round(sidechain.depthPct ?? 0),
         release: Math.round(sidechain.releaseMs ?? 100) };
     }
   }

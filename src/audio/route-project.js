@@ -19,9 +19,10 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate, fold
     const triggerIndex = project.tracks.findIndex(item => item.id === sidechain.sourceTrackId);
     if (triggerIndex < 0 || triggerIndex === index) continue;
     const source = project.tracks[triggerIndex];
-    if (source.kind !== 'instrument' && !hasTimelineAudio(source)) continue;
+    if (sidechain.mode !== 'audio' && source.kind !== 'instrument' && !hasTimelineAudio(source)) continue;
     routeSidechains.set(tracks[index], {
       enabled: sidechain.enabled ?? false,
+      mode: sidechain.mode, maxFreqHz: sidechain.maxFreqHz, attackMs: sidechain.attackMs,
       trigger: triggerIndex,
       depth: Math.round(sidechain.depthPct ?? 0),
       release: Math.round(sidechain.releaseMs ?? 100),
@@ -39,7 +40,10 @@ export function browserRouteProject(project) {
     kind: track.routeKind ?? ({ drum: 'drum', sample: 'audio' }[track.type] ?? 'instrument'),
     ...(track.routeKind === 'audio' && { clips: original.get(track.routeId)?.clips }),
     instrument: track.routePatch ?? { patchId: '' },
-    channel: { inserts: track.routeEffects, sidechain: original.get(track.routeId)?.channel.sidechain },
+    channel: { inserts: track.routeEffects, sidechain: track.sidechain ? {
+      ...track.sidechain, sourceTrackId: project.tracks[track.sidechain.trigger]?.routeId ?? 'browser-track:' + track.sidechain.trigger,
+      depthPct: track.sidechain.depth, releaseMs: track.sidechain.release,
+    } : original.get(track.routeId)?.channel.sidechain },
   }));
   const buses = (project.folders ?? []).map(folder => ({ kind: 'group', id: folder.id, inserts: folder.inserts }));
   if (project.routeReverb) buses.push(project.routeReverb);
