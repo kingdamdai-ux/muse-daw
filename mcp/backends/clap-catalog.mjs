@@ -22,13 +22,20 @@ function validFile(file, extension) {
     file.path.toLowerCase().endsWith(extension) && typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(file.sha256);
 }
 
-function validParameters(parameters) {
+function validParameters(parameters, kind = 'instrument') {
   if (parameters === undefined) return true;
-  return parameters && typeof parameters === 'object' && !Array.isArray(parameters) &&
-    Object.entries(parameters).every(([key, p]) => /^macro[1-8]$/.test(key) &&
+  if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) return false;
+  if (kind === 'effect') {
+    return Object.entries(parameters).every(([key, p]) => typeof key === 'string' && key && !/[\x00-\x1f]/.test(key) &&
       p?.min === 0 && p.max === 1 && Number.isFinite(p.default) && p.default >= 0 && p.default <= 1 &&
-      typeof p.label === 'string' && p.label.trim() && !/[\\/:\x00-\x1f]/.test(p.label) &&
-      Object.keys(p).every(field => ['label', 'min', 'max', 'default'].includes(field)));
+      typeof p.label === 'string' && p.label.trim() && !/[\x00-\x1f]/.test(p.label) &&
+      (p.stepped === undefined || typeof p.stepped === 'boolean') &&
+      Object.keys(p).every(field => ['label', 'min', 'max', 'default', 'stepped'].includes(field)));
+  }
+  return Object.entries(parameters).every(([key, p]) => /^macro[1-8]$/.test(key) &&
+    p?.min === 0 && p.max === 1 && Number.isFinite(p.default) && p.default >= 0 && p.default <= 1 &&
+    typeof p.label === 'string' && p.label.trim() && !/[\\/:\x00-\x1f]/.test(p.label) &&
+    Object.keys(p).every(field => ['label', 'min', 'max', 'default'].includes(field)));
 }
 
 async function verify(file, label) {
@@ -66,12 +73,15 @@ export class ClapPatchResolver extends PatchResolver {
     if (!Array.isArray(entries) || !entries.length) throw new Error('Invalid CLAP patch map');
     const result = new Map();
     for (const entry of entries) {
-      const { patchId, pluginId, name, category, preset } = entry ?? {};
-      const validPatch = patchId === referencePatch ? preset === undefined && pluginId !== surgeId :
+      const { patchId, pluginId, name, category, preset, kind = 'instrument' } = entry ?? {};
+      const validKind = kind === 'instrument' || kind === 'effect';
+      const validPatch = patchId === referencePatch ? kind === 'instrument' && preset === undefined && pluginId !== surgeId :
         validPatchId(patchId) && ((pluginId !== surgeId && preset === undefined) || validFile(preset, '.fxp')) &&
         [name, category].every(value => typeof value === 'string' && value.trim() && !/[\\/:\x00-\x1f]/.test(value));
-      if (!validPatch || !validParameters(entry.parameters) || !validFile(entry, '.clap') || typeof pluginId !== 'string' || !pluginId.trim() ||
-          pluginId.includes('\0')) throw new Error('Invalid CLAP patch map entry');
+      if (!validKind || !validPatch || !validParameters(entry.parameters, kind) || !validFile(entry, '.clap') ||
+          typeof pluginId !== 'string' || !pluginId.trim() || pluginId.includes('\0')) {
+        throw new Error('Invalid CLAP patch map entry');
+      }
       if (result.has(patchId)) throw new Error('Duplicate CLAP patch ID');
       result.set(patchId, entry);
     }
@@ -82,10 +92,10 @@ export class ClapPatchResolver extends PatchResolver {
     const entries = await this.#entries();
     const terms = query.toLowerCase().trim().split(/\s+/);
     const sounds = [];
-    for (const { patchId, name, category: group, parameters } of entries.values()) {
-      const item = patchId === referencePatch
+    for (const { patchId, name, category: group, parameters, kind: entryKind = 'instrument' } of entries.values()) {
+      const item = patchId === referencePatch && entryKind !== 'effect'
         ? super.search({}).find(sound => sound.patchId === referencePatch)
-        : { patchId, name, category: group, kind: 'instrument' };
+        : { patchId, name, category: group, kind: entryKind };
       if (parameters === undefined) delete item.parameters;
       else item.parameters = parameters;
       if ((!kind || kind === item.kind) && (!category || category.toLowerCase() === item.category.toLowerCase()) &&
@@ -94,6 +104,14 @@ export class ClapPatchResolver extends PatchResolver {
       }
     }
     return sounds;
+  }
+
+  async resolveFx({ preset }) {
+    const entry = (await this.#entries()).get(preset);
+    if (!entry || entry.kind !== 'effect') return null;
+    const plugin = { ...await verify(entry, 'plugin'), pluginId: entry.pluginId };
+    if (entry.preset) plugin.preset = await verify(entry.preset, 'preset');
+    return { ...plugin, parameters: entry.parameters ?? {} };
   }
 
   async resolve({ patchId }) {

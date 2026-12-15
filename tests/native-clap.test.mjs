@@ -430,3 +430,74 @@ test('inspection lists reference-sine and v5 tunes individual notes in cents', a
     assert.ok(Math.abs(hz - 440 * 2 ** (note.detuneCents / 1200)) < 0.02, String(hz));
   }
 });
+
+test('CLAP FX compensates 128-sample PDC and applies Gain via HybridBackend with cache reuse', { timeout: 90000 }, async t => {
+  const { plugin, dir } = await fixture(t);
+  const mapPath = join(dir, 'muse-daw', 'native-patch-map.json');
+  const regSine = spawnSync(process.execPath, ['tools/native/register-clap.mjs', '--plugin', plugin.path,
+    '--map', mapPath, '--patch-id', 'basic-sine', '--name', 'Sine', '--category', 'synth'],
+  { encoding: 'utf8', windowsHide: true });
+  assert.equal(regSine.status, 0, regSine.stderr);
+  const regFx = spawnSync(process.execPath, ['tools/native/register-clap.mjs', '--plugin', plugin.path,
+    '--kind', 'effect', '--map', mapPath, '--patch-id', 'delay-fx', '--name', 'Delay FX', '--category', 'fx'],
+  { encoding: 'utf8', windowsHide: true });
+  assert.equal(regFx.status, 0, regFx.stderr);
+
+  const { HybridBackend } = await import('../mcp/backends/hybrid.mjs');
+  const { SessionStore } = await import('../mcp/session-store.mjs');
+  const { createToolHandler } = await import('../mcp/tools/index.mjs');
+  const backend = new HybridBackend({ mapPath });
+  t.after(() => backend.dispose());
+  const call = createToolHandler(new SessionStore(), backend);
+
+  const { sounds } = await call('catalog_search_sounds', { kind: 'effect' });
+  assert.equal(sounds.length, 1);
+  assert.equal(sounds[0].patchId, 'delay-fx');
+  assert.equal(sounds[0].parameters.Gain.default, 0.5);
+
+  await call('project_manage', { action: 'create', title: 'PDC FX Test' });
+  await call('arrangement_set_structure', { totalBars: 1, initialBpm: 120 });
+  const { trackId } = await call('track_configure', { action: 'add', name: 'Sine', instrument: { patchId: 'basic-sine' } });
+  await call('mixer_set_channel', { trackId, gainDb: 0, pan: 0 });
+  await call('master_set_chain', { gainDb: 0 });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1,
+    notes: [{ tick: 101, duration: 960, pitch: 69, velocity: 127 }] });
+
+  const exportRead = async (name) => {
+    const out = join(dir, name);
+    await call('audio_export', { outputPath: out, format: 'wav24_48k' });
+    return (await readFile(out)).subarray(44);
+  };
+  let dryPcm;
+  try {
+    dryPcm = await exportRead('dry.wav');
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+  await call('mixer_set_channel', { trackId, inserts: [
+    { id: 'fx', type: 'clap-fx', preset: 'delay-fx', enabled: true, params: { Gain: 0.5 } },
+  ] });
+  const unityPcm = await exportRead('unity.wav');
+  const firstOnset = pcm => {
+    for (let f = 0; f < pcm.length / 6; f++) if (Math.abs(sample(pcm, f)) > 1000) return f;
+    return -1;
+  };
+  assert.equal(firstOnset(unityPcm), firstOnset(dryPcm), '128-sample latency must be sample-accurately compensated');
+  assert.ok(Math.abs(sample(unityPcm, firstOnset(dryPcm)) - sample(dryPcm, firstOnset(dryPcm))) <= 2);
+
+  await call('mixer_set_channel', { trackId, inserts: [
+    { id: 'fx', type: 'clap-fx', preset: 'delay-fx', enabled: true, params: { Gain: 0.25 } },
+  ] });
+  const halfPcm = await exportRead('half.wav');
+  assert.ok(Math.abs(sample(halfPcm, firstOnset(dryPcm)) * 2 - sample(dryPcm, firstOnset(dryPcm))) <= 4);
+
+  const runsBefore = backend.cacheStats().hostRuns;
+  await exportRead('half-cached.wav');
+  assert.equal(backend.cacheStats().hostRuns, runsBefore);
+
+  const { busId } = await call('bus_configure', { kind: 'group', name: 'Grp' });
+  await assert.rejects(call('bus_configure', { busId, inserts: [
+    { id: 'fx', type: 'clap-fx', preset: 'delay-fx', enabled: true },
+  ] }), /requires a track/);
+});

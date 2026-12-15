@@ -176,13 +176,150 @@ struct Sine {
     };
 };
 
+const char *const fxFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, nullptr};
+const clap_plugin_descriptor_t fxDescriptor = {
+    CLAP_VERSION, "org.muse-daw.reference-delay-fx", "Muse Reference Delay FX", "muse-daw",
+    "", "", "", "1.0", "Deterministic 128-sample latency test effect", fxFeatures
+};
+
+const clap_plugin_audio_ports_t fxAudio = {
+    [](const clap_plugin_t *, bool) -> uint32_t { return 1; },
+    [](const clap_plugin_t *, uint32_t index, bool, clap_audio_port_info_t *info) {
+        if (index) return false;
+        *info = {0, "Stereo", CLAP_AUDIO_PORT_IS_MAIN, 2, CLAP_PORT_STEREO, CLAP_INVALID_ID};
+        return true;
+    }
+};
+
+struct DelayFx {
+    static constexpr uint32_t latencySamples = 128;
+    std::array<std::array<float, latencySamples>, 2> ring{};
+    size_t pos = 0;
+    double gain = 1.0;
+    bool offline = false;
+
+    static DelayFx &get(const clap_plugin_t *p) { return *static_cast<DelayFx *>(p->plugin_data); }
+
+    void resetState() {
+        for (auto &ch : ring) ch.fill(0);
+        pos = 0;
+    }
+
+    void parameter(const clap_event_header_t *e) {
+        if (e->size < sizeof(clap_event_param_value_t)) return;
+        const auto &param = *reinterpret_cast<const clap_event_param_value_t *>(e);
+        if (param.param_id == 0) gain = param.value * 2.0;
+    }
+
+    static clap_process_status process(const clap_plugin_t *p, const clap_process_t *block) {
+        auto &fx = get(p);
+        if (!block->audio_inputs_count || !block->audio_outputs_count) return CLAP_PROCESS_ERROR;
+        auto **in = block->audio_inputs[0].data32;
+        auto **out = block->audio_outputs[0].data32;
+        if (!in || !out) return CLAP_PROCESS_ERROR;
+        const auto *events = block->in_events;
+        const auto n = events ? events->size(events) : 0;
+        uint32_t next = 0;
+        for (uint32_t frame = 0; frame < block->frames_count; ++frame) {
+            while (next < n) {
+                const auto *e = events->get(events, next);
+                if (e->time > frame) break;
+                ++next;
+                if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE) fx.parameter(e);
+            }
+            for (size_t c = 0; c < 2; ++c) {
+                out[c][frame] = static_cast<float>(fx.ring[c][fx.pos] * fx.gain);
+                fx.ring[c][fx.pos] = in[c][frame];
+            }
+            fx.pos = (fx.pos + 1) % latencySamples;
+        }
+        return CLAP_PROCESS_CONTINUE;
+    }
+
+    static const void *extension(const clap_plugin_t *, const char *id) {
+        static const clap_plugin_render_t mode = {
+            [](const clap_plugin_t *) { return false; },
+            [](const clap_plugin_t *p, clap_plugin_render_mode m) {
+                get(p).offline = m == CLAP_RENDER_OFFLINE;
+                return get(p).offline;
+            }
+        };
+        static const clap_plugin_latency_t latency = {
+            [](const clap_plugin_t *) -> uint32_t { return latencySamples; }
+        };
+        static const clap_plugin_params_t params = {
+            [](const clap_plugin_t *) -> uint32_t { return 1; },
+            [](const clap_plugin_t *, uint32_t i, clap_param_info_t *info) {
+                if (i) return false;
+                *info = {};
+                info->id = 0;
+                info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+                info->min_value = 0;
+                info->max_value = 1;
+                info->default_value = 0.5;
+                std::strcpy(info->name, "Gain");
+                return true;
+            },
+            [](const clap_plugin_t *p, clap_id i, double *value) {
+                if (i) return false;
+                *value = get(p).gain * 0.5;
+                return true;
+            },
+            [](const clap_plugin_t *, clap_id i, double value, char *text, uint32_t size) {
+                return !i && std::snprintf(text, size, "%.4f", value) < static_cast<int>(size);
+            },
+            [](const clap_plugin_t *, clap_id i, const char *text, double *value) {
+                char *end;
+                *value = std::strtod(text, &end);
+                return !i && end != text && !*end && *value >= 0 && *value <= 1;
+            },
+            [](const clap_plugin_t *p, const clap_input_events_t *in, const clap_output_events_t *) {
+                for (uint32_t i = 0; i < in->size(in); ++i) {
+                    const auto *e = in->get(in, i);
+                    if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE)
+                        get(p).parameter(e);
+                }
+            }
+        };
+        if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &params;
+        if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &fxAudio;
+        if (!std::strcmp(id, CLAP_EXT_LATENCY)) return &latency;
+        if (!std::strcmp(id, CLAP_EXT_RENDER)) return &mode;
+        return nullptr;
+    }
+
+    clap_plugin_t plugin = {
+        &fxDescriptor, this,
+        [](const clap_plugin_t *) { return true; },
+        [](const clap_plugin_t *p) { delete &get(p); },
+        [](const clap_plugin_t *p, double rate, uint32_t, uint32_t) {
+            get(p).resetState();
+            return get(p).offline && rate > 0;
+        },
+        [](const clap_plugin_t *p) { get(p).resetState(); },
+        [](const clap_plugin_t *) { return true; },
+        [](const clap_plugin_t *) {},
+        [](const clap_plugin_t *p) { get(p).resetState(); },
+        process, extension, [](const clap_plugin_t *) {}
+    };
+};
+
 const clap_plugin_factory_t factory = {
-    [](const clap_plugin_factory_t *) -> uint32_t { return 1; },
-    [](const clap_plugin_factory_t *, uint32_t i) { return i == 0 ? &descriptor : nullptr; },
+    [](const clap_plugin_factory_t *) -> uint32_t { return 2; },
+    [](const clap_plugin_factory_t *, uint32_t i) {
+        return i == 0 ? &descriptor : i == 1 ? &fxDescriptor : nullptr;
+    },
     [](const clap_plugin_factory_t *, const clap_host_t *host, const char *id) -> const clap_plugin_t * {
-        if (!clap_version_is_compatible(host->clap_version) || std::strcmp(id, descriptor.id)) return nullptr;
-        auto *s = new (std::nothrow) Sine;
-        return s ? &s->plugin : nullptr;
+        if (!clap_version_is_compatible(host->clap_version)) return nullptr;
+        if (!std::strcmp(id, descriptor.id)) {
+            auto *s = new (std::nothrow) Sine;
+            return s ? &s->plugin : nullptr;
+        }
+        if (!std::strcmp(id, fxDescriptor.id)) {
+            auto *fx = new (std::nothrow) DelayFx;
+            return fx ? &fx->plugin : nullptr;
+        }
+        return nullptr;
     }
 };
 } // namespace

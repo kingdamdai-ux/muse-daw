@@ -50,3 +50,18 @@ export async function surgePatches(root = process.env.MUSE_SURGE_ROOT) {
   }
   return patches;
 }
+
+const fxPluginHash = '30845ff762cd3642925a977b35d1fa86998d53ee6363eaa26504cd6a5161546f';
+
+export async function surgeEffects(root = process.env.MUSE_SURGE_ROOT) {
+  if (!root) throw new Error('Set MUSE_SURGE_ROOT to the extracted portable folder');
+  const dir = resolve(root, 'Surge Synth Team');
+  if (!(await stat(join(dir, 'SurgeXTUserData'))).isDirectory()) throw new Error('Missing portable user folder');
+  const plugin = await verified(join(dir, 'Surge XT Effects.clap'), fxPluginHash);
+  const entry = {
+    ...plugin, pluginId: 'org.surge-synth-team.surge-xt-fx', kind: 'effect',
+    category: 'fx', name: 'Surge XT Effects',
+  };
+  entry.parameters = await parametersFor(entry, 'effect');
+  return { 'surge-xt-fx': entry };
+}

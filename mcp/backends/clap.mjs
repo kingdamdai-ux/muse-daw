@@ -75,51 +75,80 @@ export class ClapBackend extends AudioBackendAdapter {
     return this.#runExclusive(() => this.#render(options));
   }
 
-  async withDryStems(project, groups, consume, outputPath, cache) {
+  async hostFingerprint() {
+    const { mtimeMs, size } = await stat(this.#command[0]);
+    return { mtimeMs, size };
+  }
+
+  async renderAudioFx({ plugin, inputPath, outputPath, frames, params = {} }) {
     return this.#runExclusive(async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'muse-hybrid-'));
+      const temporaryPath = resolve(outputPath) + '.' + randomUUID() + '.tmp';
+      const plan = { version: 6, sampleRate: 48000, blockSize: 512, frames };
       try {
-        const all = new Map();
-        const { mtimeMs, size } = await stat(this.#command[0]);
-        const host = { mtimeMs, size };
-        for (const tracks of groups) {
-          const batch = { ...project, tracks };
-          const plan = prepareClapRenderV5({ project: batch, dryUnityStems: true });
-          const plugin = await this.patchResolver.bindPlan(batch, plan, outputPath, this.#command[0]);
-          const folder = await mkdtemp(join(dir, 'batch-'));
-          const missing = [], inputs = [], keys = [], aliases = [];
-          for (const [index, track] of tracks.entries()) {
-            const input = plan.tracks[index];
-            const key = stemKey(host, plugin, plan, input);
-            const path = join(folder, 'cached-' + index + '.wav');
-            if (await cache.acquire(key, path, plan)) {
-              all.set(track.id, { key, trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
-            } else if (keys.includes(key)) {
-              aliases.push({ index: keys.indexOf(key), track, path });
-            } else {
-              missing.push(track);
-              inputs.push(input);
-              keys.push(key);
-            }
-          }
-          if (!missing.length) continue;
-          cache.hostStarted();
-          const { stems } = await this.#renderFiles({ ...batch, tracks: missing }, { ...plan, tracks: inputs },
-            plugin, join(folder, 'unused.wav'), folder);
-          for (const [index, stem] of stems.entries()) {
-            await cache.put(keys[index], stem.path, plan);
-            all.set(stem.trackId, { ...stem, key: keys[index] });
-          }
-          for (const { index, track, path } of aliases) {
-            await retainStem(stems[index].path, path);
-            all.set(track.id, { key: keys[index], trackId: track.id, name: track.name, role: track.role ?? track.kind, path });
-          }
+        const result = await this.#runHost({
+          ...plan, plugin, inputPath, outputPath: temporaryPath, params,
+        });
+        if (result?.version !== 6 || result.pluginId !== plugin.pluginId || result.frames !== frames) {
+          throw new Error('Unexpected CLAP host response');
         }
-        return await consume(project.tracks.flatMap(t => all.has(t.id) ? [all.get(t.id)] : []));
+        await verifyWav(temporaryPath, plan);
+        if (this.#disposed) throw new Error('CLAP backend disposed');
+        await rename(temporaryPath, outputPath);
       } finally {
-        await rm(dir, { recursive: true, force: true });
+        await rm(temporaryPath, { force: true });
       }
     });
+  }
+
+  renderDryStems(project, groups, dir, outputPath, cache) {
+    return this.#runExclusive(async () => {
+      const all = new Map();
+      const host = await this.hostFingerprint();
+      for (const tracks of groups) {
+        const batch = { ...project, tracks };
+        const plan = prepareClapRenderV5({ project: batch, dryUnityStems: true });
+        const plugin = await this.patchResolver.bindPlan(batch, plan, outputPath, this.#command[0]);
+        const folder = await mkdtemp(join(dir, 'batch-'));
+        const missing = [], inputs = [], keys = [], aliases = [];
+        for (const [index, track] of tracks.entries()) {
+          const input = plan.tracks[index];
+          const key = stemKey(host, plugin, plan, input);
+          const path = join(folder, 'cached-' + index + '.wav');
+          if (await cache.acquire(key, path, plan)) {
+            all.set(track.id, { key, trackId: track.id, name: track.name, role: track.role ?? track.kind, path, frames: plan.frames });
+          } else if (keys.includes(key)) {
+            aliases.push({ index: keys.indexOf(key), track, path });
+          } else {
+            missing.push(track);
+            inputs.push(input);
+            keys.push(key);
+          }
+        }
+        if (!missing.length) continue;
+        cache.hostStarted();
+        const { stems } = await this.#renderFiles({ ...batch, tracks: missing }, { ...plan, tracks: inputs },
+          plugin, join(folder, 'unused.wav'), folder);
+        for (const [index, stem] of stems.entries()) {
+          await cache.put(keys[index], stem.path, plan);
+          all.set(stem.trackId, { ...stem, key: keys[index], frames: plan.frames });
+        }
+        for (const { index, track, path } of aliases) {
+          await retainStem(stems[index].path, path);
+          all.set(track.id, { key: keys[index], trackId: track.id, name: track.name, role: track.role ?? track.kind, path, frames: plan.frames });
+        }
+      }
+      return project.tracks.flatMap(t => all.has(t.id) ? [all.get(t.id)] : []);
+    });
+  }
+
+  async withDryStems(project, groups, consume, outputPath, cache) {
+    const dir = await mkdtemp(join(tmpdir(), 'muse-hybrid-'));
+    try {
+      const stems = await this.renderDryStems(project, groups, dir, outputPath, cache);
+      return await consume(stems);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   async #runExclusive(operation) {

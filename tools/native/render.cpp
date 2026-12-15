@@ -23,7 +23,10 @@ struct Host {
     clap_host_t api = {
         CLAP_VERSION, this, "Muse Offline Host", "muse-daw",
         "https://github.com/kingdamdai-ux/muse-daw", "1.0",
-        [](const clap_host_t *, const char *) -> const void * { return nullptr; },
+        [](const clap_host_t *, const char *id) -> const void * {
+            static const clap_host_latency_t latency{[](const clap_host_t *) {}};
+            return !std::strcmp(id, CLAP_EXT_LATENCY) ? &latency : nullptr;
+        },
         rejectRequest, [](const clap_host_t *) {}, [](const clap_host_t *host) {
             static_cast<Host *>(host->host_data)->callback = true;
         }
@@ -56,6 +59,21 @@ Ports checkPorts(Plugin p, bool surge, bool midi) {
     return ports;
 }
 
+Ports checkEffectPorts(Plugin p) {
+    const auto *audio = static_cast<const clap_plugin_audio_ports_t *>(p->get_extension(p, CLAP_EXT_AUDIO_PORTS));
+    clap_audio_port_info_t info{};
+    require(audio, "Missing audio ports");
+    Ports ports{audio->count(p, true), audio->count(p, false)};
+    require(ports.inputs >= 1 && ports.inputs <= 2 && ports.outputs >= 1 && ports.outputs <= 3,
+            "Unsupported FX audio port count");
+    for (bool input : {true, false}) {
+        for (uint32_t i = 0; i < (input ? ports.inputs : ports.outputs); ++i) {
+            require(audio->get(p, i, input, &info) && info.channel_count == 2, "Expected stereo audio ports");
+        }
+    }
+    return ports;
+}
+
 std::vector<uint8_t> wavBuffer(uint32_t frames) {
     const uint32_t bytes = frames * 6;
     std::vector<uint8_t> wav(44 + bytes);
@@ -77,8 +95,10 @@ std::vector<uint8_t> wavBuffer(uint32_t frames) {
     return wav;
 }
 
-std::vector<float> process(Plugin plugin, const TrackPlan &plan, const RenderPlan &song, Ports ports) {
+std::vector<float> process(Plugin plugin, const TrackPlan &plan, const RenderPlan &song, Ports ports,
+                           uint32_t delayFrames) {
     const auto frames = song.frames;
+    const uint32_t totalFrames = frames + delayFrames;
     std::vector<float> audio(frames * 2);
     Events events;
     clap_input_events_t input{
@@ -93,11 +113,11 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, const RenderPla
     clap_output_events_t output{nullptr, [](const clap_output_events_t *, const clap_event_header_t *) {
         return true; // The offline export consumes only audio.
     }};
-    std::array<std::array<float, blockSize>, 8> samples{};
-    float *channels[8];
+    std::array<std::array<float, blockSize>, 10> samples{};
+    float *channels[10];
     for (size_t i = 0; i < samples.size(); ++i) channels[i] = samples[i].data();
-    clap_audio_buffer_t buses[4]{};
-    for (size_t i = 0; i < 4; ++i) buses[i] = {channels + 2 * i, nullptr, 2, 0, 0};
+    clap_audio_buffer_t buses[5]{};
+    for (size_t i = 0; i < 5; ++i) buses[i] = {channels + 2 * i, nullptr, 2, 0, 0};
     clap_process_t block{};
     block.audio_outputs = buses;
     block.audio_outputs_count = ports.outputs;
@@ -113,16 +133,17 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, const RenderPla
                       CLAP_TRANSPORT_IS_PLAYING;
     transport.tempo = 120;
     transport.tsig_num = transport.tsig_denom = 4;
-    if (!plan.preset.empty() || !song.tempo.empty()) block.transport = &transport;
+    if (!plan.preset.empty() || !song.tempo.empty() || plan.fx) block.transport = &transport;
     size_t segment = 0;
 
     require(plugin->start_processing(plugin), "Cannot start CLAP processing");
     std::unique_ptr<const clap_plugin_t, decltype(plugin->stop_processing)> stop(plugin, plugin->stop_processing);
     auto next = plan.events.begin();
-    for (uint32_t start = 0; start < frames || next != plan.events.end();) {
+    for (uint32_t start = 0; start < totalFrames || next != plan.events.end();) {
         // A note may end exactly at the song boundary. Process that off in
         // one extra frame without extending the exported PCM.
-        const uint32_t count = std::min(blockSize, frames - start);
+        const uint32_t remaining = start < totalFrames ? totalFrames - start : 0;
+        const uint32_t count = std::min(blockSize, remaining);
         block.frames_count = count ? count : 1;
         block.steady_time = start;
         if (!song.tempo.empty()) {
@@ -153,12 +174,22 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, const RenderPla
             events.back().header().time -= start;
         }
         for (auto &channel : samples) channel.fill(0);
+        if (plan.fx && !plan.inputAudio.empty()) {
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t frame = start + i;
+                if (frame >= frames) break;
+                samples[6][i] = plan.inputAudio[2 * frame];
+                samples[7][i] = plan.inputAudio[2 * frame + 1];
+            }
+        }
         for (auto &bus : buses) bus.constant_mask = 0;
         require(plugin->process(plugin, &block) != CLAP_PROCESS_ERROR, "CLAP processing failed");
         for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t global = start + i;
+            if (global < delayFrames || global - delayFrames >= frames) continue;
             for (size_t c = 0; c < 2; ++c) {
                 require(std::isfinite(channels[c][i]), "Non-finite sample");
-                audio[2 * (start + i) + c] = channels[c][i];
+                audio[2 * (global - delayFrames) + c] = channels[c][i];
             }
         }
         start += count;
@@ -235,6 +266,40 @@ void loadPreset(Plugin p, const std::string &preset) {
     }
 }
 
+void bindFxParams(Plugin p, const clap_plugin_params_t *params, const std::vector<ParamSetting> &settings, Events &events) {
+    if (settings.empty()) return;
+    require(params, "FX parameters require CLAP_EXT_PARAMS");
+    const auto count = params->count(p);
+    std::vector<clap_param_info_t> writable;
+    for (uint32_t i = 0; i < count; ++i) {
+        clap_param_info_t info{};
+        if (!params->get_info(p, i, &info) || info.id == CLAP_INVALID_ID ||
+            (info.flags & CLAP_PARAM_IS_READONLY) || !(info.max_value > info.min_value) ||
+            !std::isfinite(info.max_value - info.min_value)) continue;
+        writable.push_back(info);
+    }
+    Events initEvents;
+    for (const auto &setting : settings) {
+        auto it = std::find_if(writable.begin(), writable.end(), [&](const clap_param_info_t &info) {
+            return setting.name == info.name ||
+                   (info.module[0] && setting.name == std::string(info.module) + "/" + info.name);
+        });
+        require(it != writable.end(), "Unknown CLAP FX parameter");
+        double value = it->min_value + setting.value * (it->max_value - it->min_value);
+        if (it->flags & CLAP_PARAM_IS_STEPPED) {
+            value = std::clamp(std::round(value), it->min_value, it->max_value);
+        }
+        clap_event_param_value_t msg{};
+        msg.header = {sizeof(msg), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+        msg.param_id = it->id;
+        msg.cookie = it->cookie;
+        msg.note_id = msg.port_index = msg.channel = msg.key = -1;
+        msg.value = value;
+        initEvents.push_back({msg});
+    }
+    events.insert(events.begin(), initEvents.begin(), initEvents.end());
+}
+
 std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::string &pluginId,
                                TrackPlan track, const RenderPlan &song) {
     Host host;
@@ -242,28 +307,31 @@ std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::
     Plugin p = instance.get();
     const bool macros = std::any_of(track.events.begin(), track.events.end(),
         [](const Event &e) { return e.header().type == CLAP_EVENT_PARAM_VALUE; });
-    const auto *params = macros ? static_cast<const clap_plugin_params_t *>(p->get_extension(p, CLAP_EXT_PARAMS)) : nullptr;
+    const auto *params = (macros || !track.paramSettings.empty())
+        ? static_cast<const clap_plugin_params_t *>(p->get_extension(p, CLAP_EXT_PARAMS)) : nullptr;
     require(!macros || params, "Macro events require CLAP_EXT_PARAMS");
-    const auto ids = params ? initialMacros(p, params) : MacroIds{};
+    const auto ids = macros && params ? initialMacros(p, params) : MacroIds{};
     const bool surge = pluginId == "org.surge-synth-team.surge-xt";
     loadPreset(p, track.preset);
-    if (params) bindMacros(p, params, ids, track.events);
-    const auto ports = checkPorts(p, surge, std::any_of(track.events.begin(), track.events.end(),
+    if (macros && params) bindMacros(p, params, ids, track.events);
+    const auto ports = track.fx ? checkEffectPorts(p) : checkPorts(p, surge, std::any_of(track.events.begin(), track.events.end(),
         [](const Event &e) { return e.header().type == CLAP_EVENT_MIDI; }));
     const auto *mode = static_cast<const clap_plugin_render_t *>(p->get_extension(p, CLAP_EXT_RENDER));
     if (mode) require(!mode->has_hard_realtime_requirement(p) && mode->set(p, CLAP_RENDER_OFFLINE),
                       "Offline rendering unsupported");
     require(p->activate(p, sampleRate, 1, blockSize), "CLAP activation failed");
     std::unique_ptr<const clap_plugin_t, decltype(p->deactivate)> deactivate(p, p->deactivate);
+    if (!track.paramSettings.empty()) bindFxParams(p, params, track.paramSettings, track.events);
     const auto *latency = static_cast<const clap_plugin_latency_t *>(p->get_extension(p, CLAP_EXT_LATENCY));
-    require(!latency || latency->get(p) == 0, "Plugin latency unsupported");
-    auto worker = std::async(std::launch::async, process, p, std::cref(track), std::cref(song), ports);
+    const uint32_t delayFrames = latency ? latency->get(p) : 0;
+    require(delayFrames <= sampleRate * 10, "Excessive CLAP plugin latency");
+    auto worker = std::async(std::launch::async, process, p, std::cref(track), std::cref(song), ports, delayFrames);
     while (worker.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
         if (host.callback.exchange(false)) p->on_main_thread(p);
     }
     auto audio = worker.get();
     if (host.callback.exchange(false)) p->on_main_thread(p);
-    if (surge) std::cerr << "latency=0 restart=" << host.unsupported << '\n';
+    if (surge) std::cerr << "latency=" << delayFrames << " restart=" << host.unsupported << '\n';
     require(!host.unsupported, "Unsupported CLAP host request");
     return audio;
 }
@@ -323,12 +391,44 @@ nlohmann::json inspectPlugin(const clap_plugin_entry_t &entry, const std::string
     const auto *audio = static_cast<const clap_plugin_audio_ports_t *>(p->get_extension(p, CLAP_EXT_AUDIO_PORTS));
     const auto *notes = static_cast<const clap_plugin_note_ports_t *>(p->get_extension(p, CLAP_EXT_NOTE_PORTS));
     clap_audio_port_info_t out{};
+    clap_audio_port_info_t inAudio{};
     clap_note_port_info_t in{};
     const bool stereo = audio && audio->count(p, false) && audio->get(p, 0, false, &out) && out.channel_count == 2;
+    const bool stereoInput = audio && audio->count(p, true) && audio->get(p, 0, true, &inAudio) && inAudio.channel_count == 2;
     const auto dialects = notes && notes->count(p, true) && notes->get(p, 0, true, &in) ? in.supported_dialects : 0;
     bool compatible = true;
     try { checkPorts(p, id == "org.surge-synth-team.surge-xt", false); }
     catch (const std::runtime_error &) { compatible = false; }
+    bool effectCompatible = true;
+    try { checkEffectPorts(p); }
+    catch (const std::runtime_error &) { effectCompatible = false; }
+    uint32_t latencySamples = 0;
+    if (compatible || effectCompatible) {
+        const auto *mode = static_cast<const clap_plugin_render_t *>(p->get_extension(p, CLAP_EXT_RENDER));
+        if (!mode || (!mode->has_hard_realtime_requirement(p) && mode->set(p, CLAP_RENDER_OFFLINE))) {
+            if (p->activate(p, sampleRate, 1, blockSize)) {
+                const auto *lat = static_cast<const clap_plugin_latency_t *>(p->get_extension(p, CLAP_EXT_LATENCY));
+                if (lat) latencySamples = lat->get(p);
+                p->deactivate(p);
+            }
+        }
+    }
+    Json writableParams = Json::array();
+    if (effectCompatible && params) {
+        for (uint32_t i = 0; i < params->count(p); ++i) {
+            clap_param_info_t info{};
+            if (!params->get_info(p, i, &info) || info.id == CLAP_INVALID_ID ||
+                (info.flags & CLAP_PARAM_IS_READONLY) || !(info.max_value > info.min_value) ||
+                !std::isfinite(info.max_value - info.min_value)) continue;
+            double value = info.default_value;
+            if (params->get_value && !params->get_value(p, info.id, &value)) value = info.default_value;
+            const double normalized = std::clamp((value - info.min_value) / (info.max_value - info.min_value), 0., 1.);
+            writableParams.push_back({
+                {"name", info.name}, {"module", info.module},
+                {"default", normalized}, {"stepped", bool(info.flags & CLAP_PARAM_IS_STEPPED)}
+            });
+        }
+    }
     Json macros = Json::array();
     if (params) {
         const auto bindings = macroBindings(p, params, ids);
@@ -348,8 +448,11 @@ nlohmann::json inspectPlugin(const clap_plugin_entry_t &entry, const std::string
                               {"assigned", !label.empty() && label != "-"}});
         }
     }
-    return {{"pluginId", id}, {"stereoOutput", stereo}, {"clapInput", bool(dialects & CLAP_NOTE_DIALECT_CLAP)},
-            {"midiInput", bool(dialects & CLAP_NOTE_DIALECT_MIDI)}, {"compatible", compatible}, {"macros", macros}};
+    return {{"pluginId", id}, {"stereoOutput", stereo}, {"stereoInput", stereoInput},
+            {"clapInput", bool(dialects & CLAP_NOTE_DIALECT_CLAP)},
+            {"midiInput", bool(dialects & CLAP_NOTE_DIALECT_MIDI)}, {"compatible", compatible},
+            {"effectCompatible", effectCompatible}, {"latencySamples", latencySamples},
+            {"macros", macros}, {"params", writableParams}};
 }
 
 RenderedAudio render(const clap_plugin_entry_t &entry, const std::string &path,

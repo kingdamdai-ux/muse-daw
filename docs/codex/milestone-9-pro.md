@@ -25,7 +25,7 @@ Milestone 8 で確立した 6 大実録 SFZ × Surge XT × タイムライン Au
 ## Issue M9-3: C++ CLAP ホスト v6（遅延補償 PDC ＆ CLAP Audio FX インサート）
 
 1. **PDC**: `render.cpp` で `latency->get(p)` を取得し、`frames + latency` 分を処理して先頭 `latency` サンプルをトリムする 0 サンプル遅延補償を実装する。
-2. **CLAP Audio FX**: `--inspect-plugin` で `effectCompatible` と書込可能 `params` を返し、`version == 6`（`mode: "fx"`）で入力 WAV → `audio_inputs` → 処理後 WAV 出力に対応。`reference-sine.cpp` に `128` サンプル遅延付き検証 FX `org.muse-daw.reference-delay-fx` を追加し、`Surge XT Effects.clap` を `clap:register` と Hybrid インサート `{ type: "clap-fx", patchId, enabled, params }` で使えるようにする。
+2. **CLAP Audio FX**: `--inspect-plugin` で `effectCompatible` と書込可能 `params` を返し、`version == 6`（`mode: "fx"`）で入力 WAV → `audio_inputs` → 処理後 WAV 出力に対応。`reference-sine.cpp` に `128` サンプル遅延付き検証 FX `org.muse-daw.reference-delay-fx` を追加し、`Surge XT Effects.clap` を `clap:register` と Hybrid インサート `{ id, type: "clap-fx", preset, enabled, params }` で使えるようにする。
 
 ## Issue M9-4: リファレンス音源比較（`audio_compare_reference`）＆ ドラムパーツ個別ミキシング
 

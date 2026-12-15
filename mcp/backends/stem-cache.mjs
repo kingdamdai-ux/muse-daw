@@ -12,6 +12,13 @@ export function stemKey(host, plugin, plan, track) {
   })).digest('hex');
 }
 
+export function fxStemKey(host, plugin, inputKey, params) {
+  return createHash('sha256').update(JSON.stringify({
+    protocolVersion: 6, host, pluginSha256: plugin.sha256, pluginId: plugin.pluginId,
+    presetSha256: plugin.preset?.sha256, inputKey, params,
+  })).digest('hex');
+}
+
 export const retainStem = (source, target) => link(source, target).catch(() => copyFile(source, target));
 
 // One writer per backend (ClapBackend runs requests exclusively). Readers

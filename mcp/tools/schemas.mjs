@@ -89,7 +89,7 @@ export const toolSchemas = [
   ['project_get_overview', 'Read the arrangement and track summaries without individual notes.',
     object({ includeBarSummary: boolean })],
   ['catalog_search_sounds', 'Search the Route A built-in patches and their available parameters.',
-    object({ query: { type: 'string' }, category: string, kind: choice('instrument', 'drum', 'ir') })],
+    object({ query: { type: 'string' }, category: string, kind: choice('instrument', 'drum', 'ir', 'effect') })],
   ['audio_clip_write', 'Place a local WAV or FLAC on an audio track. The default duration is the remaining source length.',
     object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
       durationBeats: positive, mode: choice('merge', 'replace_range'),

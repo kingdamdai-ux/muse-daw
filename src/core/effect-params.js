@@ -54,23 +54,35 @@ export function normalizeEffectParams(type, params = {}, path = type) {
 }
 
 export function validateEffectSettings(project) {
+  const validClapFxId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id);
+  function validateClapFx(effect, path) {
+    if (!validClapFxId(effect.preset)) throw new Error(`${path}.preset: expected portable CLAP effect preset ID`);
+    if (effect.assetId !== undefined) throw new Error(`${path}.assetId: unsupported for clap-fx`);
+    for (const [name, value] of Object.entries(effect.params ?? {})) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+        throw new Error(`${path}.params.${name}: expected a number from 0 to 1`);
+      }
+    }
+  }
   for (const track of project.tracks) {
     for (const effect of track.channel.inserts ?? []) {
-      if (isTrackEffect(effect.type)) normalizeEffectParams(effect.type, effect.params, `track ${track.id} insert ${effect.id}`);
+      const path = `track ${track.id} insert ${effect.id}`;
+      if (isTrackEffect(effect.type)) normalizeEffectParams(effect.type, effect.params, path);
+      if (effect.type === 'clap-fx') validateClapFx(effect, path);
       if (effect.type === 'reverb' && effect.preset === FDN_ROOM) {
-        throw new Error(`track ${track.id} insert ${effect.id}: ${FDN_ROOM} requires an aux bus`);
+        throw new Error(`${path}: ${FDN_ROOM} requires an aux bus`);
       }
     }
   }
   for (const bus of project.buses ?? []) {
     for (const effect of bus.inserts ?? []) {
+      const path = `bus ${bus.id} insert ${effect.id}`;
       if (isTrackEffect(effect.type)) {
-        const path = `bus ${bus.id} insert ${effect.id}`;
         if (bus.kind !== 'group') throw new Error(`${path}: ${effect.type} requires a track or group`);
         normalizeEffectParams(effect.type, effect.params, path);
       }
+      if (effect.type === 'clap-fx') throw new Error(`${path}: clap-fx requires a track`);
       if (effect.type === 'reverb' && effect.preset === FDN_ROOM) {
-        const path = `bus ${bus.id} insert ${effect.id}`;
         if (bus.kind !== 'aux') throw new Error(`${path}: ${FDN_ROOM} requires an aux bus`);
         if (effect.assetId !== undefined) throw new Error(`${path}.assetId: unsupported for ${FDN_ROOM}`);
         normalizeEffectParams(FDN_ROOM, effect.params, path);

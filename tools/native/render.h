@@ -31,6 +31,11 @@ struct Tempo {
     uint16_t numerator, denominator;
 };
 
+struct ParamSetting {
+    std::string name;
+    double value;
+};
+
 struct TrackPlan {
     double gainDb;
     double pan;
@@ -39,6 +44,9 @@ struct TrackPlan {
     // header.time is absolute until the event is delivered to process().
     std::vector<Event> events;
     std::string preset;
+    bool fx = false;
+    std::vector<float> inputAudio;
+    std::vector<ParamSetting> paramSettings;
 };
 
 struct RenderPlan {

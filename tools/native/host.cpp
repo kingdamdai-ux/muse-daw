@@ -31,7 +31,7 @@ double number(const Json &value, double low, double high) {
 std::string textField(const Json &value);
 
 TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = false, bool v5 = false) {
-    TrackPlan plan{number(j.at("trackGainDb"), -120, 24), 0, true, {}, {}, {}};
+    TrackPlan plan{number(j.at("trackGainDb"), -120, 24), 0, true, {}, {}, {}, false, {}, {}};
     if (!legacy) {
         plan.pan = number(j.at("pan"), -1, 1);
         plan.inMix = j.at("inMix").get<bool>();
@@ -108,8 +108,102 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = fals
     return plan;
 }
 
+std::vector<float> readWavStereo48k(const std::filesystem::path &path) {
+    File file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                          FILE_ATTRIBUTE_NORMAL, nullptr));
+    require(file.get() != INVALID_HANDLE_VALUE, "Cannot open FX input WAV");
+    LARGE_INTEGER size{};
+    require(GetFileSizeEx(file.get(), &size) && size.QuadPart >= 44 && size.QuadPart <= 256LL * 1024 * 1024,
+            "Invalid FX input WAV size");
+    std::vector<uint8_t> bytes(static_cast<size_t>(size.QuadPart));
+    DWORD readTotal = 0;
+    while (readTotal < bytes.size()) {
+        DWORD chunk = 0;
+        require(ReadFile(file.get(), bytes.data() + readTotal,
+                         static_cast<DWORD>(bytes.size() - readTotal), &chunk, nullptr) && chunk > 0,
+                "Failed reading FX input WAV");
+        readTotal += chunk;
+    }
+    auto u16 = [&](size_t off) -> uint16_t { return uint16_t(bytes[off]) | (uint16_t(bytes[off + 1]) << 8); };
+    auto u32 = [&](size_t off) -> uint32_t {
+        return uint32_t(bytes[off]) | (uint32_t(bytes[off + 1]) << 8) |
+               (uint32_t(bytes[off + 2]) << 16) | (uint32_t(bytes[off + 3]) << 24);
+    };
+    require(!memcmp(bytes.data(), "RIFF", 4) && !memcmp(bytes.data() + 8, "WAVE", 4), "Invalid WAV container");
+    const size_t riffEnd = std::min(bytes.size(), size_t(u32(4)) + 8);
+    uint16_t codec = 0, channels = 0, stride = 0, bits = 0;
+    uint32_t sr = 0;
+    size_t dataStart = 0, dataSize = 0;
+    for (size_t pos = 12; pos + 8 <= riffEnd;) {
+        const uint32_t chunkSize = u32(pos + 4);
+        const size_t body = pos + 8;
+        require(body + chunkSize <= riffEnd, "Corrupt WAV chunk");
+        if (!memcmp(bytes.data() + pos, "fmt ", 4)) {
+            require(chunkSize >= 16, "Invalid WAV fmt chunk");
+            codec = u16(body);
+            if (codec == 65534 && chunkSize >= 40) codec = u16(body + 24);
+            channels = u16(body + 2);
+            sr = u32(body + 4);
+            stride = u16(body + 12);
+            bits = u16(body + 14);
+        } else if (!memcmp(bytes.data() + pos, "data", 4)) {
+            dataStart = body;
+            dataSize = chunkSize;
+        }
+        pos = body + chunkSize + (chunkSize & 1u);
+    }
+    require(dataStart && dataSize && channels == 2 && sr == sampleRate &&
+            ((codec == 1 && (bits == 16 || bits == 24)) || (codec == 3 && bits == 32)) &&
+            stride == channels * bits / 8 && dataSize % stride == 0,
+            "Expected stereo 48 kHz 16/24-bit PCM or 32-bit float WAV");
+    const size_t frames = dataSize / stride;
+    require(frames > 0 && frames <= sampleRate * 600, "Invalid FX WAV duration");
+    std::vector<float> audio(frames * 2);
+    const size_t bps = bits / 8;
+    for (size_t i = 0; i < frames * 2; ++i) {
+        const size_t off = dataStart + i * bps;
+        if (codec == 3) {
+            float sample;
+            memcpy(&sample, bytes.data() + off, 4);
+            require(std::isfinite(sample), "Non-finite FX input sample");
+            audio[i] = sample;
+        } else if (bits == 16) {
+            const int16_t pcm = static_cast<int16_t>(u16(off));
+            audio[i] = pcm / 32768.0f;
+        } else {
+            int32_t pcm = int32_t(bytes[off]) | (int32_t(bytes[off + 1]) << 8) | (int32_t(bytes[off + 2]) << 16);
+            if (pcm & 0x800000) pcm |= ~0xffffff;
+            audio[i] = static_cast<float>(pcm / 8388608.0);
+        }
+    }
+    return audio;
+}
+
 RenderPlan parsePlan(const Json &j) {
     const auto &version = j.at("version");
+    const bool v6 = version == 6;
+    if (v6) {
+        require(j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
+                "Unsupported CLAP FX protocol");
+        const auto inputPath = textField(j.at("inputPath"));
+        const auto wavPath = std::filesystem::u8path(inputPath);
+        require(wavPath.is_absolute() && !_wcsicmp(wavPath.extension().c_str(), L".wav"),
+                "Expected absolute FX input WAV path");
+        auto inputAudio = readWavStereo48k(wavPath);
+        const uint32_t frames = static_cast<uint32_t>(inputAudio.size() / 2);
+        if (j.contains("frames")) {
+            require(integer(j.at("frames"), sampleRate * 600) == frames, "FX frame mismatch");
+        }
+        TrackPlan track{0.0, 0.0, true, {}, {}, {}, true, std::move(inputAudio), {}};
+        if (j.contains("params")) {
+            const auto &params = j.at("params");
+            require(params.is_object(), "Expected FX params object");
+            for (const auto &[key, val] : params.items()) {
+                track.paramSettings.push_back({key, number(val, 0, 1)});
+            }
+        }
+        return RenderPlan{frames, 0.0, {std::move(track)}, {}};
+    }
     const bool v5 = version == 5;
     const bool v4 = version == 4 || v5;
     require((version == 1 || version == 2 || version == 3 || v4) && j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
@@ -240,6 +334,8 @@ int main(int argc, char **argv) {
         } else if (argc == 2 && std::string(argv[1]) == "--probe-surge") {
             require(id == "org.surge-synth-team.surge-xt" && request.at("version") == 1, "Expected Surge XT probe");
             presets.push_back(openPreset(request.at("preset"), plan.tracks.front()));
+        } else if (request.at("version") == 6) {
+            if (request.contains("preset")) presets.push_back(openPreset(request.at("preset"), plan.tracks.front(), false));
         } else if (request.at("version") == 4 || request.at("version") == 5) {
             for (size_t i = 0; i < plan.tracks.size(); ++i) {
                 const auto &track = request.at("tracks").at(i);

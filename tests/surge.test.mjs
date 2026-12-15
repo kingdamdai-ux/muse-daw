@@ -386,3 +386,66 @@ test('register-clap adds a local patch, preserves Surge and tunes its lead by on
     assert.ok(ratio > 1.7 && ratio < 2.3, patchId + ' pitch ratio ' + ratio);
   }
 });
+
+test('Surge XT Effects.clap processes both CLAP and audio stems in HybridBackend with caching', { timeout: 120000 }, async t => {
+  const { surgeEffects } = await import('../tools/native/surge.mjs');
+  const { SessionStore } = await import('../mcp/session-store.mjs');
+  const { createToolHandler } = await import('../mcp/tools/index.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'muse-surge-fx-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const mapPath = join(dir, 'native-patch-map.json');
+  const entries = { ...await surgePatches(), ...await surgeEffects() };
+  await writeFile(mapPath, JSON.stringify({
+    version: 2,
+    patches: Object.entries(entries).map(([patchId, settings]) => ({ patchId, ...settings })),
+  }));
+  const backend = new HybridBackend({ mapPath });
+  t.after(() => backend.dispose());
+  const call = createToolHandler(new SessionStore(), backend);
+
+  const { sounds } = await call('catalog_search_sounds', { kind: 'effect' });
+  assert.equal(sounds[0].patchId, 'surge-xt-fx');
+
+  // Create a short 1 kHz burst WAV for an audio track processed by Surge XT Effects.
+  const burstPath = join(dir, 'burst.wav');
+  const frames = 24000;
+  const wav = Buffer.alloc(44 + frames * 4);
+  wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22);
+  wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(192000, 28);
+  wav.writeUInt16LE(4, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(frames * 4, 40);
+  for (let i = 0; i < 6000; i++) {
+    const s = Math.round(0.35 * Math.sin(2 * Math.PI * 1000 * i / 48000) * 32767);
+    wav.writeInt16LE(s, 44 + i * 4);
+    wav.writeInt16LE(s, 46 + i * 4);
+  }
+  await writeFile(burstPath, wav);
+
+  await call('project_manage', { action: 'create', title: 'Surge FX Mix' });
+  await call('arrangement_set_structure', { totalBars: 2, initialBpm: 120 });
+  const { trackId: leadId } = await call('track_configure', { action: 'add', name: 'Pluck', instrument: { patchId: 'synth-pluck' } });
+  await call('clip_write', { trackId: leadId, startBar: 1, endBar: 1, notes: [{ tick: 0, duration: 960, pitch: 64, velocity: 100 }] });
+  const { trackId: audioId } = await call('track_configure', { action: 'add', kind: 'audio', name: 'Hit' });
+  await call('audio_clip_write', { trackId: audioId, path: burstPath, startBar: 1 });
+
+  let dry;
+  try {
+    dry = await call('audio_analyze_mix', { startBar: 2, endBar: 2, includeStems: false });
+  } catch (error) {
+    if (process.env.CI_REQUIRE_BROWSER === '1' || !error.message.startsWith('Chromium is unavailable.')) throw error;
+    return t.skip(error.message);
+  }
+  const fx = [{ id: 'delay', type: 'clap-fx', preset: 'surge-xt-fx', enabled: true,
+    params: { 'Output Mix': 0.85, 'Delay Time Left': 0.65, 'Delay Time Right': 0.7 } }];
+  await call('mixer_set_channel', { trackId: leadId, inserts: fx });
+  await call('mixer_set_channel', { trackId: audioId, inserts: fx });
+  const wet = await call('audio_analyze_mix', { startBar: 2, endBar: 2, includeStems: true });
+  assert.ok(wet.master.integratedLufs > dry.master.integratedLufs + 6,
+    `Surge XT Delay tail should carry audible audio into bar 2: dry=${dry.master.integratedLufs}, wet=${wet.master.integratedLufs}`);
+  assert.equal(wet.stems.length, 2);
+
+  const runsBefore = backend.cacheStats().hostRuns;
+  await call('audio_export', { outputPath: join(dir, 'mix.wav'), format: 'wav24_48k' });
+  assert.equal(backend.cacheStats().hostRuns, runsBefore);
+});

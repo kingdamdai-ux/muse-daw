@@ -1,10 +1,12 @@
 import { AudioBackendAdapter, PatchResolver } from './backend-interface.mjs';
-import { ClapStemCache } from './stem-cache.mjs';
+import { ClapStemCache, fxStemKey } from './stem-cache.mjs';
 import { ClapBackend } from './clap.mjs';
 import { WebHeadlessBackend } from './web-headless.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 export class HybridPatchResolver extends PatchResolver {
   constructor(native) {
@@ -32,7 +34,7 @@ export class HybridPatchResolver extends PatchResolver {
 
   async resolve(instrument) {
     const registered = await this.registered();
-    return registered.some(p => p.patchId === instrument.patchId)
+    return registered.some(p => p.kind !== 'effect' && p.patchId === instrument.patchId)
       ? this.native.resolve(instrument) : super.resolve(instrument);
   }
 }
@@ -41,6 +43,7 @@ export class HybridBackend extends AudioBackendAdapter {
   #clap;
   #cache;
   #web = new WebHeadlessBackend();
+  #webDryFrames = new Map();
 
   constructor(options = {}) {
     const clap = new ClapBackend({ timeoutMs: 180000, ...options });
@@ -53,24 +56,100 @@ export class HybridBackend extends AudioBackendAdapter {
 
   cacheStats() { return this.#cache.stats(); }
 
-  async withStems(project, consume, outputPath) {
-    const registered = new Set((await this.patchResolver.registered()).map(s => s.patchId));
-    const tracks = project.tracks.filter(t => !t.channel.mute && t.kind === 'instrument' &&
+  async #renderWebDryStem(project, track, dir, assetPaths) {
+    const { automation: _a, ...trackBase } = track;
+    const dryTrack = {
+      ...trackBase,
+      outputBusId: 'master',
+      channel: { gainDb: 0, pan: 0, mute: false, solo: false },
+    };
+    const key = createHash('sha256').update(JSON.stringify({
+      kind: 'web-dry', track: dryTrack, transport: project.transport,
+      assets: Object.fromEntries((track.clips ?? []).flatMap(c => c.audioAssetId && project.assets?.[c.audioAssetId]
+        ? [[c.audioAssetId, project.assets[c.audioAssetId]]] : [])),
+    })).digest('hex');
+    const path = join(dir, 'web-dry-' + randomUUID() + '.wav');
+    const cachedFrames = this.#webDryFrames.get(key);
+    if (cachedFrames && await this.#cache.acquire(key, path, { frames: cachedFrames, sampleRate: 48000 })) {
+      return { key, trackId: track.id, name: track.name, role: track.role ?? track.kind, path, frames: cachedFrames };
+    }
+    const dryProject = {
+      ...project,
+      tracks: [dryTrack],
+      buses: [],
+      master: { gainDb: 0 },
+    };
+    const { bytes } = await this.#web.renderExport({
+      project: dryProject, assetPaths, outputPath: path, format: 'wav24_48k',
+      startBar: 1, endBar: project.transport.totalBars,
+    });
+    const frames = (bytes - 44) / 6;
+    await this.#cache.put(key, path, { frames, sampleRate: 48000 });
+    this.#webDryFrames.set(key, frames);
+    return { key, trackId: track.id, name: track.name, role: track.role ?? track.kind, path, frames };
+  }
+
+  async withStems(project, consume, outputPath, assetPaths) {
+    const registered = new Set((await this.patchResolver.registered())
+      .filter(s => s.kind !== 'effect').map(s => s.patchId));
+    const clapTracks = project.tracks.filter(t => !t.channel.mute && t.kind === 'instrument' &&
       registered.has(t.instrument.patchId));
-    if (!tracks.length) return consume([]);
-    if (tracks.length > 32 || new Set(tracks.map(t => t.id)).size !== tracks.length) {
+    const fxTracks = project.tracks.filter(t => !t.channel.mute &&
+      t.channel.inserts?.some(insert => insert.enabled && insert.type === 'clap-fx'));
+    if (!clapTracks.length && !fxTracks.length) return consume([]);
+    if (clapTracks.length > 32 || new Set(clapTracks.map(t => t.id)).size !== clapTracks.length) {
       throw new Error('Expected up to 32 unique CLAP tracks');
     }
-    const groups = await this.patchResolver.native.groupTracks(tracks);
-    return this.#clap.withDryStems(project, groups, consume, outputPath, this.#cache);
+    const dir = await mkdtemp(join(tmpdir(), 'muse-hybrid-'));
+    try {
+      const stemMap = new Map();
+      if (clapTracks.length) {
+        const groups = await this.patchResolver.native.groupTracks(clapTracks);
+        for (const stem of await this.#clap.renderDryStems(project, groups, dir, outputPath, this.#cache)) {
+          stemMap.set(stem.trackId, stem);
+        }
+      }
+      if (fxTracks.length) {
+        const host = await this.#clap.hostFingerprint();
+        for (const track of fxTracks) {
+          let stem = stemMap.get(track.id) ?? await this.#renderWebDryStem(project, track, dir, assetPaths);
+          const frames = stem.frames ?? ((await stat(stem.path)).size - 44) / 6;
+          const plan = { frames, sampleRate: 48000 };
+          for (const effect of track.channel.inserts) {
+            if (!effect.enabled || effect.type !== 'clap-fx') continue;
+            const fxPlugin = await this.patchResolver.native.resolveFx(effect);
+            if (!fxPlugin) throw new Error('Unregistered CLAP effect preset: ' + effect.preset);
+            if (outputPath !== undefined) await this.patchResolver.native.checkOutputPath(outputPath, fxPlugin.path);
+            const params = effect.params ?? {};
+            for (const name of Object.keys(params)) {
+              if (!Object.hasOwn(fxPlugin.parameters ?? {}, name)) {
+                throw new Error('Unknown CLAP FX parameter: ' + name);
+              }
+            }
+            const key = fxStemKey(host, fxPlugin, stem.key, params);
+            const path = join(dir, 'fx-' + randomUUID() + '.wav');
+            if (!await this.#cache.acquire(key, path, plan)) {
+              this.#cache.hostStarted();
+              await this.#clap.renderAudioFx({ plugin: fxPlugin, inputPath: stem.path, outputPath: path, frames, params });
+              await this.#cache.put(key, path, plan);
+            }
+            stem = { ...stem, key, path, frames };
+          }
+          stemMap.set(track.id, stem);
+        }
+      }
+      return await consume(project.tracks.flatMap(t => stemMap.has(t.id) ? [stemMap.get(t.id)] : []));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   analyzeMix(options) {
     return this.withStems(options.project, stems =>
-      this.#web.withStems(stems, externalStems => this.#web.analyzeMix({ ...options, externalStems })));
+      this.#web.withStems(stems, externalStems => this.#web.analyzeMix({ ...options, externalStems })), undefined, options.assetPaths);
   }
 
-  async previewStems(project, base) {
+  async previewStems(project, base, assetPaths) {
     const disconnected = null;
     if (base.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)) return disconnected;
     try {
@@ -94,12 +173,12 @@ export class HybridBackend extends AudioBackendAdapter {
         urls.push([trackId, url]);
       }
       return Object.fromEntries(urls);
-    });
+    }, undefined, assetPaths);
   }
 
   renderExport(options) {
     return this.withStems(options.project, stems =>
-      this.#web.withStems(stems, externalStems => this.#web.renderExport({ ...options, externalStems })), options.outputPath);
+      this.#web.withStems(stems, externalStems => this.#web.renderExport({ ...options, externalStems })), options.outputPath, options.assetPaths);
   }
 
   async dispose() {

@@ -19,8 +19,19 @@ export function inspectPlugin(pluginPath, pluginId, presetPath) {
   });
 }
 
-export async function parametersFor(plugin) {
+export async function parametersFor(plugin, kind = plugin.kind) {
   const info = await inspectPlugin(plugin.path, plugin.pluginId, plugin.preset?.path);
+  if (kind === 'effect') {
+    if (!info.effectCompatible || !info.stereoInput || !info.stereoOutput) {
+      throw new Error('Unsupported CLAP effect audio ports');
+    }
+    const counts = new Map();
+    for (const p of info.params ?? []) counts.set(p.name, (counts.get(p.name) ?? 0) + 1);
+    return Object.fromEntries((info.params ?? []).map(p => {
+      const key = (counts.get(p.name) ?? 0) > 1 && p.module ? `${p.module}/${p.name}` : p.name;
+      return [key, { min: 0, max: 1, default: p.default, label: p.name, ...(p.stepped && { stepped: true }) }];
+    }));
+  }
   if (!info.compatible || !info.stereoOutput || !info.clapInput) throw new Error('Unsupported CLAP audio or note ports');
   return Object.fromEntries(info.macros.filter(m => m.assigned).map(m =>
     [m.key, { min: 0, max: 1, default: m.default, label: m.label }]));
@@ -35,14 +46,22 @@ async function register(options) {
   const path = resolve(options.plugin);
   const { plugins } = await inspectPlugin(path);
   if (options.list) return plugins;
-  const pluginId = options['plugin-id'] ?? (plugins.length === 1 && plugins[0].id);
+  const requestedKind = options.kind;
+  if (requestedKind !== undefined && !['instrument', 'effect'].includes(requestedKind)) {
+    throw new Error('Expected --kind instrument or effect');
+  }
+  const byKind = plugins.filter(p => (p.features ?? []).includes(requestedKind === 'effect' ? 'audio-effect' : 'instrument'));
+  const pluginId = options['plugin-id'] ?? (plugins.length === 1 ? plugins[0].id : byKind.length === 1 && byKind[0].id);
   if (!plugins.some(p => p.id === pluginId)) throw new Error('Select a valid --plugin-id from --list');
   const patchId = options['patch-id'];
   const { name, category } = options;
   if (!patchId || !name || !category) throw new Error('Expected --patch-id, --name and --category');
   const entry = { patchId, name, category, pluginId, ...await fingerprint(path) };
   if (options.preset) entry.preset = await fingerprint(resolve(options.preset));
-  entry.parameters = await parametersFor(entry);
+  const probe = requestedKind ? null : await inspectPlugin(entry.path, entry.pluginId, entry.preset?.path);
+  const kind = requestedKind ?? (!probe.compatible && probe.effectCompatible ? 'effect' : 'instrument');
+  if (kind === 'effect') entry.kind = 'effect';
+  entry.parameters = await parametersFor(entry, kind);
 
   const file = options.map ? resolve(options.map) : join(process.env.LOCALAPPDATA, 'muse-daw', 'native-patch-map.json');
   if (!file.toLowerCase().endsWith('.json')) throw new Error('Expected a JSON map');
@@ -74,7 +93,7 @@ async function register(options) {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const fields = ['plugin', 'plugin-id', 'patch-id', 'name', 'category', 'preset', 'map'];
+  const fields = ['plugin', 'plugin-id', 'patch-id', 'name', 'category', 'preset', 'map', 'kind'];
   const { values } = parseArgs({ options: { list: { type: 'boolean' },
     ...Object.fromEntries(fields.map(key => [key, { type: 'string' }])) } });
   console.log(JSON.stringify(await register(values), null, 2));
