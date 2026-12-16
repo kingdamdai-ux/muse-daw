@@ -201,3 +201,41 @@ test('warp keeps pitch independent of duration and follows source BPM', () => {
     assert.throws(() => session.writeAudioClip({ ...args, ...invalid }));
   }
 });
+
+test('MIDI import round-trips meter, notes and CC then repeats four bars as one undoable transform', async t => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { encodeMidi } = await import('../mcp/tools/midi.mjs');
+  const { SessionStore } = await import('../mcp/session-store.mjs');
+  const { createToolHandler } = await import('../mcp/tools/index.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'muse-smf-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'test.mid');
+  const source = makeSession();
+  source.setArrangementStructure({ initialBpm: 120, timeSignatures: [{ bar: 2, numerator: 3, denominator: 4 }] });
+  const range = { trackId, startBar: 1, endBar: 4 };
+  source.writeClipNotes({ ...range, notes: [{ ...note, tick: 245, duration: 500 }],
+    controllers: { cc64: [{ tick: 2, value: 127 }], pitch: [{ tick: 300, value: 8000 }] } });
+  await writeFile(path, encodeMidi(source.getProject()));
+  const store = new SessionStore();
+  const call = createToolHandler(store, {});
+  const { trackIds: [id], importedNotes, totalBars } = await call('midi_import', { path, importTransport: true });
+  assert.equal(importedNotes, 1);
+  assert.equal(totalBars, 4);
+  const session = store.session;
+  assert.deepEqual(session.readClipNotes({ ...range, trackId: id }), source.readClipNotes(range));
+  assert.deepEqual(session.getProject().transport.timeSignatures, source.getProject().transport.timeSignatures);
+  session.setArrangementStructure({ totalBars: 12 });
+  const before = session.getProject();
+  await call('project_batch_edit', { operations: [{ tool: 'clip_transform', arguments: {
+    ...range, trackId: id, targetStartBar: 5, repeatCount: 2, transposeSemitones: 5, quantizeGridBeats: 0.25 } }] });
+  const copies = session.readClipNotes({ trackId: id, startBar: 5, endBar: 12 });
+  assert.deepEqual(copies.notes.map(n => [n.pitch, n.tick]), [[69,12720],[69,24240]]);
+  assert.equal(copies.controllers.pitch.points.length, 2);
+  session.undo();
+  assert.deepEqual(session.getProject(), before);
+  await writeFile(path, 'invalid');
+  await assert.rejects(call('midi_import', { path }));
+  assert.deepEqual(session.getProject(), before);
+});

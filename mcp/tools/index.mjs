@@ -3,7 +3,7 @@ import { previewAssets } from '../audio-files.mjs';
 import { compareMixToReference } from '../reference-compare.mjs';
 import { writeFile } from 'node:fs/promises';
 import { validateSchema } from '../../src/core/schema-v2.js';
-import { encodeMidi } from './midi.mjs';
+import { encodeMidi, importMidi } from './midi.mjs';
 import { editingTools, toolSchemas } from './schemas.mjs';
 
 export { toolSchemas };
@@ -70,6 +70,7 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
     project_manage: args => store.manage(args),
     project_get_overview: args => store.session.getOverview(args),
     catalog_search_sounds: async args => ({ sounds: await backend.patchResolver.search(args) }),
+    midi_import: args => importMidi(store.session, args),
     clip_read: args => store.session.readClipNotes(args),
     project_batch_edit: ({ operations }) => ({
       results: store.session.applyBatch(operations.map(op => op.tool

@@ -347,7 +347,142 @@ function summarizeBars(clips, measures){
   return summary;
 }
 
+/** The bar range is inclusive. Returned ticks are absolute project ticks. */
+function readNotes(project, { trackId, startBar, endBar }){
+  const track = findTrack(project, trackId);
+  const range = clipRange(measureMap(project), startBar, endBar);
+  const notes = [];
+  const lanes = new Map();
+  for (const clip of track.clips){
+    for (const note of clip.notes ?? []){
+      const tick = clip.startTick + note.tick;
+      if (overlaps(tick, note.duration, range)) notes.push({ ...note, tick });
+    }
+    for (const [key, lane] of Object.entries(clip.controllers ?? {})){
+      const points = lane.points.map(point => ({ ...point, tick: clip.startTick + point.tick }))
+        .filter(point => inRange(point.tick, range));
+      if (points.length) lanes.set(key, (lanes.get(key) ?? []).concat(points));
+    }
+  }
+  return {
+    notes: notes.sort(byTick),
+    controllers: Object.fromEntries([...lanes].map(([key, points]) => [key, { points: points.sort(byTick) }])),
+  };
+}
+
+function importMidiData(project, { parsed, targetTrackId, startBar = 1, mode = 'append_tracks',
+  importTransport = false, importHarmony = false, transposeSemitones = 0 }){
+  if (!parsed.tracks.length) throw new Error('MIDI contains no notes or controllers');
+  if (!Number.isInteger(startBar) || startBar < 1 || startBar > 4096) throw new RangeError('Invalid startBar');
+  if (!targetTrackId && mode !== 'append_tracks') throw new Error('Specify targetTrackId for merge or replace_range');
+  const transport = project.transport;
+  if (importTransport && !targetTrackId){
+    const [tempo] = parsed.tempos;
+    if (tempo?.tick === 0) transport.initialBpm = tempo.bpm;
+    transport.tempoMap = parsed.tempos.filter(t => t.tick > 0).map(t => ({ ...t, curve: 'step' }));
+    let [beats, unit] = transport.initialTimeSignature;
+    let tick = 0, bar = 1;
+    transport.timeSignatures = [];
+    for (const meter of parsed.timeSignatures){
+      const span = (meter.tick - tick) / (beats * transport.ppqn * 4 / unit);
+      if (!Number.isInteger(span)) throw new RangeError('MIDI meter change must start a bar');
+      bar += span;
+      tick = meter.tick;
+      beats = meter.numerator;
+      unit = meter.denominator;
+      if (bar === 1) transport.initialTimeSignature = [beats, unit];
+      else transport.timeSignatures.push({ bar, numerator: beats, denominator: unit });
+    }
+  }
+  const measures = measureMap({ transport: { ...transport, totalBars: 4096 } });
+  const offset = measures[startBar - 1].tick;
+  const endBar = measures.findIndex(m => m.tick >= offset + parsed.durationTicks);
+  if (endBar < startBar) throw new RangeError('MIDI exceeds 4096 bars');
+  transport.totalBars = Math.max(transport.totalBars, endBar);
+  if (importHarmony && parsed.keys.length){
+    project.harmony.modulations = [];
+    for (const { tick, root, scale } of parsed.keys){
+      const bar = midiTimelinePoint(measures, tick + offset);
+      if (bar === 1) project.harmony.initialKey = { root, scale };
+      else project.harmony.modulations.push({ bar, root, scale });
+    }
+  }
+  const trackIds = [];
+  let importedNotes = 0;
+  const groups = targetTrackId ? [parsed.tracks] : parsed.tracks.map(t => [t]);
+  for (const group of groups){
+    const { name, kind, patchId, role } = group[0];
+    const trackId = targetTrackId ?? configureTrack(project, {
+      action: 'add', name, kind, role, instrument: { patchId },
+    });
+    if (findTrack(project, trackId).kind === 'audio') throw new Error('MIDI requires a note track');
+    const notes = [], controllers = {};
+    for (const source of group){
+      for (const note of source.notes){
+        const pitch = note.pitch + (source.channel === 9 ? 0 : transposeSemitones);
+        notes.push({ ...note, tick: offset + note.tick, pitch: Math.min(127, Math.max(0, pitch)) });
+      }
+      for (const [key, lane] of Object.entries(source.controllers)){
+        for (const p of lane.points) (controllers[key] ??= []).push({ ...p, tick: offset + p.tick });
+      }
+    }
+    writeClipNotes(project, { trackId, startBar, endBar, notes, controllers,
+      mode: mode === 'append_tracks' ? 'merge' : mode });
+    trackIds.push(trackId);
+    importedNotes += notes.length;
+  }
+  return { trackIds, importedNotes, totalBars: transport.totalBars };
+}
+
+function transformClips(project, { trackId, startBar, endBar, targetStartBar = startBar, repeatCount = 1,
+  mode = 'replace_range', transposeSemitones = 0, velocityScale = 1, velocityOffset = 0,
+  quantizeGridBeats, quantizeStrength = 1 }){
+  const track = findTrack(project, trackId);
+  const measures = measureMap(project);
+  const range = clipRange(measures, startBar, endBar);
+  const span = endBar - startBar + 1;
+  if (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 64 ||
+      targetStartBar + span * repeatCount - 1 > project.transport.totalBars) throw new RangeError('Invalid repeat count or destination range');
+  if (!['merge', 'replace_range'].includes(mode)) throw new Error('Invalid transform mode');
+  if (!(quantizeStrength >= 0 && quantizeStrength <= 1)) throw new RangeError('Invalid quantize strength');
+  const source = readNotes(project, { trackId, startBar, endBar });
+  const audio = track.clips.filter(c => c.audioAssetId && !c.notes && inRange(c.startTick, range));
+  const notes = source.notes.filter(n => inRange(n.tick, range)).map(n => {
+    const pitch = n.pitch + transposeSemitones;
+    if (pitch < 0 || pitch > 127) throw new RangeError('Transposed pitch outside MIDI range');
+    const velocity = Math.max(1, Math.min(127, Math.round(n.velocity * velocityScale + velocityOffset)));
+    let tick = n.tick;
+    if (quantizeGridBeats !== undefined){
+      const bar = measures[midiTimelinePoint(measures, tick) - 1];
+      const grid = durationTicks(quantizeGridBeats, bar.beatTicks);
+      const nearest = bar.tick + Math.round((tick - bar.tick) / grid) * grid;
+      tick = Math.min(range.end - 1, Math.round(tick + (nearest - tick) * quantizeStrength));
+    }
+    return { ...n, pitch, velocity, tick };
+  });
+  for (let i = 0; i < repeatCount; i++){
+    const first = targetStartBar + i * span;
+    const dest = clipRange(measures, first, first + span - 1);
+    const shift = dest.start - range.start;
+    if (mode === 'replace_range'){
+      track.clips = track.clips.filter(c => !c.audioAssetId || c.notes || !overlaps(c.startTick, c.durationTicks, dest));
+    }
+    const shifted = p => ({ ...p, tick: p.tick + shift });
+    const controllers = Object.fromEntries(Object.entries(source.controllers).map(([k, lane]) => [k, lane.points.map(shifted)]));
+    if (notes.some(n => n.tick + shift + n.duration > measures.at(-1).tick)) throw new RangeError('Note exceeds arrangement');
+    writeClipNotes(project, { trackId, startBar: first, endBar: first + span - 1, mode, notes: notes.map(shifted), controllers });
+    for (const clip of audio){
+      const copy = { ...clip, id: nextId(trackId + '-clip', new Set(track.clips.map(c => c.id))), startTick: clip.startTick + shift };
+      if (copy.startTick + copy.durationTicks > measures.at(-1).tick) throw new RangeError('Audio exceeds arrangement');
+      if (transposeSemitones) copy.pitchCents = (clip.pitchCents ?? 0) + 100 * transposeSemitones;
+      track.clips.push(copy);
+    }
+  }
+  track.clips.sort((a, b) => a.startTick - b.startTick);
+}
+
 const editors = {
+  importMidiData, transformClips,
   setArrangementStructure, configureTrack, configureBus, setChannelStrip, setMasterChain,
   writeClipNotes, writeAudioClip, writeAutomation,
 };
@@ -380,28 +515,9 @@ export class ProjectSession {
     });
   }
 
-  /** The bar range is inclusive. Returned ticks are absolute project ticks. */
-  readClipNotes({ trackId, startBar, endBar }){
-    const track = findTrack(this.#project, trackId);
-    const range = clipRange(measureMap(this.#project), startBar, endBar);
-    const notes = [];
-    const lanes = new Map();
-    for (const clip of track.clips){
-      for (const note of clip.notes ?? []){
-        const tick = clip.startTick + note.tick;
-        if (overlaps(tick, note.duration, range)) notes.push({ ...note, tick });
-      }
-      for (const [key, lane] of Object.entries(clip.controllers ?? {})){
-        const points = lane.points.map(point => ({ ...point, tick: clip.startTick + point.tick }))
-          .filter(point => inRange(point.tick, range));
-        if (points.length) lanes.set(key, (lanes.get(key) ?? []).concat(points));
-      }
-    }
-    return {
-      notes: notes.sort(byTick),
-      controllers: Object.fromEntries([...lanes].map(([key, points]) => [key, { points: points.sort(byTick) }])),
-    };
-  }
+  readClipNotes(params){ return readNotes(this.#project, params); }
+  importMidiData(params){ return this.#edit('importMidiData', params); }
+  transformClips(params){ return this.#edit('transformClips', params); }
 
   setArrangementStructure(params){ return this.#edit('setArrangementStructure', params); }
   configureTrack(params){ return this.#edit('configureTrack', params); }

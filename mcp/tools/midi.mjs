@@ -1,5 +1,19 @@
+import { open } from 'node:fs/promises';
+import { parseSmfBytes } from '../../src/core/midi-smf.js';
 import { barBeatToTick } from '../../src/core/commands.js';
 import { tempoAtTick } from '../../src/core/timeline.js';
+
+export async function importMidi(session, { path, ...options }) {
+  const file = await open(path, 'r');
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > 4 * 1024 * 1024) throw new Error('Expected MIDI file up to 4 MiB');
+    const parsed = parseSmfBytes(await file.readFile());
+    return session.importMidiData({ parsed, ...options });
+  } finally {
+    await file.close();
+  }
+}
 
 function vlq(ticks) {
   if (!Number.isInteger(ticks) || ticks < 0 || ticks > 0x0fffffff) {

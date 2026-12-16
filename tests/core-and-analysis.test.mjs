@@ -216,3 +216,22 @@ test('note probability is deterministic, uniform and bounded', async () => {
   const count = run(0).filter(Boolean).length;
   assert.ok(count >= 450 && count <= 550, String(count));
 });
+
+test('SMF format 1 scales 480 PPQN, running status, FIFO notes and GM metadata', async () => {
+  const { parseSmfBytes } = await import('../src/core/midi-smf.js');
+  const track = data => [77,84,114,107,0,0,0,data.length + 4,...data,0,255,47,0];
+  const bytes = Uint8Array.from([77,84,104,100,0,0,0,6,0,1,0,2,1,224,
+    ...track([0,255,81,3,7,161,32,0,255,89,2,255,1,143,0,255,88,4,3,2,24,8]),
+    ...track([0,153,36,110,120,36,85,120,36,0,120,36,0,0,185,64,127,0,233,0,64])]);
+  const { tracks: [kit], timeSignatures, tempos, keys } = parseSmfBytes(bytes);
+  assert.equal(kit.patchId, 'sfz-acoustic-kit');
+  assert.deepEqual(kit.notes.map(n => [n.tick, n.duration]), [[0,480],[240,480]]);
+  assert.deepEqual(kit.controllers.cc64.points, [{ tick: 720, value: 127 }]);
+  assert.equal(kit.controllers.pitch.points[0].value, 8192);
+  assert.deepEqual(timeSignatures, [{ tick: 3840, numerator: 3, denominator: 4 }]);
+  assert.equal(tempos[0].bpm, 120);
+  assert.deepEqual(keys[0], { tick: 0, root: 2, scale: 'minor' });
+  assert.throws(() => parseSmfBytes(bytes.slice(0, -1)));
+  bytes[12] = 255;
+  assert.throws(() => parseSmfBytes(bytes), /SMPTE/);
+});

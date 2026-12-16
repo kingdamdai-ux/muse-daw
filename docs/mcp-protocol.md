@@ -84,6 +84,8 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 |---|---|---|
 | `audio_analyze_mix` | `startBar?`, `endBar?`, `includeStems?: boolean`, `includeMasking?: boolean`, `includeSections?: boolean` | マスターとステムの音響指標を返し、指定時は帯域が重なる区間も報告 |
 | `audio_ab_compare` | `baselineSnapshotId`, `startBar?`, `endBar?` | スナップショット時点の音響計測値と現在値の差分（LUFS変化、帯域別エネルギー差、ダイナミクス変化）を返却 |
+| `midi_import` | `path`, `targetTrackId?`, `startBar?`, `mode?`, `importTransport?`, `importHarmony?`, `transposeSemitones?` | Format 0/1（4 MiB 以下）を960 PPQNに変換。既定は append_tracks。対象指定時は merge または replace_range。拍子変更は小節境界に対応 |
+| `clip_transform` | `trackId`, `startBar`, `endBar`, `targetStartBar?`, `repeatCount?`, `mode?`, `transposeSemitones?`, `velocityScale?`, `velocityOffset?`, `quantizeGridBeats?`, `quantizeStrength?` | MIDI・CC・音声を1〜64回複製・変換。バッチ対応 |
 | `audio_auto_master` | `targetLufs?`, `ceilingDbtp?`, `referencePath?`, `toneMatchStrength?`, `sideHighpassHz?`, `startBar?`, `endBar?` | web/hybrid のマスター設定を最大5回の測定で調整 |
 | `audio_compare_reference` | `referencePath`, `startBar?`, `endBar?`, `maxSeconds?` | ローカル WAV/FLAC 基準音源を保存せずに解析し、LUFS 正規化後の 7 帯域スペクトル差分・LRA 差・Crest 差・低域サイド／位相相関差を返却 |
 | `audio_clip_write` | `trackId`, `path`, `startBar`, `beat?`, `assetId?`, `durationBeats?`, `audioOffsetSec?`, `reverse?`, `pitchCents?`, `pan?`, `gainDb?`, `fadeInSec?`, `fadeOutSec?`, `mode?` | web/hybrid の audio トラックに WAV/FLAC を配置 |
