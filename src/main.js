@@ -486,7 +486,7 @@ function refreshLiveRoute(){
     await Promise.all([
       ...Array.from(prepared.instrumentPatches.values(), patch => patch.prepareContext?.(context)),
       [...prepared.routeSidechains.values()].some(s => s.mode === 'audio' || s.maxFreqHz) ||
-      prepared.masterEffects.length || prepared.fdnReverb || prepared.trackEffects.size || prepared.busEffects.size ? loadRouteEffects(context) : undefined,
+      prepared.auxRoutes.some(a => a.effects.length) || prepared.masterEffects.length || prepared.fdnReverb || prepared.trackEffects.size || prepared.busEffects.size ? loadRouteEffects(context) : undefined,
     ]);
     if (liveRoute !== request) return false;
     graph.setRouteAudio(prepared);
@@ -6657,6 +6657,9 @@ function pitchedSnapshot(track){
   });
   return { notes: notes, velocities: velocities,
            ...(track.noteProbabilities && { noteProbabilities: { ...track.noteProbabilities } }),
+           ...(track.routeSends && { routeSends: clone(track.routeSends) }),
+           ...(track.auxPreFader && { auxPreFader: true }),
+           ...(track.routeInserts && { routeInserts: clone(track.routeInserts) }),
            ...(track.noteArticulations && { noteArticulations: { ...track.noteArticulations } }),
            ...(track.routeArticulation !== undefined && { routeArticulation: track.routeArticulation }),
            ...(track.noteDetunes && { noteDetunes: { ...track.noteDetunes } }),
@@ -6716,6 +6719,7 @@ function projectSnapshot(project = state, clone = structuredClone){
     mastering: clone(project.mastering),
     ...(project.masterInserts && { masterInserts: clone(project.masterInserts) }),
     ...(project.masterEq && { masterEq: clone(project.masterEq) }),
+    ...(project.routeAux && { routeAux: clone(project.routeAux) }),
     ...(project.masterAutomation && { masterAutomation: clone(project.masterAutomation) }),
     ...(project.delayPingPong !== undefined && { delayPingPong: project.delayPingPong }),
     ...(project.busEq && { busEq: clone(project.busEq) }),
@@ -8033,6 +8037,10 @@ function validMidiAutomation(track){
 function validAutomation(curves, keys = AUTOMATION_KEYS){
   return curves && typeof curves === 'object' && !Array.isArray(curves) &&
     Object.entries(curves).every(function([key, points]){
+      if (/^(?:fx:|eq:|macro[1-8]$)/.test(key)){
+        return Array.isArray(points) && points.every(p => Number.isFinite(p.tick) && p.tick >= 0 &&
+          Number.isFinite(p.value) && ['step', 'linear', 'bezier'].includes(p.interpolation));
+      }
       return keys.includes(key) && Array.isArray(points) &&
         points.length > 0 && points.length <= MAX_TICKS &&
         points.every(function(point, index){
@@ -8584,6 +8592,7 @@ function stopPreviewStem(track, time = 0){
 }
 
 function schedulePreviewStems(tick, time, end, tracks){
+  if (graph.auxPreviews.length) tracks = [...tracks, ...graph.auxPreviews];
   for (const [track, playback] of previewPlayback){
     if (!tracks.includes(track) || track.frozen || playback.next !== tick || playback.end !== end) {
       stopPreviewStem(track, time);
@@ -8609,9 +8618,13 @@ async function syncBrowserPreview({ project, play, seekBar, externalStemUrls }){
     const request = ++projectLoadRequest;
     const imported = await prepareImportedProject(project);
     await loadExternalStems(project, imported.tracks, externalStemUrls);
+    const aux = (project.buses ?? []).filter(b => b.kind === 'aux').map(b => ({ id: '@aux:' + b.id }));
+    await loadExternalStems({ tracks: aux }, aux, externalStemUrls);
     if (request !== projectLoadRequest) return;
     if (playing) stopPlay();
     applyImportedProject(imported);
+    state.auxBuffers = new Map(aux.filter(a => a.externalStemBuffer).map(a => [a.id, a.externalStemBuffer]));
+    liveRoute = null;
     for (const track of state.tracks) {
       if (track.externalStemBuffer) previewNotes.set(track, previewScore(track));
     }

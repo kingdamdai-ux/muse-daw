@@ -1,5 +1,5 @@
 import { V2_PPQN } from './constants.js';
-import { validateEffectSettings } from './effect-params.js';
+import { validateEffectSettings, effectParameterRanges } from './effect-params.js';
 import { projectV2Rules } from './schema-v2-rules.js';
 
 export const PROJECT_V2_SCHEMA = 'muse-daw.project/v2';
@@ -130,8 +130,22 @@ export function validateProjectV2(doc){
   }
   for (const target of [...doc.tracks, ...doc.buses ?? [], doc.master]){
     for (const [key, lane] of Object.entries(target.automation ?? {})){
+      if (key.startsWith('eq:')){
+        const [, index, field] = /^eq:([0-7]):(freqHz|gainDb|q)$/.exec(key) ?? [];
+        const [min, max] = { freqHz: [20, 20000], gainDb: [-24, 24], q: [0.1, 24] }[field] ?? [];
+        if (!(target.channel ?? target).eq?.bands[index] || lane.points.some(p => p.value < min || p.value > max)){
+          throw new RangeError('Invalid EQ lane: ' + key);
+        }
+        continue;
+      }
       if (!key.startsWith('fx:')) continue;
       const inserts = (target.channel ?? target).inserts ?? [];
+      const effect = inserts.find(fx => key.startsWith('fx:' + fx.id + ':'));
+      const control = effect && effectParameterRanges(effect.type).find(p => key === 'fx:' + effect.id + ':' + p.name);
+      if (control){
+        if (lane.points.some(p => p.value < control.min || p.value > control.max)) throw new RangeError('Invalid FX value: ' + key);
+        continue;
+      }
       if (!inserts.some(fx => fx.type === 'clap-fx' && key.startsWith('fx:' + fx.id + ':') &&
           key.length > fx.id.length + 4)) throw new Error('Invalid FX lane: ' + key);
       if (lane.points.some(({ value }) => !Number.isFinite(value) || value < 0 || value > 1)){

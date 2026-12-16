@@ -475,4 +475,20 @@ test('Surge XT Effects.clap processes both CLAP and audio stems in HybridBackend
     assert.deepEqual((await analyze()).master, first.master);
     assert.equal(backend.cacheStats().hostRuns, processed);
   });
+  await t.test('two sends share an automated v8 aux and its return stem', async () => {
+    const { readStemArchive } = await import('./stem-archive.mjs');
+    await call('bus_configure', { busId: 'hall', name: 'Hall', kind: 'aux', inserts: [
+      { id: 'width', type: 'stereo-chorus', enabled: true }, { ...fx[0], sidechainSourceId: audioId }] });
+    for (const trackId of [leadId, audioId]) await call('mixer_set_channel', { trackId,
+      sends: [{ busId: 'hall', gainDb: -8, preFader: trackId === leadId }] });
+    await call('automation_write', { targetId: 'hall', param: 'fx:delay:Output Mix',
+      points: [{ tick: 0, value: 0.5, interp: 'linear' }, { tick: 3840, value: 0.9 }] });
+    const outputPath = join(dir, 'returns.zip');
+    await call('audio_analyze_mix', {});
+    const runs = backend.cacheStats().hostRuns;
+    await call('audio_export', { outputPath, format: 'wav24_48k', stems: true, stemMode: 'buses', includeReturns: true });
+    const returns = readStemArchive(await readFile(outputPath));
+    assert.ok([...returns].some(([name, wav]) => name.includes('Hall') && wav.subarray(44).some(v => v)));
+    assert.equal(backend.cacheStats().hostRuns, runs);
+  });
 });

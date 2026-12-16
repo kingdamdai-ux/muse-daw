@@ -184,3 +184,20 @@ test('sidechain reconstructs exactly without a key and preserves treble under lo
   const db = i => 10 * Math.log10(power(output[i]) / power(input[i]));
   assert.ok(db(0) < -6 && Math.abs(db(1)) < 0.3, JSON.stringify([db(0), db(1)]));
 });
+
+test('stereo chorus widens mono with exact bypass, saturator produces harmonics without DC', async () => {
+  const { createChorus } = await import('../src/audio/dsp/chorus.js');
+  const { createSaturator } = await import('../src/audio/dsp/saturator.js');
+  const x = Float32Array.from({ length: 48000 }, (_, i) => 0.6 * Math.sin(i * Math.PI / 60));
+  const out = [new Float32Array(x.length), new Float32Array(x.length)];
+  const params = { mixPct: 0, rateHz: 1, widthPct: 100, depthMs: 4, delayMs: 12, feedbackPct: 20 };
+  const chorus = createChorus(48000, params);
+  chorus([x], out);
+  assert.deepEqual(out[0], x);
+  params.mixPct = 60;
+  chorus([x], out);
+  assert.ok(out[0].some((v, i) => Math.abs(v - out[1][i]) > 0.2));
+  createSaturator(48000, { driveDb: 12, bias: 0.2, mixPct: 100, outputDb: 0, toneHz: 8000 })([x], out);
+  assert.ok(Math.abs(out[0].reduce((s, v) => s + v) / x.length) < 0.001);
+  assert.ok(Math.abs(out[0].reduce((s, v, i) => s + v * Math.sin(i * Math.PI / 20), 0)) > 100);
+});

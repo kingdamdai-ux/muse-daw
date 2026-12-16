@@ -498,8 +498,8 @@ test('CLAP FX compensates 128-sample PDC and applies Gain via HybridBackend with
 
   const { busId } = await call('bus_configure', { kind: 'aux', name: 'Aux' });
   await assert.rejects(call('bus_configure', { busId, inserts: [
-    { id: 'fx', type: 'clap-fx', preset: 'delay-fx', enabled: true },
-  ] }), /requires a track/);
+    { id: 'fx', type: 'clap-fx', preset: 'delay-fx', enabled: true, sidechainSourceId: busId },
+  ] }), /sidechain source/);
 
   await t.test('bus ZIP captures group CLAP gain and pan before the master fader', async () => {
     await call('bus_configure', { busId: 'group', kind: 'group', name: 'Keys', pan: -1,
@@ -523,6 +523,24 @@ test('CLAP FX compensates 128-sample PDC and applies Gain via HybridBackend with
     const dry = await exportRead('dry-master.wav');
     await call('master_set_chain', { inserts: [{ ...web, id: 'pre' }, native, { ...web, id: 'post' }] });
     assert.ok(!dry.equals(await exportRead('hybrid-master.wav')));
+  });
+  await t.test('reference FX receives a shared stereo aux with a second input', async () => {
+    const { trackId: key } = await call('track_configure', { action: 'add', name: 'Key', instrument: { patchId: 'basic-sine' } });
+    await call('clip_write', { trackId: key, startBar: 1, endBar: 1, notes: [{ tick: 0, duration: 960, pitch: 50, velocity: 96 }] });
+    await call('bus_configure', { busId: 'hall', name: 'Room', kind: 'aux', pan: -1, inserts: [
+      { id: 'shared', type: 'clap-fx', preset: 'delay-fx', enabled: true, sidechainSourceId: key,
+        params: { SidechainDuck: 0.5 } }] });
+    for (const id of [key, trackId]) await call('mixer_set_channel', { trackId: id, sends: [{ busId: 'hall', gainDb: -8 }] });
+    const outputPath = join(dir, 'shared.zip');
+    const write = () => call('audio_export', { outputPath, format: 'wav24_48k', stems: true, stemMode: 'buses', includeReturns: true });
+    await write();
+    const runs = backend.cacheStats().hostRuns;
+    await write();
+    assert.equal(backend.cacheStats().hostRuns, runs);
+    const { readStemArchive } = await import('./stem-archive.mjs');
+    const [, room] = [...readStemArchive(await readFile(outputPath))].find(([name]) => name.includes('Room'));
+    assert.ok(room.subarray(44).some(v => v));
+    for (let offset = 47; offset < room.length; offset += 6) assert.equal(room.readIntLE(offset, 3), 0);
   });
 });
 

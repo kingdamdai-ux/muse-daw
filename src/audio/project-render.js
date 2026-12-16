@@ -1,7 +1,7 @@
 import { cachedDecode } from './decoded-cache.js';
 import { hasTimelineAudio } from './timeline-audio.js';
 import { DEFAULT_STEPS, TICKS_PER_STEP } from '../core/constants.js';
-import { findLegacyAuxBus, isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
+import { customAux, findLegacyAuxBus, isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
 import { secondsBetweenTicks } from '../core/timeline.js';
 import { buildMixAnalysisReport } from './analysis/report.js';
@@ -97,7 +97,8 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
   if (isProjectV2(project)) {
     await loadExternalStems(project, audioProject.tracks, externalStems);
     const groups = (project.buses ?? []).filter(b => b.kind === 'group');
-    const targets = [...groups.map(b => ({ id: '@group:' + b.id })), { id: '@master' }];
+    const aux = (project.buses ?? []).filter(customAux).map(b => ({ id: '@aux:' + b.id }));
+    const targets = [...groups.map(b => ({ id: '@group:' + b.id })), ...aux, { id: '@master' }];
     await loadExternalStems({ tracks: targets }, targets, externalStems);
     audioProject.masterFx = targets.at(-1).externalStemBuffer;
     audioProject.bounce = bounce;
@@ -116,7 +117,8 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
       const last = master.inserts.findLastIndex(f => f.enabled && f.type === 'clap-fx');
       master.inserts = master.inserts.slice(last + 1);
     }
-    Object.assign(audioProject, await prepareProjectRouteAudio({ ...project, master, buses: [...groups, ...(project.buses ?? []).filter(b => b.kind !== 'group')] }, audioProject.tracks, sampleRate, audioProject.folders, '/__muse_assets/'));
+    Object.assign(audioProject, await prepareProjectRouteAudio({ ...project, master,
+      auxBuffers: new Map(aux.map(t => [t.id, t.externalStemBuffer])), buses: [...groups, ...(project.buses ?? []).filter(b => b.kind !== 'group')] }, audioProject.tracks, sampleRate, audioProject.folders, '/__muse_assets/'));
   }
   await prepareProjectAudio(audioProject);
   const firstStep = (startBar - 1) * DEFAULT_STEPS;
@@ -155,10 +157,15 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
       });
     }
     if (includeReturns){
+      for (const { id, bus, sends } of audioProject.auxRoutes ?? []){
+        if (!tracks.some(t => sends.has(t))) continue;
+        const rendered = await renderWav({ ...audioProject, returnType: id, masterFx: null }, tracks, duration, 'mix', range);
+        onStem({ trackId: bus.id, name: bus.name, role: 'aux', buffer: rendered });
+      }
       for (const type of ['reverb', 'delay']){
         const bus = findLegacyAuxBus(project, type);
         const key = type + 'Send';
-        if (!bus || bus.mute || !audioProject[type + 'Enabled'] ||
+        if (!bus || customAux(bus) || bus.mute || !audioProject[type + 'Enabled'] ||
             !tracks.some(t => t[key] > 0 || t.automation?.[key]?.some(p => p.value > 0))) continue;
         const rendered = await renderWav({ ...audioProject, returnType: type, masterFx: null },
           tracks, duration, 'mix', range);

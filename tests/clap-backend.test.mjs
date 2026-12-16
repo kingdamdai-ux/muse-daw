@@ -650,3 +650,25 @@ test('v4/v5 resolve note and instrument articulations before event conversion', 
     assert.equal(notes[4].velocity, 98 / 127);
   }
 });
+
+test('shared aux supports external keys and Web FX, EQ and macro automation round trips', async () => {
+  const { migrateV1ToV2, migrateV2ToV1 } = await import('../src/core/migrate-v1.js');
+  const project = arrangement();
+  const [track] = project.tracks;
+  const lane = { points: [{ tick: 101, value: 0.5, interp: 'bezier' }] };
+  track.channel.sends = [{ busId: 'room', gainDb: -10, preFader: true }];
+  track.automation = { macro1: lane, macro2: lane };
+  project.tracks.push({ ...structuredClone(track), id: 'key' });
+  project.buses = [{ id: 'room', name: 'Room', kind: 'aux', gainDb: -3, pan: 0,
+    inserts: [{ type: 'stereo-chorus', id: 'wide', enabled: true },
+      { type: 'clap-fx', id: 'fx', preset: 'delay-fx', enabled: true, sidechainSourceId: 'key' }],
+    automation: { 'fx:wide:mixPct': lane } }];
+  project.master.eq = { enabled: true, bands: [{ type: 'lowpass', freqHz: 400, q: 1, gainDb: 0 }] };
+  project.master.automation = { 'eq:0:freqHz': { points: [{ tick: 270, value: 8000, interp: 'linear' }] } };
+  const restored = migrateV1ToV2(migrateV2ToV1(project));
+  assert.deepEqual(restored.master.automation, project.master.automation);
+  assert.deepEqual(restored.tracks[0].automation, track.automation);
+  const room = restored.buses.find(b => b.id === 'room');
+  assert.deepEqual(room.automation, project.buses[0].automation);
+  assert.equal(room.inserts[1].sidechainSourceId, restored.tracks[1].id);
+});

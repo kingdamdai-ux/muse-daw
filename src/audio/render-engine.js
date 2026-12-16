@@ -611,7 +611,7 @@ function activePlugin(project, definitions, id){
   if (id && project.plugins?.some(ref => ref.id === id && ref.enabled)) return definitions?.get(id);
 }
 
-function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false, detuneCents = 0, articulation){
+function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false, detuneCents = 0, articulation, position){
   const instrumentPlayer = g.instrumentPlayers.get(track);
   if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity, g.midiControls(track), detuneCents, articulation);
   var plugin = g.getPlugin(track.pluginInstrument);
@@ -631,6 +631,11 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
     ? { ...WIND_DEFAULTS, filterAttack: 0, vibratoDelay: 60, ...instrumentTone }
     : track.windTone;
   var cutoff = (track.synthCutoff ?? tone?.cutoff ?? (bass ? 320 : 3200)) * 2 ** (-2 * softness * track.velocityCutoff);
+  let synthReleaseMs = track.synthReleaseMs;
+  if (position !== undefined && g.automationEnabled){
+    if (track.automation.macro1?.length) cutoff = 300 * 40 ** automationValue(track.automation.macro1, position);
+    if (track.automation.macro2?.length) synthReleaseMs = 10 * 100 ** automationValue(track.automation.macro2, position);
+  }
   var extraAttack = 0.04 * softness * track.velocityAttack;
   // 短いノートでは、伸ばしたアタックがリリースに重ならないようにする。
   if (duration !== null) extraAttack = Math.min(extraAttack, Math.max(0, duration - 0.048));
@@ -638,7 +643,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   if (duration !== null) attack = Math.min(attack, duration * 0.8);
   return playSynth(c, dest, midi + detuneCents / 100, time, duration,
                    bass ? 'triangle' : track.waveform, cutoff, tone?.resonance ?? (bass ? 0.7 : 4),
-                   velocity, attack, track.quality, tone, g.midiControls(track), instrumentTone, track.synthReleaseMs);
+                   velocity, attack, track.quality, tone, g.midiControls(track), instrumentTone, synthReleaseMs);
 }
 
 function stereoMeter(c, source){
@@ -857,11 +862,36 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     if (!masterFx) chorusWet.connect(master);
   }
 
-  function busInput(destination, eq){
+  const automated = new Map();
+  function registerParam(lanes, key, param, convert = v => v){
+    const points = lanes?.[key];
+    if (points?.length && param) automated.set(points, { param, convert });
+  }
+  function effectNode(effect, lanes){
+    const node = createRouteEffectNode(c, effect, reportRouteEffectError);
+    for (const name of Object.keys(effect.params)){
+      registerParam(lanes, 'fx:' + effect.id + ':' + name, node.parameters.get(effect.type + '.' + name));
+    }
+    return node;
+  }
+  function eqNode(band, index, lanes){
+    const key = 'eq:' + index + ':';
+    if (!lanes || !Object.keys(lanes).some(k => k.startsWith(key))) return createEqFilter(c, band);
+    const node = c.createBiquadFilter();
+    configureBiquad(node, band);
+    registerParam(lanes, key + 'freqHz', node.frequency);
+    registerParam(lanes, key + 'gainDb', node.gain);
+    registerParam(lanes, key + 'q', node.Q, v => ['highpass', 'lowpass'].includes(band.type) ? 20 * Math.log10(v) : v);
+    return node;
+  }
+  function connectEq(source, destination, bands, lanes){
+    return connectMidSideEq(c, source, destination, bands, (_, band) => eqNode(band, bands.indexOf(band), lanes));
+  }
+  function busInput(destination, eq, lanes){
     if (!eq?.enabled || !eq.bands.length) return destination;
     const input = c.createGain();
-    connectMidSideEq(c, input, destination, eq.bands.map(({ type, freqHz, q, gainDb, channel }) =>
-      ({ type, frequency: freqHz, q, gain: gainDb, channel })));
+    connectEq(input, destination, eq.bands.map(({ type, freqHz, q, gainDb, channel }) =>
+      ({ type, frequency: freqHz, q, gain: gainDb, channel })), lanes);
     return input;
   }
 
@@ -881,7 +911,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       const mono = c.createGain();
       mono.channelCount = 1;
       mono.channelCountMode = 'explicit';
-      delayInput.connect(busInput(mono, project.busEq?.delay));
+      delayInput.connect(busInput(mono, project.busEq?.delay, project.busAutomation?.delay));
       delayR = c.createDelay(MAX_DELAY_SECONDS);
       dampR = c.createBiquadFilter();
       dampR.type = 'lowpass';
@@ -894,7 +924,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       dampR.connect(fb).connect(delay);
       stereo.connect(delayWet).connect(mix);
     } else {
-      delayInput.connect(busInput(delay, project.busEq?.delay));
+      delayInput.connect(busInput(delay, project.busEq?.delay, project.busAutomation?.delay));
       delay.connect(damp); damp.connect(fb); fb.connect(delay);
       // Pull a single delay tap offline so the feedback cycle always breaks at the same node.
       if (withMeters || project.delayDivision !== 'legacy') damp.connect(delayWet).connect(mix);
@@ -914,7 +944,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   verbWet.connect(mix);
   const verbFeed = withMeters ? c.createGain() : verb;
   if (withMeters) verbFeed.connect(verb);
-  const verbInput = useVerb ? busInput(verbFeed, project.busEq?.reverb) : verbFeed;
+  const verbInput = useVerb ? busInput(verbFeed, project.busEq?.reverb, project.busAutomation?.reverb) : verbFeed;
 
   if (project.returnType === 'reverb') verbWet.connect(c.destination);
   if (project.returnType === 'delay'){
@@ -954,6 +984,47 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     return { gain: gain, pan: pan, output: output, meter: meter ? stereoMeter(c, output) : null };
   }
 
+  const auxOutputs = [], auxPreviews = [];
+  let activeAux;
+  function syncAux(){
+    if (routing !== 'mix' || activeAux === routeAudio.auxRoutes) return;
+    activeAux = routeAudio.auxRoutes;
+    for (const node of auxOutputs) node.disconnect();
+    auxOutputs.length = auxPreviews.length = 0;
+    for (const { id, bus, sends, lanes, effects, buffer } of activeAux ?? []){
+      if (bounce && bounce !== id && bounce !== '@master') continue;
+      const strip = trackInput({ vol: 10 ** (bus.gainDb / 20), pan: bus.pan }, null, false);
+      registerParam(lanes, 'vol', strip.gain.gain);
+      registerParam(lanes, 'pan', strip.pan?.pan);
+      if (bounce !== id){
+        strip.output.connect(project.returnType === id ? c.destination : mix);
+        auxOutputs.push(strip.output);
+      }
+      let dest = bounce === id ? c.destination : strip.gain;
+      for (const effect of effects.slice().reverse()){
+        const node = effectNode(effect, lanes);
+        node.connect(dest);
+        dest = node;
+      }
+      if (buffer){
+        if (withMeters) auxPreviews.push({ externalStemBuffer: buffer, auxDestination: dest });
+        else playBounce(buffer, dest);
+      } else {
+        if (bus.inserts.some(f => f.type === 'clap-fx' && f.enabled) && bounce !== id) continue;
+        dest = busInput(dest, bus.eq, lanes);
+        for (const [track, send] of sends){
+          const channel = channels.get(track);
+          if (!channel || project.keyOnly?.has(track)) continue;
+          const tap = c.createGain();
+          tap.gain.value = send.gain;
+          if (send.points?.length) automated.set(send.points, { param: tap.gain, convert: v => v });
+          (send.pre ? channel.duck.gain : channel.output).connect(tap).connect(dest);
+          auxOutputs.push(tap);
+        }
+      }
+    }
+  }
+
   function syncFolderMix(){
     if (!folderRouting) return;
     // センドは既存の共有エフェクトへ送り、フォルダの音量・パンを各経路にも反映する。
@@ -967,11 +1038,11 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         folderBuses.set(folder, buses);
       }
       const dry = buses.dry;
-      dry.preFader ??= busInput(dry.gain, folder.bounce ? null : folder.eq);
+      dry.preFader ??= busInput(dry.gain, folder.bounce ? null : folder.eq, folder.automation);
       const effects = routeAudio.busEffects?.get(folder);
       if (JSON.stringify(effects) !== JSON.stringify(dry.effects)){
         dry.nodes?.forEach(node => node.disconnect());
-        dry.nodes = (effects ?? []).map(effect => createRouteEffectNode(c, effect, reportRouteEffectError));
+        dry.nodes = (effects ?? []).map(effect => effectNode(effect, folder.automation));
         dry.nodes.forEach((node, i) => node.connect(dry.nodes[i + 1] ?? dry.preFader));
         dry.effects = effects;
       }
@@ -1111,7 +1182,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var pluginOutput = c.createGain();
     const routeEffects = routeAudio.trackEffects?.get(track);
     const effectNodes = (routeEffects ?? []).map(effect =>
-      createRouteEffectNode(c, effect, reportRouteEffectError));
+      effectNode(effect, track.automation));
     let trackOutput = pluginOutput;
     for (const effect of effectNodes) {
       trackOutput.connect(effect);
@@ -1120,7 +1191,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var quality = createQualityChain(c);
     var dynamics = c.createGain();
     var duck = duckControl(dynamics);
-    const postFader = track.reverbPreFader || track.delayPreFader ? trackInput(track, null, false) : null;
+    const postFader = track.auxPreFader || track.reverbPreFader || track.delayPreFader ? trackInput(track, null, false) : null;
     if (postFader) duck.gain.connect(postFader.gain);
     var output = postFader?.output ?? duck.gain;
     if (!folderRouting && !project.keyOnly?.has(track)) output.connect(mix);
@@ -1253,12 +1324,12 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         (channel.eqNodes ?? []).forEach(function(node){ node.disconnect(); });
         channel.filters = [];
         if (hasMidSide){
-          channel.eqNodes = connectMidSideEq(c, channel.eqInput, channel.inserts ?? channel.equalized, bands);
+          channel.eqNodes = connectEq(channel.eqInput, channel.inserts ?? channel.equalized, bands, track.automation);
           channel.eqSignature = eqSignature;
         } else {
           channel.eqNodes = [];
           channel.eqSignature = undefined;
-          channel.filters = bands.map(function(band){ return createEqFilter(c, band); });
+          channel.filters = bands.map((band, i) => eqNode(band, i, track.automation));
           var eqOut = channel.eqInput;
           channel.filters.forEach(function(filter){
             eqOut.connect(filter);
@@ -1285,7 +1356,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         return filter;
       }
       reconnect = true;
-      return createEqFilter(c, band);
+      return eqNode(band, index, track.automation);
     });
     if (reconnect){
       channel.eqInput.disconnect();
@@ -1396,6 +1467,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     });
     if (!withMeters || routeAudio !== project) syncDuckers();
     syncFolderMix();
+    syncAux();
   }
 
   function applyFx(){
@@ -1455,7 +1527,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       multiband?.output.disconnect();
       maximizer?.disconnect();
       masterFilters.forEach(node => node.disconnect());
-      const nodes = (routeAudio.masterEffects ?? []).map(fx => createRouteEffectNode(c, fx, reportRouteEffectError));
+      const nodes = (routeAudio.masterEffects ?? []).map(fx => effectNode(fx, project.masterAutomation));
       const target = bounce === '@master' ? c.destination : first ?? last;
       nodes.forEach((node, i) => node.connect(nodes[i + 1] ?? target));
       const entry = nodes[0] ?? target;
@@ -1467,9 +1539,9 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         masterInput.disconnect();
         masterInput.connect(entry);
         masterFilters = [];
-      } else masterFilters = connectMidSideEq(c, master, entry,
+      } else masterFilters = connectEq(master, entry,
         bands.map(({ type, freqHz, q, gainDb, channel: bandChannel }) =>
-          ({ type, frequency: freqHz, q, gain: gainDb, channel: bandChannel })));
+          ({ type, frequency: freqHz, q, gain: gainDb, channel: bandChannel })), project.masterAutomation);
       masterFilters.push(...nodes);
       previousEq = signature;
       if (first) (first === compressor ? compressor : multiband.output).connect(last);
@@ -1497,6 +1569,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
              routeAudio = prepared;
              syncDuckers();
              syncFolderMix();
+             syncAux();
              syncInstrumentPlayers();
              for (const [track, channel] of channels){
                if (!channel.pluginOutput) continue;
@@ -1504,7 +1577,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
                if (JSON.stringify(channel.routeEffects) === JSON.stringify(effects)) continue;
                channel.pluginOutput.disconnect();
                channel.effectNodes.forEach(node => node.disconnect());
-               channel.effectNodes = (effects ?? []).map(effect => createRouteEffectNode(c, effect, reportRouteEffectError));
+               channel.effectNodes = (effects ?? []).map(effect => effectNode(effect, track.automation));
                let endpoint = channel.pluginOutput;
                for (const effect of channel.effectNodes){
                  endpoint.connect(effect);
@@ -1525,6 +1598,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
              maximizer = node;
              applyFx();
            },
+           automated, auxPreviews, get automationEnabled(){ return project.automationEnabled; },
            applyTrackFx: applyTrackFx, automationParam: automationParam, busAutomationTargets: busAutomationTargets, masterMeter: masterMeter,
            output: output, mixMonitor: mixMonitor, referenceMonitor: referenceMonitor, referenceLevel: referenceLevel,
            selectSpectrum: selectSpectrum, triggerDuck: triggerDuck, resetDuck: resetDuck,
@@ -1597,6 +1671,8 @@ function restoreProjectTracks(p, steps){
     track.automation = structuredClone(saved.automation ?? {});
     if (saved.takes) track.takes = structuredClone(saved.takes);
     if (saved.comp) track.comp = { ...saved.comp };
+    if (saved.routeSends) track.routeSends = structuredClone(saved.routeSends);
+    if (saved.auxPreFader) track.auxPreFader = true;
     if (saved.midiAutomation) track.midiAutomation = structuredClone(saved.midiAutomation);
     if (saved.swing !== undefined) track.swing = saved.swing;
     if (saved.humanize) track.humanize = saved.humanize;
@@ -1639,6 +1715,7 @@ function restoreProjectTracks(p, steps){
       if (saved.chordTrack) track.chordTrack = structuredClone(saved.chordTrack);
       if (saved.accompaniment) track.accompaniment = structuredClone(saved.accompaniment);
       if (saved.noteProbabilities) track.noteProbabilities = { ...saved.noteProbabilities };
+      if (saved.routeInserts) track.routeInserts = structuredClone(saved.routeInserts);
       if (saved.noteArticulations) track.noteArticulations = { ...saved.noteArticulations };
       if (saved.routeArticulation !== undefined) track.routeArticulation = saved.routeArticulation;
       if (saved.noteDetunes) track.noteDetunes = { ...saved.noteDetunes };
@@ -2040,7 +2117,7 @@ function scheduleTick(c, g, tick, time, project, tracks = audibleTracks(project)
           elapsed(position, soundingNoteEnd(track, Math.min(release, limit), limit, midi, position, notes));
         playPitchedNote(c, g, track, midi, startTime(midi, position), noteDuration,
           grooveVelocity(project, track, midi, position, played ? played.velocity : velocity),
-          destination(track), length !== undefined || truncated || !!played, track.noteDetunes?.[key], act);
+          destination(track), length !== undefined || truncated || !!played, track.noteDetunes?.[key], act, position);
       }, notes);
     }
   });
@@ -2450,6 +2527,8 @@ function bezierCoordinate(t, start, first, second, end){
 
 function automationSegmentValue(a, b, tick){
   var fraction = (tick - a.tick) / (b.tick - a.tick);
+  if (a.interpolation === 'step') return a.value;
+  if (a.interpolation === 'bezier' && !a.handles) return a.value + (b.value - a.value) * fraction ** 2 * (3 - 2 * fraction);
   if (a.interpolation !== 'bezier') return a.value + (b.value - a.value) * fraction;
   if (fraction === 0) return a.value;
   var handles = a.handles;
@@ -2555,6 +2634,18 @@ function scheduleMidiAutomation(g, tick, time, project){
 
 function scheduleAutomation(g, tick, time, project){
   if (!project.automationEnabled) return;
+  for (const [points, { param, convert }] of g.automated ?? []){
+    // Keep fractional IR breakpoints inside this legacy tick, including abrupt steps.
+    const times = [tick, tick + 0.25, tick + 0.5, tick + 0.75, tick + 1];
+    for (let j = midiTimelinePoint(points, tick); points[j]?.tick < tick + 1; j++) times.push(points[j].tick);
+    for (const at of times.sort((a, b) => a - b)){
+      const when = time + secondsBetweenTicks(project, tick, at);
+      const value = convert(automationValue(points, at));
+      const left = points[midiTimelinePoint(points, at - 1e-8) - 1];
+      if (at === tick || left?.interpolation === 'step') param.setValueAtTime(value, when);
+      else param.linearRampToValueAtTime(value, when);
+    }
+  }
   project.tracks.forEach(function(track){
     AUTOMATION_KEYS.forEach(function(key){
       var points = track.automation[key];
@@ -2752,7 +2843,7 @@ export function startExternalStem(c, g, track, project, tick, time, end){
   if (clips) return startTimelineAudio(c, sequenceInput(g, track), project, clips, tick, time, end ?? project.stepCount * TICKS_PER_STEP);
   const source = c.createBufferSource();
   source.buffer = track.externalStemBuffer;
-  source.connect(sequenceInput(g, track));
+  source.connect(track.auxDestination ?? sequenceInput(g, track));
   source.start(time, secondsBetweenTicks(project, 0, tick));
   if (end !== undefined) source.stop(time + secondsBetweenTicks(project, tick, end));
   return source;
@@ -2950,7 +3041,8 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
-  const routeEffectsReady = (usesMasterBus(audioProject, routing) && audioProject.masterEffects?.length > 0) ||
+  const routeEffectsReady = (routing === 'mix' && audioProject.auxRoutes?.some(a => a.effects.length)) ||
+    (usesMasterBus(audioProject, routing) && audioProject.masterEffects?.length > 0) ||
     audioProject.tracks.some(track => {
     const sc = project.routeSidechains?.get(track) ?? track.sidechain;
     return sc?.enabled && (sc.mode === 'audio' || sc.maxFreqHz);

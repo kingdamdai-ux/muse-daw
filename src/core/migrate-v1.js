@@ -98,6 +98,11 @@ function toChannel(track, tracks){
     channel.inserts = Object.entries(track.inserts).map(([type, { enabled, ...params }]) =>
       ({ id: type, type, enabled, params: scalarParams(params) }));
   }
+  if (track.routeSends){
+    const ids = new Set(track.routeSends.map(s => s.busId));
+    channel.sends = [...channel.sends.filter(s => !ids.has(s.busId)), ...structuredClone(track.routeSends)];
+  }
+  if (track.routeInserts) channel.inserts = structuredClone(track.routeInserts);
   if (track.sidechain){
     const { enabled, trigger, depth, release } = track.sidechain;
     channel.sidechain = { ...pick(track.sidechain, ['mode', 'attackMs', 'maxFreqHz']), enabled, depthPct: depth, releaseMs: release,
@@ -156,6 +161,11 @@ function toBuses(project, tracks, scale){
       ...(eq && { eq: structuredClone(eq) }),
       ...(automation && { automation: convert(automation) }),
       pan: 0, inserts: [{ id: type, type, enabled: !!project[`${type}Enabled`], params: pick(project, keys.slice(2)) }] });
+  }
+  for (const aux of project.routeAux ?? []){
+    const i = buses.findIndex(b => b.id === aux.id);
+    if (i === -1) buses.push(structuredClone(aux));
+    else buses[i] = structuredClone(aux);
   }
   return buses;
 }
@@ -230,8 +240,16 @@ export function migrateV1ToV2(project, { preserveV1Extras = false } = {}){
   doc.assets = {};
   doc.buses = toBuses(project, tracks, scale);
   doc.tracks = tracks.map((track, index) => toTrack(track, index, tracks, doc.assets, scale, Math.max(STEP, steps * STEP)));
-  doc.master.gainDb = linearToDb(project.master ?? 0.8);
   toMaster(project, doc.master, scale);
+  // Remap external keys to the identifiers of the legacy tracks and groups.
+  const ids = new Map(tracks.map((track, i) => [track.routeId ?? track.sourceId, doc.tracks[i].id]));
+  for (const folder of project.folders ?? []) ids.set(folder.routeId ?? folder.sourceId, groupId(folder.id));
+  for (const target of [...doc.tracks, ...doc.buses, doc.master]){
+    for (const fx of (target.channel ?? target).inserts ?? []){
+      if (fx.sidechainSourceId && ids.has(fx.sidechainSourceId)) fx.sidechainSourceId = ids.get(fx.sidechainSourceId);
+    }
+  }
+  doc.master.gainDb = linearToDb(project.master ?? 0.8);
   if (project.mastering?.targetLufs !== undefined) doc.meta.mixTarget = { targetLufs: project.mastering.targetLufs };
   validateProjectV2(doc);
   if (preserveV1Extras) savedExtras.set(doc, { original: structuredClone(project), baseline: structuredClone(doc) });
@@ -354,9 +372,12 @@ function fromControllers(clips, lastTick){
   }));
 }
 
-function fromAutomation(automation, lastTick, allowed = ['vol', 'pan', ...Object.keys(SENDS)]){
+export function fromAutomation(automation, lastTick, allowed = ['vol', 'pan', ...Object.keys(SENDS)]){
   const lanes = new Map();
   collectPoints(automation, 0, lanes, lastTick, (tick, point, key) => {
+    if (/^(?:fx:|eq:|macro[1-8]$)/.test(key)){
+      return { tick: v2TickToV1(tick), value: point.value, interpolation: point.interp ?? 'step' };
+    }
     if (!allowed.includes(key)) return;
     const position = Math.floor(v2TickToV1(tick));
     return { tick: position, value: clamp(point.value, key === 'pan' ? -1 : 0, 1), interpolation: 'linear' };
@@ -474,7 +495,14 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   const result = { type, name: track.name.slice(0, 80).trim() || TRACK_NAMES[type],
     quality: trackQuality(instrument.params ?? {}, type), ...legacyChannel(track.channel, busIds) };
   if (folders.has(track.outputBusId)) result.folderId = folders.get(track.outputBusId);
-  if (track.automation) result.automation = fromAutomation(track.automation, lastTick);
+  if (Object.keys(track.automation ?? {}).some(k => k.startsWith('fx:'))) result.routeInserts = structuredClone(track.channel.inserts);
+  if (track.automation){
+    result.automation = fromAutomation(track.automation, lastTick);
+    for (const [key, type] of Object.entries(SENDS)) if (busIds[type] === null) delete result.automation[key];
+  }
+  const routed = track.channel.sends?.filter(s => doc.buses?.some(b => b.id === s.busId && customAux(b)));
+  if (routed?.length) result.routeSends = structuredClone(routed);
+  if (routed?.some(s => s.preFader)) result.auxPreFader = true;
   const sidechain = track.channel.sidechain;
   if (sidechain){
     const trigger = doc.tracks.findIndex(item => item.id === sidechain.sourceTrackId && (sidechain.mode === 'audio' || sidechain.maxFreqHz !== undefined || item.kind !== 'instrument'));
@@ -501,6 +529,10 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   };
 }
 
+export function customAux(bus){
+  return bus?.kind === 'aux' && bus.inserts?.some(f => f.enabled && ['stereo-chorus', 'clap-fx'].includes(f.type));
+}
+
 export function findLegacyAuxBus(doc, type){
   return doc.buses?.find(bus => bus.kind === 'aux' && bus.id === type) ??
     doc.buses?.find(bus => bus.kind === 'aux' && bus.inserts?.some(insert => insert.type === type));
@@ -508,6 +540,8 @@ export function findLegacyAuxBus(doc, type){
 
 function fromMix(doc, lastTick){
   const result = { master: gain(doc.master.gainDb) };
+  const routes = doc.buses?.filter(customAux);
+  if (routes?.length) result.routeAux = structuredClone(routes);
   if (doc.master.inserts) result.masterInserts = structuredClone(doc.master.inserts);
   if (doc.master.eq) result.masterEq = structuredClone(doc.master.eq);
   if (doc.master.automation){
@@ -529,10 +563,16 @@ function fromMix(doc, lastTick){
   const busAutomation = {};
   for (const type of Object.values(SENDS)){
     const bus = findLegacyAuxBus(doc, type);
+    if (customAux(bus)){
+      busIds[type] = null;
+      result[type + 'Enabled'] = false;
+      continue;
+    }
     busIds[type] = bus?.id ?? type;
     if (!bus) continue;
     const insert = bus.inserts?.find(item => item.type === type);
     const keys = type === 'reverb' ? ['reverbPreset'] : ['delayDivision', 'delayTime', 'delayFeedback', 'delayCutoff', 'delayPingPong'];
+
     if (bus.eq) (result.busEq ??= {})[type] = structuredClone(bus.eq);
     Object.assign(result, pick(insert?.params ?? {}, keys),
       { [`${type}Mix`]: gain(bus.gainDb), [`${type}Enabled`]: !bus.mute && (insert?.enabled ?? true) });
@@ -550,10 +590,14 @@ function decode(doc, steps, resolveAudioAsset){
   const folders = (doc.buses ?? []).filter(bus => bus.kind === 'group').slice(0, MAX_TRACK_FOLDERS);
   const ids = new Map(folders.map((bus, index) => [bus.id, index + 1]));
   const { result, busIds } = fromMix(doc, lastTick);
+  const hasKeys = [...doc.tracks, ...doc.buses ?? [], doc.master].some(t =>
+    (t.channel ?? t).inserts?.some(f => f.sidechainSourceId));
   const tracks = doc.tracks.map((track, index) => fromTrack(track, index, doc, steps, ids, busIds, resolveAudioAsset));
+  if (hasKeys) tracks.forEach((t, i) => { t.sourceId = doc.tracks[i].id; });
   const decodedFolders = folders.map((bus, index) => {
     const lanes = bus.automation ? fromAutomation(bus.automation, lastTick, ['vol', 'pan']) : null;
     return {
+      ...(hasKeys && { sourceId: bus.id }),
       id: index + 1, name: bus.name.slice(0, 80).trim() || 'Group', collapsed: false, vol: gain(bus.gainDb),
       pan: bus.pan, mute: bus.mute ?? false, solo: bus.solo ?? false,
       ...(bus.eq && { eq: structuredClone(bus.eq) }),
@@ -564,7 +608,8 @@ function decode(doc, steps, resolveAudioAsset){
   return {
     ticksPerStep: TICKS_PER_STEP, stepCount: steps, ...fromTransport(doc.transport, lastTick),
     ...fromHarmony(doc, Math.ceil(steps / DEFAULT_STEPS)), ...result,
-    automationEnabled: tracks.some(track => Object.keys(track.automation ?? {}).length > 0) ||
+    automationEnabled: (doc.buses ?? []).some(bus => customAux(bus) && (bus.automation || doc.tracks.some(t => t.automation))) ||
+      tracks.some(track => Object.keys(track.automation ?? {}).length > 0) ||
       decodedFolders.some(folder => Object.keys(folder.automation ?? {}).length > 0) ||
       Boolean(result.busAutomation || result.masterAutomation),
     folders: decodedFolders,

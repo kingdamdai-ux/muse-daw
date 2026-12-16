@@ -20,16 +20,16 @@ export function compressorGainDb(inputDb, thresholdDb, ratio, kneeDb) {
 }
 
 export function createCompressor(sampleRate, params) {
-  const { thresholdDb, ratio, kneeDb, attackMs, releaseMs, makeupDb, driveDb, mixPct = 100 } = params;
-  const attack = timeCoefficient(attackMs, sampleRate);
-  const release = timeCoefficient(releaseMs, sampleRate);
-  const drive = 10 ** (driveDb / 20) - 1;
-  const tanhDrive = drive > 0 ? Math.tanh(drive) : 0;
-  const driveScale = tanhDrive > 0 ? 1 / (tanhDrive * (1 + 0.15 * tanhDrive)) : 0;
-  const mix = mixPct / 100;
-  const dryMix = 1 - mix;
   let gainDb = 0;
   return (input, output) => {
+    const { thresholdDb, ratio, kneeDb, attackMs, releaseMs, makeupDb, driveDb, mixPct = 100 } = params;
+    const attack = timeCoefficient(attackMs, sampleRate);
+    const release = timeCoefficient(releaseMs, sampleRate);
+    const drive = 10 ** (driveDb / 20) - 1;
+    const tanhDrive = drive > 0 ? Math.tanh(drive) : 0;
+    const driveScale = tanhDrive > 0 ? 1 / (tanhDrive * (1 + 0.15 * tanhDrive)) : 0;
+    const mix = mixPct / 100;
+    const dryMix = 1 - mix;
     for (let frame = 0; frame < output[0].length; frame++) {
       const target = compressorGainDb(amplitudeDb(linkedPeak(input, frame)), thresholdDb, ratio, kneeDb);
       const coefficient = target < gainDb ? attack : release;

@@ -1198,3 +1198,35 @@ test('Route A piano sustains until CC64 up, and articulation shapes gate and att
   assert.ok(held[1] > dry[1] * 4 && held[2] < held[1], JSON.stringify(result));
   assert.ok(short[3] < dry[3] && accent[0] > dry[0], JSON.stringify(result));
 });
+
+test('EQ frequency and Worklet mix automation change the rendered spectrum', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2({ totalBars: 2 });
+  const lane = (a, b) => ({ points: [{ tick: 0, value: a, interp: 'step' }, { tick: 3840, value: b }] });
+  project.tracks.push({ id: 't', kind: 'instrument', name: 'Sweep', instrument: { patchId: 'basic-sawtooth' },
+    clips: [{ id: 'c', startTick: 0, durationTicks: 7680, notes: [0, 3840].map(tick =>
+      ({ tick, pitch: 81, velocity: 112, duration: 3360 })) }],
+    channel: { gainDb: -6, mute: false, solo: false, pan: 0, eq: { enabled: true,
+      bands: [{ type: 'lowpass', freqHz: 400, gainDb: 0, q: 0.707 }] } },
+    automation: { 'eq:0:freqHz': lane(400, 8000) } });
+  const analyze = () => page.evaluate(async project => {
+    const results = [];
+    for (const bar of [1, 2]){
+      const report = await window.__MUSE_HEADLESS__.analyzeProject({ project, startBar: bar, endBar: bar });
+      results.push(report.master);
+    }
+    return results;
+  }, project);
+  const [low, high] = await analyze();
+  assert.ok(high.bandRmsDbfs.presence_2k_6k > low.bandRmsDbfs.presence_2k_6k + 10);
+  project.master.inserts = [{ id: 'sat', type: 'saturator', enabled: true, params: { outputDb: -24, driveDb: 0 } }];
+  project.master.automation = { 'fx:sat:mixPct': lane(0, 100) };
+  const [dry, wet] = await analyze();
+  assert.ok(Math.abs(dry.rmsDbfs - low.rmsDbfs) < 0.5 && wet.rmsDbfs < high.rmsDbfs - 20);
+});

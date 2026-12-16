@@ -3,21 +3,21 @@ import { timeCoefficient } from './dynamics.js';
 const CONTROL_FRAMES = 16;
 
 export function createDynamicEq(sampleRate, params) {
-  const { frequencyHz, q, thresholdDb, maxCutDb, attackMs, releaseMs } = params;
-  const angle = 2 * Math.PI * Math.min(frequencyHz, sampleRate * 0.45) / sampleRate;
-  const cosine = Math.cos(angle);
-  const alpha = Math.sin(angle) / (2 * q);
-  const bandGain = alpha / (1 + alpha);
-  const bandA1 = -2 * cosine / (1 + alpha);
-  const bandA2 = (1 - alpha) / (1 + alpha);
-  const attack = timeCoefficient(attackMs, sampleRate);
-  const release = timeCoefficient(releaseMs, sampleRate);
   const detectorZ1 = new Float64Array(2), detectorZ2 = new Float64Array(2);
   const filterZ1 = new Float64Array(2), filterZ2 = new Float64Array(2);
-  let envelope = 0, counter = 0, previousCut;
+  let envelope = 0, counter = 0, previousCut, previousAlpha, previousCosine;
   let b0 = 1, b2 = 0, a1 = 0, a2 = 0;
 
   return (input, output) => {
+    const { frequencyHz, q, thresholdDb, maxCutDb, attackMs, releaseMs } = params;
+    const angle = 2 * Math.PI * Math.min(frequencyHz, sampleRate * 0.45) / sampleRate;
+    const cosine = Math.cos(angle);
+    const alpha = Math.sin(angle) / (2 * q);
+    const bandGain = alpha / (1 + alpha);
+    const bandA1 = -2 * cosine / (1 + alpha);
+    const bandA2 = (1 - alpha) / (1 + alpha);
+    const attack = timeCoefficient(attackMs, sampleRate);
+    const release = timeCoefficient(releaseMs, sampleRate);
     for (let frame = 0; frame < output[0].length; frame++) {
       let power = 0;
       for (let channel = 0; channel < output.length; channel++) {
@@ -31,7 +31,9 @@ export function createDynamicEq(sampleRate, params) {
       envelope = power + coefficient * (envelope - power);
       if (counter === 0) {
         const cut = Math.min(maxCutDb, Math.max(0, 10 * Math.log10(envelope) - thresholdDb));
-        if (cut !== previousCut) {
+        if (cut !== previousCut || alpha !== previousAlpha || cosine !== previousCosine) {
+          previousAlpha = alpha;
+          previousCosine = cosine;
           const gain = 10 ** (-cut / 40);
           const norm = 1 / (1 + alpha / gain);
           b0 = (1 + alpha * gain) * norm;

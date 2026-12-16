@@ -121,8 +121,11 @@ export class HybridBackend extends AudioBackendAdapter {
     const activeFx = effect => effect.enabled && effect.type === 'clap-fx';
     const groups = (project.buses ?? []).filter(bus => bus.kind === 'group' && !bus.mute &&
       bus.inserts?.some(activeFx) && project.tracks.some(t => !t.channel.mute && t.outputBusId === bus.id));
+    const auxes = (project.buses ?? []).filter(b => b.kind === 'aux' && !b.mute && b.inserts?.some(activeFx) &&
+      project.tracks.some(t => !t.channel.mute && (t.channel.sends?.some(s => s.busId === b.id && s.gainDb > -120) ||
+        t.automation?.[b.id + 'Send']?.points.length || t.automation?.['send:' + b.id]?.points.length)));
     const masterFx = project.master.inserts?.some(activeFx);
-    if (!clapTracks.length && !fxTracks.length && !groups.length && !masterFx) return consume([]);
+    if (!clapTracks.length && !fxTracks.length && !groups.length && !auxes.length && !masterFx) return consume([]);
     if (clapTracks.length > 32 || new Set(clapTracks.map(t => t.id)).size !== clapTracks.length) {
       throw new Error('Expected up to 32 unique CLAP tracks');
     }
@@ -135,7 +138,7 @@ export class HybridBackend extends AudioBackendAdapter {
           stemMap.set(stem.trackId, stem);
         }
       }
-      if (fxTracks.length || groups.length || masterFx) {
+      if (fxTracks.length || groups.length || auxes.length || masterFx) {
         const host = await this.#clap.hostFingerprint();
         const clock = fxClock(project);
         // Track keys are always dry, independent of processing order. Group keys
@@ -164,7 +167,7 @@ export class HybridBackend extends AudioBackendAdapter {
             if (!effect.enabled || effect.type !== 'clap-fx') continue;
             const fxPlugin = await this.patchResolver.native.resolveFx(effect);
             if (!fxPlugin) throw new Error('Unregistered CLAP effect preset: ' + effect.preset);
-            if (outputPath !== undefined) await this.patchResolver.native.checkOutputPath(outputPath, fxPlugin.path);
+            if (outputPath !== undefined) await this.#clap.checkFxOutput(outputPath, fxPlugin.path);
             const params = effect.params ?? {};
             for (const name of Object.keys(params)) {
               if (!Object.hasOwn(fxPlugin.parameters ?? {}, name)) {
@@ -185,6 +188,8 @@ export class HybridBackend extends AudioBackendAdapter {
           }
           stemMap.set(stem.trackId, stem);
         };
+        const stageAutomation = (target, chain) => Object.fromEntries(Object.entries(target.automation ?? {})
+          .filter(([key]) => key.startsWith('eq:') || chain.some(f => key.startsWith('fx:' + f.id + ':'))));
         const done = new Set();
         const processTrack = async track => {
           if (done.has(track)) return;
@@ -198,7 +203,7 @@ export class HybridBackend extends AudioBackendAdapter {
           let start = 0;
           for (const [i, insert] of bus.inserts.entries()) {
             if (!activeFx(insert)) continue;
-            const stage = { ...bus, gainDb: 0, pan: 0, automation: undefined, inserts: bus.inserts.slice(start, i) };
+            const stage = { ...bus, gainDb: 0, pan: 0, automation: stageAutomation(bus, bus.inserts.slice(start, i)), inserts: bus.inserts.slice(start, i) };
             const pre = { ...project, master: { gainDb: 0 }, buses: project.buses.map(b => b === bus ? stage : b) };
             const input = await this.#bounce(pre, [...stemMap.values()], dir, assetPaths, id);
             await processFx(input, [insert], bus.automation);
@@ -207,12 +212,25 @@ export class HybridBackend extends AudioBackendAdapter {
         };
         for (const track of fxTracks) await processTrack(track);
         for (const bus of groups) await processGroup(bus);
+        for (const bus of auxes) {
+          const id = '@aux:' + bus.id;
+          let start = 0;
+          for (const [i, insert] of bus.inserts.entries()) {
+            if (!activeFx(insert)) continue;
+            const chain = bus.inserts.slice(start, i + 1);
+            const stage = { ...bus, inserts: chain, automation: stageAutomation(bus, chain) };
+            const pre = { ...project, master: { gainDb: 0 }, buses: project.buses.map(b => b === bus ? stage : b) };
+            const input = await this.#bounce(pre, [...stemMap.values()], dir, assetPaths, id);
+            await processFx(input, [insert], bus.automation);
+            start = i + 1;
+          }
+        }
         if (masterFx) {
           const { eq, quality, inserts, automation } = project.master;
           let start = 0;
           for (const [i, insert] of inserts.entries()) {
             if (!activeFx(insert)) continue;
-            const pre = { ...project, master: { gainDb: 0, eq, quality, inserts: inserts.slice(start, i) } };
+            const pre = { ...project, master: { gainDb: 0, eq, quality, automation: stageAutomation(project.master, inserts.slice(start, i)), inserts: inserts.slice(start, i) } };
             const input = await this.#bounce(pre, [...stemMap.values()], dir, assetPaths, '@master');
             await processFx(input, [insert], automation);
             start = i + 1;

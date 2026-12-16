@@ -1,12 +1,13 @@
 import { amplitudeDb, linkedPeak, timeCoefficient } from './dynamics.js';
 
-export function createTransientShaper(sampleRate, { attackDb, sustainDb }) {
+export function createTransientShaper(sampleRate, params) {
   const fastAttack = timeCoefficient(1, sampleRate);
   const fastRelease = timeCoefficient(25, sampleRate);
   const slowAttack = timeCoefficient(24, sampleRate);
   const slowRelease = timeCoefficient(160, sampleRate);
   let fast = 0, slow = 0;
   return (input, output) => {
+    const { attackDb, sustainDb } = params;
     for (let frame = 0; frame < output[0].length; frame++) {
       const peak = linkedPeak(input, frame);
       fast = peak + (peak > fast ? fastAttack : fastRelease) * (fast - peak);

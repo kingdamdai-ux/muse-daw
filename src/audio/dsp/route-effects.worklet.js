@@ -4,18 +4,36 @@ import { createTransientShaper } from './transient-shaper.js';
 import { createFdnRoom } from './fdn-room.js';
 import { createDynamicEq } from './dynamic-eq.js';
 
+import { createChorus } from './chorus.js';
+import { createSaturator } from './saturator.js';
+import { effectParameterRanges } from '../../core/effect-params.js';
+
 const processors = {
+  'stereo-chorus': createChorus, saturator: createSaturator,
   'vca-compressor': createCompressor, 'transient-shaper': createTransientShaper, 'fdn-room': createFdnRoom,
   'dynamic-eq': createDynamicEq,
 };
 
 class RouteEffectProcessor extends AudioWorkletProcessor {
+  static get parameterDescriptors(){
+    return Object.keys(processors).flatMap(type => effectParameterRanges(type).map(({ name, initial, min, max }) =>
+      ({ name: type + '.' + name, automationRate: 'k-rate', defaultValue: initial, minValue: min, maxValue: max })));
+  }
+
   constructor({ processorOptions: { type, params } }) {
     super();
+    this.controls = Object.keys(params).map(name => [name, type + '.' + name]);
+    this.params = params;
     this.processBlock = processors[type](sampleRate, params);
   }
 
-  process([input], [output]) {
+  process([input], [output], parameters) {
+    for (const [key, id] of this.controls){
+      const value = parameters[id]?.[0];
+      if (value !== undefined && value !== Math.fround(this.params[key])){
+        this.params[key] += (value - this.params[key]) * 0.4;
+      }
+    }
     this.processBlock(input, output);
     return true;
   }

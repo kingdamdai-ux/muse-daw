@@ -1,3 +1,5 @@
+import { customAux, fromAutomation } from '../core/migrate-v1.js';
+import { normalizeEffectParams } from '../core/effect-params.js';
 import { hasTimelineAudio, prepareTimelineAudio } from './timeline-audio.js';
 import { DRUM_PITCH } from '../core/constants.js';
 import { findRouteAPatch } from '../core/patch-catalog.js';
@@ -29,7 +31,25 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate, fold
       triggerPitch: findRouteAPatch(source.instrument.patchId)?.kind === 'drum' ? DRUM_PITCH.kick : null,
     });
   }
-  return { masterEffects: prepareMasterEffects(project), timelineAudio, instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
+  const auxRoutes = (project.buses ?? []).filter(b => customAux(b) && !b.mute).map(bus => {
+    const id = '@aux:' + bus.id;
+    const key = ['delay', 'reverb'].includes(bus.id) ? bus.id + 'Send' : 'send:' + bus.id;
+    const sends = new Map();
+    for (const [i, t] of project.tracks.entries()){
+      const send = t.channel.sends?.find(s => s.busId === bus.id);
+      const lane = t.automation?.[key];
+      if (send?.gainDb > -120 || lane?.points.length) sends.set(tracks[i], {
+        gain: send ? 10 ** (send.gainDb / 20) : 0, pre: send?.preFader,
+        points: lane?.points.map(p => ({ tick: p.tick / 80, value: p.value, interpolation: p.interp ?? 'step' })),
+      });
+    }
+    const buffer = project.auxBuffers?.get(id);
+    const last = buffer ? bus.inserts.findLastIndex(f => f.type === 'clap-fx' && f.enabled) : -1;
+    const effects = bus.inserts.slice(last + 1).filter(f => f.enabled && f.type === 'stereo-chorus')
+      .map(f => ({ ...f, params: normalizeEffectParams(f.type, f.params) }));
+    return { id, bus, sends, effects, buffer, lanes: fromAutomation(bus.automation, Infinity, ['vol', 'pan']) };
+  });
+  return { auxRoutes, masterEffects: prepareMasterEffects(project), timelineAudio, instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
 }
 
 export function browserRouteProject(project) {
@@ -40,14 +60,16 @@ export function browserRouteProject(project) {
     kind: track.routeKind ?? ({ drum: 'drum', sample: 'audio' }[track.type] ?? 'instrument'),
     ...(track.routeKind === 'audio' && { clips: original.get(track.routeId)?.clips }),
     instrument: track.routePatch ?? { patchId: '' },
-    channel: { inserts: track.routeEffects, sidechain: track.sidechain ? {
+    automation: original.get(track.routeId)?.automation,
+    channel: { sends: original.get(track.routeId)?.channel.sends, inserts: track.routeEffects, sidechain: track.sidechain ? {
       ...track.sidechain, sourceTrackId: project.tracks[track.sidechain.trigger]?.routeId ?? 'browser-track:' + track.sidechain.trigger,
       depthPct: track.sidechain.depth, releaseMs: track.sidechain.release,
     } : original.get(track.routeId)?.channel.sidechain },
   }));
   const buses = (project.folders ?? []).map(folder => ({ kind: 'group', id: folder.id, inserts: folder.inserts }));
-  if (project.routeReverb) buses.push(project.routeReverb);
-  return { tracks, master: { inserts: project.masterInserts }, assets: source?.assets, buses };
+  buses.push(...(source?.buses ?? []).filter(customAux));
+  if (project.routeReverb && !customAux(project.routeReverb)) buses.push(project.routeReverb);
+  return { tracks, auxBuffers: project.auxBuffers, master: { inserts: project.masterInserts }, assets: source?.assets, buses };
 }
 
 export function hasRouteAudio(project) {

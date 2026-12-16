@@ -75,6 +75,10 @@ export class ClapBackend extends AudioBackendAdapter {
     return this.#runExclusive(() => this.#render(options));
   }
 
+  checkFxOutput(outputPath, pluginPath) {
+    return this.patchResolver.checkOutputPath(outputPath, pluginPath, this.#command[0]);
+  }
+
   async hostFingerprint() {
     const { mtimeMs, size } = await stat(this.#command[0]);
     return { mtimeMs, size };
