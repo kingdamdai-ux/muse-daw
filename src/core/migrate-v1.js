@@ -76,7 +76,8 @@ function toNotes(track, scale){
   return notes.map(([key, velocity]) => {
     const [pitch, tick] = key.split(':').map(Number);
     return note(key, tick * scale, track.noteLengths?.[key] ?? TICKS_PER_STEP, pitch, velocity,
-      { ...(track.noteDetunes?.[key] !== undefined && { detuneCents: track.noteDetunes[key] }),
+      { ...(track.noteArticulations?.[key] !== undefined && { articulation: track.noteArticulations[key] }),
+        ...(track.noteDetunes?.[key] !== undefined && { detuneCents: track.noteDetunes[key] }),
         ...(track.noteProbabilities?.[key] !== undefined && { probability: track.noteProbabilities[key] }) });
   });
 }
@@ -127,7 +128,7 @@ function toTrack(track, index, tracks, assets, scale, durationTicks){
     id, name: track.name ?? TRACK_NAMES[track.type], kind,
     ...(track.folderId !== undefined && { outputBusId: groupId(track.folderId) }),
     channel: toChannel(track, tracks),
-    instrument: { patchId, params, ...(assetId && { assetId }) },
+    instrument: { patchId, params, ...(track.routeArticulation !== undefined && { articulation: track.routeArticulation }), ...(assetId && { assetId }) },
     clips: [clip],
     ...(track.automation && { automation: Object.fromEntries(Object.entries(track.automation)
       .map(([key, points]) => [key, toLane(points, scale)])) }),
@@ -490,6 +491,9 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
     velocities: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, note.velocity])),
     ...(notes.some(note => note.probability !== undefined) && { noteProbabilities: Object.fromEntries(
       Object.entries(events).filter(([, n]) => n.probability !== undefined).map(([k, n]) => [k, n.probability])) }),
+    ...(instrument.articulation !== undefined && { routeArticulation: instrument.articulation }),
+    ...(notes.some(note => note.articulation !== undefined) && { noteArticulations: Object.fromEntries(
+      Object.entries(events).filter(([, n]) => n.articulation !== undefined).map(([key, n]) => [key, n.articulation])) }),
     ...(notes.some(note => note.detuneCents !== undefined) && { noteDetunes: Object.fromEntries(
       Object.entries(events).filter(([, note]) => note.detuneCents !== undefined).map(([key, note]) => [key, note.detuneCents])) }),
     noteLengths: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, Math.min(note.duration, steps * TICKS_PER_STEP)])),

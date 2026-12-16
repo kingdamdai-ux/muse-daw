@@ -108,6 +108,7 @@ export function validateProjectV2(doc){
     const { patchId, zones } = track.instrument;
     if (zones && patchId !== 'user-sampler') throw new Error('Zones require user-sampler');
     for (const zone of zones ?? []){
+      if (zone.seqPosition > (zone.seqLength ?? 1)) throw new Error('Sampler seqPosition exceeds seqLength');
       if ((zone.lowPitch ?? 0) > (zone.highPitch ?? 127) || (zone.lowVelocity ?? 1) > (zone.highVelocity ?? 127) ||
           (zone.loopStartSec ?? 0) >= (zone.loopEndSec ?? Infinity)) throw new RangeError('Invalid sampler zone bounds');
       const asset = doc.assets?.[zone.assetId];

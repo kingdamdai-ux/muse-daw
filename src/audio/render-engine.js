@@ -1,3 +1,4 @@
+import { resolveNoteArticulation, sustainedNoteEndTick } from '../core/articulation.js';
 import { interpolatedSample, renderSamplerClip, samplerClipFrames } from './dsp/warp.js';
 import { shouldTriggerNoteProbability } from '../core/probability.js';
 import { startTimelineAudio } from './timeline-audio.js';
@@ -124,13 +125,14 @@ function noteLength(track, midi, tick){
   return track.noteLengths?.[midi + ':' + tick];
 }
 
-function soundingNoteEnd(track, end, limit){
-  var lane = track.midiAutomation?.cc64;
-  if (midiLaneValue('cc64', lane, end) < 64) return end;
-  for (var i = midiTimelinePoint(lane.points, end); lane.points[i]?.tick < limit; i++){
-    if (lane.points[i].value < 64) return lane.points[i].tick;
-  }
-  return limit;
+function soundingNoteEnd(track, end, limit, midi, start = 0, notes = track.notes){
+  const points = track.midiAutomation?.cc64?.points;
+  if (!points?.length) return end;
+  let next = Infinity;
+  if (midi !== undefined) forEachNote(track, (pitch, tick) => {
+    if (pitch === midi && tick > start && tick < next) next = tick;
+  }, notes);
+  return sustainedNoteEndTick(start, end, points, limit, next);
 }
 
 var DEFAULT_COMPRESSOR = { enabled: false, strength: 50 };
@@ -609,9 +611,9 @@ function activePlugin(project, definitions, id){
   if (id && project.plugins?.some(ref => ref.id === id && ref.enabled)) return definitions?.get(id);
 }
 
-function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false, detuneCents = 0){
+function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false, detuneCents = 0, articulation){
   const instrumentPlayer = g.instrumentPlayers.get(track);
-  if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity, g.midiControls(track), detuneCents);
+  if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity, g.midiControls(track), detuneCents, articulation);
   var plugin = g.getPlugin(track.pluginInstrument);
   if (plugin){
     try { return playPluginVoice(c, plugin, dest, midi, time, duration, velocity); }
@@ -1637,6 +1639,8 @@ function restoreProjectTracks(p, steps){
       if (saved.chordTrack) track.chordTrack = structuredClone(saved.chordTrack);
       if (saved.accompaniment) track.accompaniment = structuredClone(saved.accompaniment);
       if (saved.noteProbabilities) track.noteProbabilities = { ...saved.noteProbabilities };
+      if (saved.noteArticulations) track.noteArticulations = { ...saved.noteArticulations };
+      if (saved.routeArticulation !== undefined) track.routeArticulation = saved.routeArticulation;
       if (saved.noteDetunes) track.noteDetunes = { ...saved.noteDetunes };
       if (saved.noteLengths) track.noteLengths = { ...saved.noteLengths };
       if (track.type === 'sampler') track.keymap = saved.keymap;
@@ -2024,14 +2028,19 @@ function scheduleTick(c, g, tick, time, project, tracks = audibleTracks(project)
         if (!noteTriggers(project, track, midi, position, pass)) return;
         var length = notes === comparisonNotes ? undefined :
           noteLength(clipPlayback?.pattern ?? takePattern ?? track, midi, position);
-        var release = position + (length ?? TICKS_PER_STEP * 0.95);
+        const key = midi + ':' + position;
+        const act = track.noteArticulations?.[key] ?? track.routeArticulation;
+        // Express gate changes at IR resolution before returning to fractional legacy ticks.
+        const gate = length ?? TICKS_PER_STEP * 0.95;
+        const played = act && resolveNoteArticulation({ durationTicks: gate * 80, velocity, articulation: act });
+        var release = position + (played ? played.durationTicks / 80 : gate);
         var limit = clipPlayback ? endTick : compNoteEnd(track, position, endTick);
         var truncated = limit < endTick && release > limit;
-        var noteDuration = length === undefined && !truncated && !track.midiAutomation?.cc64 ? duration * 0.95 :
-          elapsed(position, soundingNoteEnd(track, Math.min(release, limit), limit));
+        var noteDuration = !played && length === undefined && !truncated && !track.midiAutomation?.cc64 ? duration * 0.95 :
+          elapsed(position, soundingNoteEnd(track, Math.min(release, limit), limit, midi, position, notes));
         playPitchedNote(c, g, track, midi, startTime(midi, position), noteDuration,
-          grooveVelocity(project, track, midi, position, velocity),
-          destination(track), length !== undefined || truncated, track.noteDetunes?.[midi + ':' + position]);
+          grooveVelocity(project, track, midi, position, played ? played.velocity : velocity),
+          destination(track), length !== undefined || truncated || !!played, track.noteDetunes?.[key], act);
       }, notes);
     }
   });

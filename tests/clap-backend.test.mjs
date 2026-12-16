@@ -635,3 +635,18 @@ test('CLAP probability uses the absolute unswung tick and original track index',
   assert.deepEqual(plan().filter(e => e.type === 'on').map(e => e.frame),
     notes.filter(n => fire(50, 4, 100 + n.tick, 60)).map(n => 25 * (100 + n.tick)));
 });
+
+test('v4/v5 resolve note and instrument articulations before event conversion', () => {
+  const project = arrangement();
+  const track = project.tracks[0];
+  track.instrument.articulation = 'staccato';
+  track.clips[0].notes = [undefined, 'legato', 'marcato'].map((act, i) => ({
+    tick: i * 1100, duration: 960, pitch: 60, velocity: 80, ...(act && { articulation: act }),
+  }));
+  for (const plan of [prepareClapRenderV4, prepareClapRenderV5]) {
+    const { events } = plan({ project }).tracks[0];
+    const notes = events.filter(e => e.type === 'on' || e.type === 'off');
+    assert.deepEqual([0, 2, 4].map(i => notes[i + 1].frame - notes[i].frame), [432, 1000, 749].map(d => d * 25));
+    assert.equal(notes[4].velocity, 98 / 127);
+  }
+});

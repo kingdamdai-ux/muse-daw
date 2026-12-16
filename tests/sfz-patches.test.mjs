@@ -335,3 +335,13 @@ test('withSfzPitchMix applies per-piece gainDb and stereo pan only to configured
   assert.ok(Math.abs(events[2].gain - 10 ** (-6 / 20)) < 1e-6);
   assert.equal(events[2].pan, 0.65);
 });
+
+test('pedal changes stop at retrigger and custom articulations keep their gate', async () => {
+  const { sustainedNoteEndTick, resolveNoteArticulation } = await import('../src/core/articulation.js');
+  const pedal = [{ tick: 0, value: 64 }, { tick: 440, value: 0 }, { tick: 441, value: 127 }];
+  assert.equal(sustainedNoteEndTick(0, 120, pedal, 960, 300), 300);
+  assert.equal(sustainedNoteEndTick(0, 120, pedal, 960), 440);
+  assert.equal(sustainedNoteEndTick(0, 440, pedal, 960), 440);
+  assert.deepEqual(resolveNoteArticulation({ durationTicks: 100, velocity: 78, articulation: 'pizz' }),
+    { durationTicks: 100, velocity: 78, zoneArticulation: 'pizz' });
+});

@@ -6657,6 +6657,8 @@ function pitchedSnapshot(track){
   });
   return { notes: notes, velocities: velocities,
            ...(track.noteProbabilities && { noteProbabilities: { ...track.noteProbabilities } }),
+           ...(track.noteArticulations && { noteArticulations: { ...track.noteArticulations } }),
+           ...(track.routeArticulation !== undefined && { routeArticulation: track.routeArticulation }),
            ...(track.noteDetunes && { noteDetunes: { ...track.noteDetunes } }),
            ...(Object.keys(noteLengths).length && { noteLengths }), vol: track.vol, pan: track.pan,
            mute: track.mute, solo: track.solo,
@@ -8558,7 +8560,7 @@ const previewNotes = new WeakMap();
 const previewPlayback = new Map();
 
 function previewScore(track){
-  return JSON.stringify([track.notes, track.noteLengths, track.noteDetunes, track.midiAutomation, track.routePatch,
+  return JSON.stringify([track.notes, track.noteLengths, track.noteDetunes, track.noteArticulations, track.routeArticulation, track.midiAutomation, track.routePatch,
     track.waveform, track.octave, track.instrumentTone, track.windTone, track.midiEffects,
     track.swing, track.groove, track.humanize, track.takes, track.comp,
     state.bpm, state.tempoMap, state.midiTempos, state.swing, state.stepCount]);

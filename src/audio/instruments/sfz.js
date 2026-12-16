@@ -190,9 +190,10 @@ export function createSfzPatch(regions) {
     createPlayer(context, _onError, pitchMix = null) {
       const sequence = new Map();
       let voices = [];
-      function select(midi, velocity, trigger) {
+      function select(midi, velocity, trigger, articulation) {
         const positions = new Map();
         return regions.filter(region => {
+          if (articulation !== undefined && region.articulation !== undefined && region.articulation !== articulation) return false;
           if ((region.trigger ?? 'attack') !== trigger ||
               midi < region.lokey || midi > region.hikey || velocity < region.lovel || velocity > region.hivel) return false;
           if (!(region.seq_length > 1)) return true;
@@ -205,10 +206,10 @@ export function createSfzPatch(regions) {
           return positions.get(key) === (region.seq_position ?? 1);
         });
       }
-      return (destination, midi, time, duration, velocity, controls, detuneCents = 0) => {
+      return (destination, midi, time, duration, velocity, controls, detuneCents = 0, articulation) => {
         const pieceMix = pitchMix?.get(midi) ?? null;
         voices = voices.filter(({ voice }) => voice.end > time);
-        const attacks = select(midi, velocity, 'attack');
+        const attacks = select(midi, velocity, 'attack', articulation);
         const groups = new Set(attacks.map(region => region.group).filter(group => group !== undefined));
         voices = voices.filter(({ offBy, voice }) => {
           if (!groups.has(offBy) || voice.time >= time) return true;
@@ -222,7 +223,7 @@ export function createSfzPatch(regions) {
           if (region.off_by !== undefined) voices.push({ offBy: region.off_by, voice });
         }
         function playReleases(when) {
-          for (const region of select(midi, velocity, 'release')) {
+          for (const region of select(midi, velocity, 'release', articulation)) {
             playRegion(context, destination, region, midi + detuneCents / 100, when, null, velocity, controls, pieceMix);
           }
         }

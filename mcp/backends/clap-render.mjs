@@ -1,3 +1,4 @@
+import { resolveNoteArticulation, STANDARD_ARTICULATIONS } from '../../src/core/articulation.js';
 import { shouldTriggerNoteProbability } from '../../src/core/probability.js';
 import { V2_PPQN } from '../../src/core/constants.js';
 import { validateProjectV2 } from '../../src/core/schema-v2.js';
@@ -31,24 +32,26 @@ function checkMix({ buses, master }, { channel, outputBusId, automation }, macro
     (!Object.keys(master.multiband ?? {}).length || master.multiband.enabled === false), 'no master DSP');
 }
 
-function noteEvents(clips, totalTicks, clock, events, trackIndex) {
+function noteEvents(clips, totalTicks, clock, events, trackIndex, defaultArticulation) {
   let noteId = 0;
   for (const clip of clips) {
     requireSupport(clip.audioAssetId === undefined && !clip.audioOffsetSec && (clock || !hasAutomation(clip.controllers)),
       'note clips without audio or controllers');
     if (clock) controllerEvents(clip, events, clock.frame, totalTicks);
     for (const note of clip.notes ?? []) {
-      requireSupport((!note.detuneCents || clock?.version === 5) && note.articulation === undefined,
+      requireSupport((!note.detuneCents || clock?.version === 5) && (note.articulation === undefined || clock && STANDARD_ARTICULATIONS.includes(note.articulation)),
         'notes without unsupported detune or articulation');
       const start = clip.startTick + note.tick;
-      const end = start + note.duration;
-      requireSupport(end <= totalTicks, 'notes ending within the song');
+      const { durationTicks, velocity } = resolveNoteArticulation({ startTick: start, maxEndTick: totalTicks,
+        durationTicks: note.duration, velocity: note.velocity, articulation: note.articulation, defaultArticulation });
+      const end = start + durationTicks;
+      requireSupport(start + note.duration <= totalTicks, 'notes ending within the song');
       const key = note.pitch;
       if (!shouldTriggerNoteProbability(note.probability, trackIndex, start, key)) continue;
       const shift = clock && start % 480 === 240 ? clock.swing * 240 : 0;
       const first = clock ? clock.frame(start + shift) : start * framesPerTick;
       const last = clock ? clock.frame(Math.min(totalTicks, end + shift)) : end * framesPerTick;
-      events.push({ frame: first, type: 'on', noteId, key, velocity: note.velocity / 127,
+      events.push({ frame: first, type: 'on', noteId, key, velocity: velocity / 127,
         ...(note.detuneCents && { semitones: note.detuneCents / 100 }) },
         { frame: last, type: 'off', noteId, key, velocity: 0 });
       noteId++;
@@ -73,7 +76,7 @@ function prepareTrack(project, track, totalTicks, inMix, clock, dry = false, tra
   const { patchId, params, assetId, articulation } = track.instrument;
   const macros = clock?.version === 5;
   const reference = patchId === referencePatch;
-  requireSupport(validPatchId(patchId) && assetId === undefined && articulation === undefined &&
+  requireSupport(validPatchId(patchId) && assetId === undefined && (articulation === undefined || clock && STANDARD_ARTICULATIONS.includes(articulation)) &&
     Object.entries(params ?? {}).every(([name, value]) =>
       (macros && Object.hasOwn(macroParameters, name)) || reference &&
       ((name === 'waveform' && value === 'sine') || (name === 'octave' && value === 0))),
@@ -95,7 +98,7 @@ function prepareTrack(project, track, totalTicks, inMix, clock, dry = false, tra
   }
   return {
     trackGainDb: dry ? 0 : track.channel.gainDb, pan: dry ? 0 : track.channel.pan, inMix: !dry && inMix,
-    events: noteEvents(track.clips, totalTicks, clock, events, trackIndex),
+    events: noteEvents(track.clips, totalTicks, clock, events, trackIndex, articulation),
   };
 }
 

@@ -398,7 +398,14 @@
         "offsetSec": { "type": "number", "minimum": 0 },
         "loopStartSec": { "type": "number", "minimum": 0 },
         "loopEndSec": { "type": "number", "exclusiveMinimum": 0 },
-        "oneShot": { "type": "boolean" }
+        "oneShot": { "type": "boolean" },
+        "group": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "offBy": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "seqLength": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "seqPosition": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "velTrackPct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "trigger": { "type": "string", "enum": ["attack", "release"] },
+        "articulation": { "type": "string", "minLength": 1, "maxLength": 32 }
       }
     },
     "instrumentSpec": {

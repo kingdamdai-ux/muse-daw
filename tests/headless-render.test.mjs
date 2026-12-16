@@ -1168,3 +1168,33 @@ test('user-sampler decodes a hashed one-shot and transposes by an octave', async
   }, project);
   assert.ok(Math.abs(counts[0] - 88) <= 2 && Math.abs(counts[1] - 176) <= 2, JSON.stringify(counts));
 });
+
+test('Route A piano sustains until CC64 up, and articulation shapes gate and attack', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2();
+  project.tracks.push({ id: 'p', name: 'Piano', kind: 'instrument', instrument: { patchId: 'sfz-grand-piano' },
+    channel: { gainDb: 0, pan: 0, mute: false, solo: false },
+    clips: [{ id: 'c', startTick: 0, durationTicks: 3840, notes: [{ tick: 0, pitch: 60, velocity: 75, duration: 480 }] }] });
+  const result = await page.evaluate(async project => {
+    const clip = project.tracks[0].clips[0];
+    async function play(act){
+      if (act) clip.notes[0].articulation = act;
+      const buffer = (await window.__MUSE_HEADLESS__.renderProject({ project })).master.buffer;
+      const x = buffer.getChannelData(0);
+      const power = (a, b) => x.slice(a * buffer.sampleRate, b * buffer.sampleRate).reduce((s, v) => s + v * v, 0) / (b - a);
+      return [power(0, 0.1), power(0.5, 1.5), power(1.85, 2), power(0.3, 0.45)];
+    }
+    const dry = await play('tenuto'), short = await play('staccato'), accent = await play('marcato');
+    clip.controllers = { cc64: { points: [{ tick: 0, value: 127 }, { tick: 2880, value: 0 }] } };
+    return { dry, short, accent, held: await play('tenuto') };
+  }, project);
+  const { dry, short, accent, held } = result;
+  assert.ok(held[1] > dry[1] * 4 && held[2] < held[1], JSON.stringify(result));
+  assert.ok(short[3] < dry[3] && accent[0] > dry[0], JSON.stringify(result));
+});

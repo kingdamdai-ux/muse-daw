@@ -1316,4 +1316,18 @@ test('sampler_configure plays chromatically and saves only portable audio refere
   const response = await fetch(base + '/__muse_sync/assets/' + uri.split('//')[1]);
   assert.equal(response.status, 200, uri);
   assert.ok(Buffer.from(await response.arrayBuffer()).equals(await readFile(path)));
+
+  const zone = pitch => ({ path, lowPitch: pitch, highPitch: pitch, rootPitch: pitch, oneShot: true });
+  const zones = [{ ...zone(46), group: 2, offBy: 1 },
+    ...[1, 2].map(seqPosition => ({ ...zone(42), group: 1, seqPosition, seqLength: 2,
+      tuneCents: seqPosition === 1 ? 1200 : 0, velTrackPct: 0 }))];
+  await assert.rejects(call('sampler_configure', { trackId, zones: [{ ...zone(42), seqPosition: 2 }] }), /seqPosition/);
+  await call('sampler_configure', { trackId, zones });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1, notes: [46, 42, 42].map((pitch, i) =>
+    ({ tick: [0, 192, 960][i], duration: 96, pitch, velocity: 100 })) });
+  await call('audio_export', { outputPath, format: 'wav24_48k' });
+  const kit = await readFile(outputPath);
+  for (const [start, hz] of [[0, 440], [5280, 880], [24480, 440]]) {
+    assert.ok(tonePower(kit, hz, start, 2400) > 100 * tonePower(kit, 1320 - hz, start, 2400));
+  }
 });
