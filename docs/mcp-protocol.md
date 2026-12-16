@@ -213,3 +213,9 @@ Web / Hybrid の `audio_auto_mix` は明示的に呼び出す編集ツールで�
 - `unmask` は ERB 解析を行い、優先度の低い側に動的 EQ を設定します。`maxDynamicEqTracks` は 0〜16、既定 4 です。上記の真偽値はすべて既定で有効です。通常の解析は引き続きマスキング検出を既定で無効とし、編集を行いません。
 
 戻り値はマスター指標 `before` / `after`、変更したチャンネル設定 `adjustments`、検出件数 `maskingBeforeCount` / `maskingAfterCount` です。無音や測定失敗時は変更されません。成功時の編集は 1 回の Undo で取り消せます。
+
+### M12-2 — 和声と生成
+
+`clip_generate` は trackId、startBar、endBar、pattern（chords / arpeggio / bassline / drums）を指定します。転調と拍子変更に従い、960 PPQN のノートを生成します。chords は voicing、rhythm、strumTicks、sustainPedal、arpeggio は direction、rateBeats、octaves、gatePct、bassline と drums は style に対応します。mode は replace_range または merge です。project_batch_edit でも利用できます。
+
+`harmony_analyze` は startBar、endBar、trackIds を任意指定し、音域、スケールとコード構成音の割合、短9度とスケール外の持続音候補を最大50件返します。プロジェクトは変更しません。

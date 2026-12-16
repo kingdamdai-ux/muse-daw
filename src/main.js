@@ -4159,7 +4159,7 @@ function harmonyAtTick(tick){
 }
 
 function harmonyIntervals(harmony = state.harmony){
-  return harmony.scale === 'minor' ? SCALES.minor : SCALES.major;
+  return SCALES[harmony.scale] ?? SCALES.major;
 }
 
 function scaleContains(harmony, midi){
@@ -4183,7 +4183,7 @@ function harmonyLabel(harmony){
 function validModulation(point){
   if (!point || typeof point !== 'object' || Array.isArray(point)) return false;
   return point.scale === 'base' ||
-    (['major', 'minor'].includes(point.scale) && Number.isInteger(point.root) &&
+    (Object.hasOwn(SCALES, point.scale) && Number.isInteger(point.root) &&
       inRange(point.root, 0, NOTE_NAMES.length - 1));
 }
 
@@ -8234,7 +8234,7 @@ function validateProject(project){
   var harmony = project.harmony;
   if (harmony !== undefined && (!harmony || !Number.isInteger(harmony.root) ||
       !inRange(harmony.root, 0, NOTE_NAMES.length - 1) ||
-      !['off', 'major', 'minor'].includes(harmony.scale) ||
+      (harmony.scale !== 'off' && !Object.hasOwn(SCALES, harmony.scale)) ||
       !PROGRESSIONS.some(function(preset){ return preset.id === harmony.progression; }))){
     throw new Error('コード進行またはスケールの設定が不正です。');
   }

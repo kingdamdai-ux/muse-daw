@@ -156,3 +156,35 @@ export function isMeterBeat(tick, meter, ppqn = TICKS_PER_BEAT){
   var beat = (tick - meter.tick) / (ppqn * 4 / meter.denominator);
   return Math.abs(beat - Math.round(beat)) < 1e-7;
 }
+
+export function measureMap({ transport }){
+  const { ppqn, initialTimeSignature, timeSignatures = [], totalBars } = transport;
+  const changes = new Map(timeSignatures.map(({ bar, numerator, denominator }) =>
+    [bar, [numerator, denominator]]));
+  let signature = initialTimeSignature;
+  const measures = [];
+  let tick = 0;
+  for (let bar = 1; bar <= totalBars; bar++){
+    signature = changes.get(bar) ?? signature;
+    const [beats, denominator] = signature;
+    const beatTicks = ppqn * 4 / denominator;
+    measures.push({ tick, beats, beatTicks });
+    tick += beats * beatTicks;
+  }
+  measures.push({ tick });
+  return measures;
+}
+
+export function barIndex(measures, bar){
+  if (!Number.isInteger(bar) || bar < 1 || bar >= measures.length){
+    throw new RangeError('bar is outside the arrangement');
+  }
+  return bar - 1;
+}
+
+export function clipRange(measures, startBar, endBar){
+  const start = measures[barIndex(measures, startBar)].tick;
+  const end = measures[barIndex(measures, endBar) + 1].tick;
+  if (start >= end) throw new RangeError('startBar must be at or before endBar');
+  return { start, end };
+}

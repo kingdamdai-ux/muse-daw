@@ -1,3 +1,4 @@
+import { analyzeProjectHarmony } from '../../src/core/harmony.js';
 import { autoMix } from '../auto-mix.mjs';
 import { autoMaster } from '../auto-master.mjs';
 import { previewAssets } from '../audio-files.mjs';
@@ -74,6 +75,7 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
     project_get_overview: args => store.session.getOverview(args),
     catalog_search_sounds: async args => ({ sounds: await backend.patchResolver.search(args) }),
     midi_import: args => importMidi(store.session, args),
+    harmony_analyze: args => analyzeProjectHarmony(store.session.getProject(), args),
     clip_read: args => store.session.readClipNotes(args),
     project_batch_edit: ({ operations }) => ({
       results: store.session.applyBatch(operations.map(op => op.tool

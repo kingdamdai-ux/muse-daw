@@ -1,30 +1,8 @@
 import { createEmptyProjectV2, validateProjectV2 } from './schema-v2.js';
 import { midiTimelinePoint, secondsBetweenTicks, tempoAtTick } from './timeline.js';
 
-function measureMap({ transport }){
-  const { ppqn, initialTimeSignature, timeSignatures = [], totalBars } = transport;
-  const changes = new Map(timeSignatures.map(({ bar, numerator, denominator }) =>
-    [bar, [numerator, denominator]]));
-  let signature = initialTimeSignature;
-  const measures = [];
-  let tick = 0;
-  for (let bar = 1; bar <= totalBars; bar++){
-    signature = changes.get(bar) ?? signature;
-    const [beats, denominator] = signature;
-    const beatTicks = ppqn * 4 / denominator;
-    measures.push({ tick, beats, beatTicks });
-    tick += beats * beatTicks;
-  }
-  measures.push({ tick });
-  return measures;
-}
-
-function barIndex(measures, bar){
-  if (!Number.isInteger(bar) || bar < 1 || bar >= measures.length){
-    throw new RangeError('bar is outside the arrangement');
-  }
-  return bar - 1;
-}
+import { barIndex, measureMap, clipRange } from './timeline.js';
+import { generateHarmonyClip } from './harmony.js';
 
 function tickAtBeat(measures, bar, beat){
   const measure = measures[barIndex(measures, bar)];
@@ -55,13 +33,6 @@ function durationTicks(durationBeats, beatTicks){
 export function beatsToTicks(project, durationBeats, { bar = 1 } = {}){
   const measures = measureMap(project);
   return durationTicks(durationBeats, measures[barIndex(measures, bar)].beatTicks);
-}
-
-function clipRange(measures, startBar, endBar){
-  const start = measures[barIndex(measures, startBar)].tick;
-  const end = measures[barIndex(measures, endBar) + 1].tick;
-  if (start >= end) throw new RangeError('startBar must be at or before endBar');
-  return { start, end };
 }
 
 function findTrack(project, trackId){
@@ -234,6 +205,11 @@ export function writeAudioClip(project, {
     ...(pitchCents !== undefined && { pitchCents }), ...(reverse && { reverse }), ...(pan !== undefined && { pan }) });
   track.clips.sort((a, b) => a.startTick - b.startTick);
   return { clipId: id, assetId, startTick, durationTicks: ticks };
+}
+
+function generateClipPattern(project, options){
+  if (findTrack(project, options.trackId).kind === 'audio') throw new Error('Select a MIDI track');
+  return writeClipNotes(project, { ...options, ...generateHarmonyClip(project, options) });
 }
 
 function writeClipNotes(project, {
@@ -498,7 +474,7 @@ const editors = {
   configureSampler,
   importMidiData, transformClips,
   setArrangementStructure, configureTrack, configureBus, setChannelStrip, setMasterChain,
-  writeClipNotes, writeAudioClip, writeAutomation,
+  generateClipPattern, writeClipNotes, writeAudioClip, writeAutomation,
 };
 
 export class ProjectSession {
@@ -531,6 +507,7 @@ export class ProjectSession {
 
   readClipNotes(params){ return readNotes(this.#project, params); }
   importMidiData(params){ return this.#edit('importMidiData', params); }
+  generateClipPattern(params){ return this.#edit('generateClipPattern', params); }
   transformClips(params){ return this.#edit('transformClips', params); }
 
   setArrangementStructure(params){ return this.#edit('setArrangementStructure', params); }

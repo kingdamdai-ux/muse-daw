@@ -74,7 +74,7 @@ export const projectV2Rules = {
           additionalProperties: false,
           properties: {
             root: { type: "integer", minimum: 0, maximum: 11 },
-            scale: { type: "string", enum: ["major","minor","off"] },
+            scale: { type: "string", enum: ["major","minor","dorian","phrygian","lydian","mixolydian","harmonic_minor","pentatonic_major","pentatonic_minor","off"] },
           },
         },
         modulations: {
@@ -86,7 +86,7 @@ export const projectV2Rules = {
             properties: {
               bar: { type: "integer", minimum: 1 },
               root: { type: "integer", minimum: 0, maximum: 11 },
-              scale: { type: "string", enum: ["major","minor"] },
+              scale: { type: "string", enum: ["major","minor","dorian","phrygian","lydian","mixolydian","harmonic_minor","pentatonic_major","pentatonic_minor"] },
             },
           },
         },
