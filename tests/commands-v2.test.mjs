@@ -189,3 +189,15 @@ test('audio clips consume twice the source at +1200 cents and validate pan and p
   assert.equal(session.getProject().tracks[1].clips[0].reverse, true);
   for (const bad of [{ pitchCents: 3000 }, { pan: 2 }]) assert.throws(() => session.writeAudioClip({ ...args, ...bad }));
 });
+
+test('warp keeps pitch independent of duration and follows source BPM', () => {
+  const session = makeSession();
+  const trackId = session.configureTrack({ action: 'add', kind: 'audio' });
+  const args = { trackId, assetId: 'warp', asset: { uri: 'sample.wav', kind: 'audio', durationSec: 1 }, startBar: 1 };
+  assert.equal(session.writeAudioClip({ ...args, warp: true, pitchCents: 1200 }).durationTicks, 1920);
+  session.setArrangementStructure({ initialBpm: 150 });
+  assert.equal(session.writeAudioClip({ ...args, sourceBpm: 120 }).durationTicks, 1920);
+  for (const invalid of [{ sourceBpm: 120, stretchRatio: 1 }, { stretchRatio: 5 }, { sourceBpm: 20 }]) {
+    assert.throws(() => session.writeAudioClip({ ...args, ...invalid }));
+  }
+});

@@ -1,5 +1,6 @@
 import { V1_TO_V2_TICK_SCALE } from '../core/constants.js';
-import { secondsBetweenTicks } from '../core/timeline.js';
+import { warpAudioRegion } from './dsp/warp.js';
+import { secondsBetweenTicks, tempoAtTick } from '../core/timeline.js';
 import { cachedDecode } from './decoded-cache.js';
 
 export function hasTimelineAudio(track){
@@ -69,17 +70,30 @@ function reverseRegion(context, buffer, offset, duration){
 // Clip envelopes stay anchored to the original timeline, even when seeking into a fade.
 export function startTimelineAudio(context, destination, project, clips, firstTick, when, endTick){
   const playing = [];
-  for (const { buffer, start, end, pitchCents = 0, pan = 0, reverse, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0 } of clips){
+  for (const { buffer, start, end, warp, stretchRatio, sourceBpm, loop, pitchCents = 0, pan = 0, reverse, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0 } of clips){
     const first = Math.max(firstTick, start);
     if (first >= Math.min(end, endTick)) continue;
-    const rate = 2 ** (pitchCents / 1200);
-    const length = Math.min(secondsBetweenTicks(project, start, end), (buffer.duration - audioOffsetSec) / rate);
+    const span = secondsBetweenTicks(project, start, end);
+    const warped = warp || stretchRatio !== undefined || sourceBpm !== undefined;
+    const pitch = 2 ** (pitchCents / 1200);
+    const rate = warped || loop ? 1 : pitch;
+    let period;
+    if (warped || loop){
+      const localBpm = tempoAtTick(project, project.transport ? start * V1_TO_V2_TICK_SCALE : start);
+      const stretch = warped ? stretchRatio ?? (sourceBpm ? localBpm / sourceBpm : 1) : pitch;
+      const ratio = Math.max(0.25, Math.min(4, stretch));
+      period = warpAudioRegion(context, buffer, { offsetSec: audioOffsetSec, reverse, pitchCents, loop,
+        stretchRatio: ratio, sourceDurationSec: Math.min(buffer.duration - audioOffsetSec, span * ratio) });
+      if (!period) continue;
+    }
+    const length = loop ? span : Math.min(span, period?.duration ?? (buffer.duration - audioOffsetSec) / rate);
     const elapsed = secondsBetweenTicks(project, start, first);
     const last = Math.min(length, secondsBetweenTicks(project, start, Math.min(end, endTick)));
     if (last <= elapsed) continue;
     const time = when + secondsBetweenTicks(project, firstTick, first);
     const source = context.createBufferSource();
-    source.buffer = reverse ? reverseRegion(context, buffer, audioOffsetSec, length * rate) : buffer;
+    source.buffer = period ?? (reverse ? reverseRegion(context, buffer, audioOffsetSec, length * rate) : buffer);
+    if (loop) source.loop = true;
     if (!source.buffer) continue;
     source.playbackRate.value = rate;
     const gain = context.createGain();
@@ -96,7 +110,9 @@ export function startTimelineAudio(context, destination, project, clips, firstTi
     for (const t of new Set([rise, length - fall, last])){
       if (t > elapsed && t <= last) gain.gain.linearRampToValueAtTime(level(t), time + (t - elapsed));
     }
-    source.start(time, (reverse ? 0 : audioOffsetSec) + elapsed * rate, (last - elapsed) * rate);
+    const offset = period ? Math.round(elapsed * period.sampleRate) % period.length / period.sampleRate
+      : (reverse ? 0 : audioOffsetSec) + elapsed * rate;
+    source.start(time, offset, (last - elapsed) * rate);
     source.onended = () => { source.disconnect(); gain.disconnect(); if (panner) panner.disconnect(); };
     playing.push(source);
   }

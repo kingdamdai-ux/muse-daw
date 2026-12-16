@@ -1,5 +1,5 @@
 import { createEmptyProjectV2, validateProjectV2 } from './schema-v2.js';
-import { midiTimelinePoint, secondsBetweenTicks } from './timeline.js';
+import { midiTimelinePoint, secondsBetweenTicks, tempoAtTick } from './timeline.js';
 
 function measureMap({ transport }){
   const { ppqn, initialTimeSignature, timeSignatures = [], totalBars } = transport;
@@ -191,7 +191,7 @@ function checkRangeTick(tick, range){
 
 export function writeAudioClip(project, {
   trackId, assetId, asset, startBar, beat = 1, durationBeats, durationTicks: ticks,
-  pitchCents, reverse, pan, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0, mode = 'replace_range',
+  warp, stretchRatio, sourceBpm, loop, pitchCents, reverse, pan, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0, mode = 'replace_range',
 }){
   const track = findTrack(project, trackId);
   if (track.kind !== 'audio') throw new Error('Audio clips require an audio track');
@@ -203,13 +203,18 @@ export function writeAudioClip(project, {
   if (asset?.kind !== 'audio' || audioOffsetSec >= asset.durationSec) throw new Error('Missing audio or invalid offset');
   const measures = measureMap(project);
   const startTick = tickAtBeat(measures, startBar, beat);
+  if (stretchRatio !== undefined && sourceBpm !== undefined) throw new Error('Specify stretchRatio or sourceBpm');
+  const warped = warp || stretchRatio !== undefined || sourceBpm !== undefined;
+  const rate = warped ? stretchRatio ?? (sourceBpm ? tempoAtTick(project, startTick) / sourceBpm : 1)
+    : 2 ** ((pitchCents ?? 0) / 1200);
+  if (!(rate >= 0.25 && rate <= 4)) throw new RangeError('Invalid stretch or pitch rate');
   const remaining = measures.at(-1).tick - startTick;
   if (durationBeats !== undefined){
     if (ticks !== undefined) throw new Error('Specify one clip duration');
     ticks = durationTicks(durationBeats, measures[startBar - 1].beatTicks);
   }
   if (ticks === undefined){
-    const seconds = (asset.durationSec - audioOffsetSec) / 2 ** ((pitchCents ?? 0) / 1200);
+    const seconds = (asset.durationSec - audioOffsetSec) / rate;
     if (!(seconds > 0)) throw new Error('Expected a positive audio duration');
     let low = 1, high = remaining;
     while (low < high){
@@ -225,6 +230,7 @@ export function writeAudioClip(project, {
   if (mode === 'replace_range') track.clips = track.clips.filter(c => !overlaps(c.startTick, c.durationTicks, range));
   (project.assets ??= {})[assetId] = asset;
   track.clips.push({ id, startTick, durationTicks: ticks, audioAssetId: assetId, audioOffsetSec, gainDb, fadeInSec, fadeOutSec,
+    ...definedFields({ warp, stretchRatio, sourceBpm, loop }),
     ...(pitchCents !== undefined && { pitchCents }), ...(reverse && { reverse }), ...(pan !== undefined && { pan }) });
   track.clips.sort((a, b) => a.startTick - b.startTick);
   return { clipId: id, assetId, startTick, durationTicks: ticks };

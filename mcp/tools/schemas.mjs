@@ -93,7 +93,7 @@ export const toolSchemas = [
   ['audio_clip_write', 'Place a local WAV or FLAC on an audio track. The default duration is the remaining source length.',
     object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
       durationBeats: positive, mode: choice('merge', 'replace_range'),
-      ...fields(defs.clip, 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec') }, ['trackId', 'path', 'startBar'])],
+      ...fields(defs.clip, 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec') }, ['trackId', 'path', 'startBar'])],
   ['clip_read', 'Read notes and controller points in a one-based inclusive bar range.',
     object(clip, ['trackId', 'startBar', 'endBar'])],
   ['project_batch_edit', 'Apply operations atomically as one command history entry.',

@@ -1093,3 +1093,36 @@ test('pre-fader sends round-trip through the browser projection and preview carr
   } });
   await call('browser_preview_sync');
 });
+
+test('WSOLA preserves stereo pitch and loop phase across a bar seek', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2({ totalBars: 4 });
+  const { encodeWav } = await import('../src/audio/render-engine.js');
+  const samples = Float32Array.from({ length: 48000 }, (_, i) => 0.2 * Math.sin(i * 440 * Math.PI / 24000));
+  const wav = encodeWav({ sampleRate: 48000, length: samples.length, numberOfChannels: 2, getChannelData: () => samples });
+  project.assets = { tone: { kind: 'audio', uri: 'data:audio/wav;base64,' + Buffer.from(await wav.arrayBuffer()).toString('base64') } };
+  project.tracks.push({ id: 'a', kind: 'audio', name: 'Tape', instrument: { patchId: 'audio-sample' },
+    channel: { mute: false, solo: false, gainDb: 0, pan: 0 }, clips: [
+      { id: 'c', startTick: 0, durationTicks: 15360, audioAssetId: 'tone', warp: true, stretchRatio: 0.5 }] });
+  const result = await page.evaluate(async project => {
+    const play = async startBar => (await window.__MUSE_HEADLESS__.renderProject({ project, startBar })).master.buffer.getChannelData(0);
+    const clip = project.tracks[0].clips[0];
+    const count = (x, i) => x.slice(i, i + 48000).filter((v, j) => v <= 0 && x[i + j + 1] > 0).length;
+    const slow = await play(1);
+    clip.loop = true;
+    const full = await play(1), part = await play(3);
+    Object.assign(clip, { loop: false, pitchCents: 1200, stretchRatio: 1 });
+    const high = await play(1);
+    return { slow: count(slow, 48000), high: count(high, 0), tail: count(high, 48000),
+      bars: [0, 1, 2, 3].map(b => count(full, b * 96000)),
+      delta: part.slice(0, 96000).reduce((d, v, i) => Math.max(d, Math.abs(v - full[i + 192000])), 0) };
+  }, project);
+  assert.ok(Math.abs(result.slow - 440) < 13 && Math.abs(result.high - 880) < 26 && !result.tail, JSON.stringify(result));
+  assert.ok(result.bars.every(n => n > 420) && result.delta < 1e-4, JSON.stringify(result));
+});

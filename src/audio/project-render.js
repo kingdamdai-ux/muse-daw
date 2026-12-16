@@ -15,7 +15,8 @@ import {
 function isLegacyOneShot(project, track){
   const [clip] = track.clips;
   return track.clips.length === 1 && clip.gainDb === undefined && clip.fadeInSec === undefined &&
-    clip.fadeOutSec === undefined && !clip.audioOffsetSec && !project.assets?.[clip.audioAssetId]?.uri.startsWith('muse-asset://');
+    clip.fadeOutSec === undefined && !clip.warp && !clip.loop && !clip.sourceBpm && !clip.stretchRatio &&
+    !clip.reverse && !clip.pitchCents && !clip.pan && !clip.audioOffsetSec && !project.assets?.[clip.audioAssetId]?.uri.startsWith('muse-asset://');
 }
 
 export async function toLegacyProject(project, { embedOneShots = false } = {}){
