@@ -1,6 +1,6 @@
 import { cachedDecode } from './decoded-cache.js';
 import { hasTimelineAudio } from './timeline-audio.js';
-import { DEFAULT_STEPS, TICKS_PER_STEP } from '../core/constants.js';
+import { DEFAULT_STEPS, TICKS_PER_STEP, V1_TO_V2_TICK_SCALE } from '../core/constants.js';
 import { customAux, findLegacyAuxBus, isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
 import { secondsBetweenTicks } from '../core/timeline.js';
@@ -126,6 +126,21 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
   const range = firstStep === 0 && endStep === stepCount ? null : { start: firstStep, end: endStep - 1 };
   const arrangementSeconds = secondsBetweenTicks(audioProject, firstStep * TICKS_PER_STEP, endStep * TICKS_PER_STEP);
   const tracks = audibleTracks(audioProject);
+  if (bounce?.sourceId){
+    // Render just the requested pre-master strip. Bus mode suppresses wet
+    // returns and retains sidechain inputs without feeding them to the mix.
+    const index = project.tracks.findIndex(t => t.id === bounce.sourceId);
+    const group = (project.buses ?? []).filter(b => b.kind === 'group').findIndex(b => b.id === bounce.sourceId);
+    const folder = group < 0 ? null : audioProject.folders[group];
+    const selected = index >= 0 ? [audioProject.tracks[index]] :
+      audioProject.tracks.filter(t => folder && !t.mute && t.folderId === folder.id);
+    if (!selected.length) throw new Error('No bounce sources');
+    const first = bounce.start / V1_TO_V2_TICK_SCALE, last = bounce.end / V1_TO_V2_TICK_SCALE;
+    const duration = secondsBetweenTicks(audioProject, first, last);
+    const buffer = await renderWav({ ...audioProject, folders: folder ? [folder] : [] }, selected,
+      duration, 'bus', { start: first / TICKS_PER_STEP, end: last / TICKS_PER_STEP - 1 }, audioProject.tracks);
+    return { buffer, startBar, endBar, arrangementSeconds: duration, reused: false };
+  }
   const buffer = hit ? copyMaster(hit.buffer)
     : await renderWav(audioProject, tracks, wavDuration(audioProject, tracks, range), 'mix', range);
   if (!hit) lastMaster = key ? { key, buffer: copyMaster(buffer), startBar, endBar, arrangementSeconds } : null;

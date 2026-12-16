@@ -1,8 +1,5 @@
 /* ステムを無圧縮のZIPにまとめ、ブラウザから一度にダウンロードする。 */
-var zipCrcTable = Uint32Array.from({ length: 256 }, function(_, byte){
-  for (var bit = 0; bit < 8; bit++) byte = (byte >>> 1) ^ ((byte & 1) ? 0xedb88320 : 0);
-  return byte;
-});
+import { updateCrc32 } from '../core/zip.js';
 
 export async function zipEntry(name, blob, offset){
   var filename = new TextEncoder().encode(name);
@@ -12,7 +9,7 @@ export async function zipEntry(name, blob, offset){
   var crc = 0xffffffff;
   var reader = blob.stream().getReader();
   for (var chunk = await reader.read(); !chunk.done; chunk = await reader.read()){
-    for (var byte of chunk.value) crc = (crc >>> 8) ^ zipCrcTable[(crc ^ byte) & 0xff];
+    crc = updateCrc32(chunk.value, crc);
   }
   crc ^= 0xffffffff;
 

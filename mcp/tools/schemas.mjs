@@ -97,7 +97,7 @@ function inlineReferences(schema) {
 
 export const toolSchemas = [
   ['project_manage', 'Create, load, save, snapshot, or restore the current project.',
-    { ...object({ action, title: { type: 'string' }, path: string, snapshotId: string }, ['action']),
+    { ...object({ action, title: { type: 'string' }, path: string, snapshotId: string, bundleAssets: boolean }, ['action']),
       allOf: [
         { if: { properties: { action: choice('load', 'save') } }, then: { required: ['path'] } },
         { if: { properties: { action: choice('restore') } }, then: { required: ['snapshotId'] } },
@@ -109,10 +109,13 @@ export const toolSchemas = [
   ['sampler_configure', 'Play local WAV or FLAC samples across pitch and velocity zones.',
     object({ trackId: string, zones: { ...defs.instrumentSpec.properties.zones,
       items: object({ path: string, ...defs.samplerZone.properties }, ['path']) } }, ['trackId', 'zones'])],
+  ['track_bounce', 'Resample one track or group into a timeline audio clip in one edit.',
+    object({ sourceId: string, ...range, targetTrackId: string, targetStartBar: bar, mode: choice('post_fader', 'pre_fader', 'dry'),
+      insertMode: choice('replace_range', 'merge'), muteSource: boolean, name: string }, ['sourceId'])],
   ['audio_clip_write', 'Place a local WAV or FLAC on an audio track. The default duration is the remaining source length.',
-    object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
+    { ...object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
       durationBeats: positive, mode: choice('merge', 'replace_range'),
-      ...fields(defs.clip, 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec') }, ['trackId', 'path', 'startBar'])],
+      ...fields(defs.clip, 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec') }, ['trackId', 'startBar']), anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
   ['midi_import', 'Import a local format 0 or 1 MIDI file at 960 PPQN.',
     object({ path: string, targetTrackId: string, startBar: bar, mode: choice('append_tracks', 'merge', 'replace_range'),
       importTransport: boolean, importHarmony: boolean, transposeSemitones: { type: 'integer' } }, ['path'])],
@@ -145,7 +148,7 @@ export const toolSchemas = [
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.filter(tool => !['audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => !['track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
     case 'catalog_search_sounds':
       return { ...tool, description: 'Search locally registered CLAP instruments by patch ID, name or category.' };

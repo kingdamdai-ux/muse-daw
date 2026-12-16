@@ -401,7 +401,9 @@ test('Surge XT Effects.clap processes both CLAP and audio stems in HybridBackend
   }));
   const backend = new HybridBackend({ mapPath });
   t.after(() => backend.dispose());
-  const call = createToolHandler(new SessionStore(), backend);
+  const store = new SessionStore();
+  t.after(() => store.dispose());
+  const call = createToolHandler(store, backend);
 
   const { sounds } = await call('catalog_search_sounds', { kind: 'effect' });
   assert.equal(sounds[0].patchId, 'surge-xt-fx');
@@ -490,5 +492,15 @@ test('Surge XT Effects.clap processes both CLAP and audio stems in HybridBackend
     const returns = readStemArchive(await readFile(outputPath));
     assert.ok([...returns].some(([name, wav]) => name.includes('Hall') && wav.subarray(44).some(v => v)));
     assert.equal(backend.cacheStats().hostRuns, runs);
+  });
+  await t.test('Hybrid renders native FX into a portable one-undo audio bounce', async () => {
+    const doc = store.session.getProject();
+    const result = await call('track_bounce', { sourceId: leadId, mode: 'pre_fader', muteSource: true, endBar: 1 });
+    assert.equal(result.durationTicks, 3840);
+    const bounced = store.session.getProject();
+    assert.match(bounced.assets[result.assetId].uri, /^muse-asset:/);
+    assert.ok(bounced.tracks.find(t => t.id === leadId).channel.mute);
+    assert.ok(store.session.undo());
+    assert.deepEqual(store.session.getProject(), doc);
   });
 });

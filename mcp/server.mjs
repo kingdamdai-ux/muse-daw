@@ -8,7 +8,8 @@ const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 async function serve(input, output, { backend, tools }) {
-  const callTool = createToolHandler(new SessionStore(), backend, tools);
+  const store = new SessionStore();
+  const callTool = createToolHandler(store, backend, tools);
   const lines = createInterface({ input, crlfDelay: Infinity });
   const send = async payload => {
     if (!output.write(JSON.stringify({ jsonrpc: '2.0', ...payload }) + '\n')) {
@@ -79,6 +80,7 @@ async function serve(input, output, { backend, tools }) {
   } finally {
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
+    await store.dispose();
     await backend.dispose();
     input.pause();
   }

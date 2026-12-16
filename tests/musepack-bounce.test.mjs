@@ -1,0 +1,107 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { deflateRawSync } from 'node:zlib';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { packZipEntries, unpackZipBytes } from '../src/core/zip.js';
+import { WebHeadlessBackend } from '../mcp/backends/web-headless.mjs';
+import { SessionStore } from '../mcp/session-store.mjs';
+import { createToolHandler } from '../mcp/tools/index.mjs';
+import { encodeWav } from '../src/audio/render-engine.js';
+
+test('UTF-8 ZIP validates directory, names, CRC and actual deflate output', async () => {
+  const bytes = Buffer.alloc(5000, 123);
+  const entry = { name: '鍵盤.wav', bytes };
+  const zip = Buffer.from(packZipEntries([entry]));
+  assert.ok(bytes.equals((await unpackZipBytes(zip)).get(entry.name)));
+  for (const name of ['../evil.wav', '/path', 'D:/test', 'dir\\test']) {
+    assert.throws(() => packZipEntries([{ name, bytes }]), /unsafe/);
+  }
+  assert.throws(() => packZipEntries([entry, entry]), /duplicate/);
+  await assert.rejects(unpackZipBytes(zip, { maxEntries: 0 }), /count/);
+  await assert.rejects(unpackZipBytes(zip, { maxTotalBytes: 50 }), /limit/);
+  const start = 30 + Buffer.byteLength(entry.name);
+  const compressed = deflateRawSync(bytes);
+  const deflated = Buffer.concat([zip.subarray(0, start), compressed, zip.subarray(start + bytes.length)]);
+  const dir = start + compressed.length;
+  deflated.writeUInt32LE(dir, deflated.length - 6);
+  for (const offset of [0, dir + 2]){
+    deflated.writeUInt16LE(8, offset + 8);
+    deflated.writeUInt32LE(compressed.length, offset + 18);
+  }
+  assert.ok(bytes.equals((await unpackZipBytes(deflated)).get(entry.name)));
+  for (const offset of [0, dir + 2]) deflated.writeUInt32LE(30, offset + 22);
+  await assert.rejects(unpackZipBytes(deflated), /limit/);
+  zip[start] ^= 1;
+  await assert.rejects(unpackZipBytes(zip), /CRC/);
+  const bad = Buffer.from(packZipEntries([{ name: 'aa/evil.wav', bytes }]));
+  for (const offset of [30, 30 + 11 + bytes.length + 46]) bad.write('..', offset);
+  await assert.rejects(unpackZipBytes(bad), /unsafe/);
+});
+
+function client(t){
+  const store = new SessionStore(), backend = new WebHeadlessBackend();
+  t.after(async () => { await backend.dispose(); await store.dispose(); });
+  return { store, call: createToolHandler(store, backend) };
+}
+
+test('fresh sessions restore both sample zones and audio clips after original deletion', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-pack-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { call } = client(t);
+  const path = join(dir, 'input.wav');
+  const x = Float32Array.from({ length: 14400 }, (_, i) => 0.15 * Math.sin(440 * Math.PI * i / 24000));
+  const wav = encodeWav({ length: x.length, numberOfChannels: 2, sampleRate: 48000, getChannelData: () => x });
+  await writeFile(path, new Uint8Array(await wav.arrayBuffer()));
+  const { trackId } = await call('track_configure', { action: 'add' });
+  await call('sampler_configure', { trackId, zones: [{ path, lowPitch: 60, oneShot: true }] });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1, notes: [{ tick: 960, pitch: 60, duration: 480, velocity: 96 }] });
+  const audio = await call('track_configure', { action: 'add', kind: 'audio' });
+  await call('audio_clip_write', { trackId: audio.trackId, path, startBar: 1 });
+  const { master } = await call('audio_analyze_mix');
+  const json = join(dir, 'Song.muse.json'), pack = join(dir, 'Song.musepack.zip');
+  await call('project_manage', { action: 'save', path: json });
+  assert.equal((await call('project_manage', { action: 'save', path: pack })).bundledAssets, 1);
+  assert.doesNotMatch(await readFile(json, 'utf8'), /base64|input.wav|muse-pack-/i);
+  await rm(path);
+  for (const file of [json, pack]){
+    const fresh = client(t);
+    await fresh.call('project_manage', { action: 'load', path: file });
+    assert.deepEqual((await fresh.call('audio_analyze_mix')).master, master);
+  }
+  const entries = await unpackZipBytes(await readFile(pack));
+  const [name, sample] = [...entries].find(([key]) => key.startsWith('assets/'));
+  sample[100] ^= 1;
+  await writeFile(pack, packZipEntries([...entries].map(([name, bytes]) => ({ name, bytes }))));
+  await assert.rejects(call('project_manage', { action: 'load', path: pack }), /SHA-256/);
+  await writeFile(join(dir, 'Song.assets', name.slice(7)), sample);
+  await assert.rejects(call('project_manage', { action: 'load', path: json }), /SHA-256/);
+});
+
+test('track and group bounce are atomic, exactly bar sized and reusable by asset ID', async t => {
+  const { call, store } = client(t);
+  await call('arrangement_set_structure', { totalBars: 3 });
+  const { busId } = await call('bus_configure', { kind: 'group', name: 'Band', gainDb: -8 });
+  const { trackId: sourceId } = await call('track_configure', { action: 'add', outputBusId: busId });
+  await call('clip_write', { trackId: sourceId, startBar: 1, endBar: 1,
+    notes: [{ tick: 0, pitch: 69, velocity: 110, duration: 960 }] });
+  const original = store.session.getProject();
+  await assert.rejects(call('track_bounce', { sourceId, endBar: 2, targetStartBar: 3 }), /exceeds/);
+  await assert.rejects(call('track_bounce', { sourceId: busId, mode: 'dry' }), /group/);
+  for (const id of [sourceId, busId]){
+    const bounce = await call('track_bounce', { sourceId: id, endBar: 1, targetStartBar: 2, muteSource: true });
+    assert.equal(bounce.startTick, 3840);
+    assert.equal(bounce.durationTicks, 3840);
+    const doc = store.session.getProject();
+    assert.ok(id === sourceId ? doc.tracks[0].channel.mute : doc.buses[0].mute);
+    assert.ok(Number.isFinite((await call('audio_analyze_mix', { startBar: 2, endBar: 2 })).master.integratedLufs));
+    assert.ok(store.session.undo());
+    assert.deepEqual(store.session.getProject(), original);
+    store.session.redo();
+    await call('audio_clip_write', { trackId: bounce.trackId, assetId: bounce.assetId, startBar: 3, warp: true, reverse: true });
+    assert.ok(Number.isFinite((await call('audio_analyze_mix', { startBar: 3, endBar: 3 })).master.integratedLufs));
+    store.session.undo();
+    store.session.undo();
+  }
+});

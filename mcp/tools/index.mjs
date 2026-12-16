@@ -70,6 +70,7 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
     audio_auto_mix: args => autoMix(store.session, analyzeMix, args),
     audio_auto_master: args => autoMaster(store.session, analyzeMix, args),
     sampler_configure: args => store.configureSampler(args),
+    track_bounce: args => store.bounce(backend, args),
     audio_clip_write: args => store.writeAudioClip(args),
     project_manage: args => store.manage(args),
     project_get_overview: args => store.session.getOverview(args),

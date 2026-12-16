@@ -219,3 +219,9 @@ Web / Hybrid の `audio_auto_mix` は明示的に呼び出す編集ツールで�
 `clip_generate` は trackId、startBar、endBar、pattern（chords / arpeggio / bassline / drums）を指定します。転調と拍子変更に従い、960 PPQN のノートを生成します。chords は voicing、rhythm、strumTicks、sustainPedal、arpeggio は direction、rateBeats、octaves、gatePct、bassline と drums は style に対応します。mode は replace_range または merge です。project_batch_edit でも利用できます。
 
 `harmony_analyze` は startBar、endBar、trackIds を任意指定し、音域、スケールとコード構成音の割合、短9度とスケール外の持続音候補を最大50件返します。プロジェクトは変更しません。
+
+### M12-4 — 保存とリサンプリング
+
+`project_manage` の save / load は JSON と `.musepack.zip` を拡張子で判別します。通常保存は `Song.muse.json` と隣の `Song.assets/` に素材を分けます。`bundleAssets: false` は JSON のみです。Musepack は `project.muse.json` と `assets/<sha256>.wav` または `.flac` を含み、最大256エントリ、圧縮前後とも512 MiB以内です。CRC と素材の SHA-256 を検証し、ローカルパスを IR に保存しません。
+
+Web / Hybrid の `track_bounce` に sourceId と任意の startBar / endBar を渡すと、マスター前の音を48 kHz・24-bitで再録します。mode は post_fader、pre_fader、またはトラック専用の dry です。targetTrackId を省略すると新規 Audio トラックになります。targetStartBar、insertMode、name、muteSource を指定でき、追加とミュートを一括で取り消せます。戻り値の assetId は `audio_clip_write` で path の代わりに使えます。
