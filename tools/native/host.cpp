@@ -183,7 +183,7 @@ void parseTempo(const Json &, RenderPlan &);
 
 RenderPlan parsePlan(const Json &j) {
     const auto &version = j.at("version");
-    if (version == 6 || version == 7) {
+    if (version == 6 || version == 7 || version == 8) {
         require(j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
                 "Unsupported CLAP FX protocol");
         const auto inputPath = textField(j.at("inputPath"));
@@ -196,6 +196,12 @@ RenderPlan parsePlan(const Json &j) {
             require(integer(j.at("frames"), sampleRate * 600) == frames, "FX frame mismatch");
         }
         TrackPlan track{0.0, 0.0, true, {}, {}, {}, true, std::move(inputAudio), {}};
+        if (version == 8 && j.contains("sidechainPath")) {
+            const auto key = std::filesystem::u8path(textField(j.at("sidechainPath")));
+            require(key.is_absolute() && !_wcsicmp(key.extension().c_str(), L".wav"),
+                    "Expected absolute FX sidechain WAV path");
+            track.sidechainAudio = readWavStereo48k(key);
+        }
         if (j.contains("params")) {
             const auto &params = j.at("params");
             require(params.is_object(), "Expected FX params object");
@@ -203,7 +209,7 @@ RenderPlan parsePlan(const Json &j) {
                 track.paramSettings.push_back({key, number(val, 0, 1)});
             }
         }
-        if (version == 7 && j.contains("paramEvents")) {
+        if (version >= 7 && j.contains("paramEvents")) {
             require(j.at("paramEvents").is_array(), "Expected paramEvents array");
             uint32_t previous = 0;
             for (const auto &event : j.at("paramEvents")) {
@@ -214,7 +220,7 @@ RenderPlan parsePlan(const Json &j) {
             }
         }
         RenderPlan plan{frames, 0.0, {std::move(track)}, {}};
-        if (version == 7 && j.contains("tempoSegments")) parseTempo(j, plan);
+        if (version >= 7 && j.contains("tempoSegments")) parseTempo(j, plan);
         return plan;
     }
     const bool v5 = version == 5;
@@ -350,7 +356,7 @@ int main(int argc, char **argv) {
         } else if (argc == 2 && std::string(argv[1]) == "--probe-surge") {
             require(id == "org.surge-synth-team.surge-xt" && request.at("version") == 1, "Expected Surge XT probe");
             presets.push_back(openPreset(request.at("preset"), plan.tracks.front()));
-        } else if (request.at("version") == 6 || request.at("version") == 7) {
+        } else if (request.at("version") == 6 || request.at("version") == 7 || request.at("version") == 8) {
             if (request.contains("preset")) presets.push_back(openPreset(request.at("preset"), plan.tracks.front(), false));
         } else if (request.at("version") == 4 || request.at("version") == 5) {
             for (size_t i = 0; i < plan.tracks.size(); ++i) {

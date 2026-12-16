@@ -549,3 +549,24 @@ test('v7 TempoEcho tracks BPM and Gain changes at the compensated sample', async
   assert.ok(sample(pcm, 20000) > 1900000);
   assert.equal(sample(pcm, 20001), 0);
 });
+
+test('v8 SidechainDuck follows port 1 exactly across block boundaries', async t => {
+  const { plugin, request, dir, render } = await fixture(t);
+  await render();
+  const wav = await readFile(request.outputPath);
+  wav.fill(0, 44);
+  const sidechainPath = join(dir, 'key.wav'), outputPath = join(dir, 'duck.wav');
+  const key = Buffer.from(wav);
+  for (let f = 400; f < 1300; f++) {
+    wav.writeIntLE(2000000, 44 + 6 * f, 3);
+    if (f >= 511 && f < 1025) key.writeIntLE(2097152, 47 + 6 * f, 3);
+  }
+  await writeFile(request.outputPath, wav);
+  await writeFile(sidechainPath, key);
+  const backend = new ClapBackend();
+  t.after(() => backend.dispose());
+  await backend.renderAudioFx({ inputPath: request.outputPath, sidechainPath, outputPath, frames: 96000,
+    plugin: { ...plugin, pluginId: 'org.muse-daw.reference-delay-fx' }, params: { SidechainDuck: 1 } });
+  const pcm = (await readFile(outputPath)).subarray(44);
+  for (let f = 400; f < 1300; f++) assert.ok(Math.abs(sample(pcm, f) - (f >= 511 && f < 1025 ? 1000000 : 2000000)) < 3);
+});

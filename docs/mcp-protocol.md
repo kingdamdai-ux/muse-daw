@@ -195,3 +195,9 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 ### プリフェーダーとリターン
 
 `mixer_set_channel` の `sends[].preFader: true` はトラック音量・パンの前で分岐します。`master_set_chain.inserts` は EQ 後に記載順で処理され、Hybrid では Web DSP と CLAP FX を交互に配置できます。`audio_export` で `stems: true, stemMode: "buses", includeReturns: true` を指定すると、グループと直結トラックに加えて有効なリバーブとディレイの戻り音を個別収録します。
+
+### M11-4 — Sampler and external keys
+
+Web and Hybrid `sampler_configure({trackId, zones})` assigns a user-sampler in one undo step. Supply a WAV/FLAC path per zone with optional rootPitch, pitch and velocity ranges, gainDb, pan, tuneCents, attackMs, releaseMs, offsetSec, loopStartSec, loopEndSec and oneShot. Paths stay in the session. Projects reference audio by asset ID and portable URI. Keep the original files available for rendering and preview.
+
+Hybrid clap-fx inserts may use `sidechainSourceId` to feed a dry track or pre-fader group into stereo input 1 via host v8. The key participates in the FX cache. Feedback routes are invalid.

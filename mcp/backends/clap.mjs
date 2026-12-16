@@ -80,10 +80,10 @@ export class ClapBackend extends AudioBackendAdapter {
     return { mtimeMs, size };
   }
 
-  async renderAudioFx({ plugin, inputPath, outputPath, frames, params = {}, tempoSegments, paramEvents }) {
+  async renderAudioFx({ plugin, inputPath, outputPath, frames, params = {}, tempoSegments, paramEvents, sidechainPath }) {
     return this.#runExclusive(async () => {
       const temporaryPath = resolve(outputPath) + '.' + randomUUID() + '.tmp';
-      const plan = { version: tempoSegments || paramEvents ? 7 : 6, tempoSegments, paramEvents, sampleRate: 48000, blockSize: 512, frames };
+      const plan = { version: sidechainPath ? 8 : tempoSegments || paramEvents ? 7 : 6, sidechainPath, tempoSegments, paramEvents, sampleRate: 48000, blockSize: 512, frames };
       try {
         const result = await this.#runHost({
           ...plan, plugin, inputPath, outputPath: temporaryPath, params,
@@ -106,7 +106,7 @@ export class ClapBackend extends AudioBackendAdapter {
       const host = await this.hostFingerprint();
       for (const tracks of groups) {
         const batch = { ...project, tracks };
-        const plan = prepareClapRenderV5({ project: batch, dryUnityStems: true,
+        const plan = prepareClapRenderV5({ project: batch, validationProject: project, dryUnityStems: true,
           trackIndices: tracks.map(t => project.tracks.findIndex(original => original.id === t.id)) });
         const plugin = await this.patchResolver.bindPlan(batch, plan, outputPath, this.#command[0]);
         const folder = await mkdtemp(join(dir, 'batch-'));

@@ -105,6 +105,16 @@ export function validateProjectV2(doc){
     }
   }
   for (const track of doc.tracks){
+    const { patchId, zones } = track.instrument;
+    if (zones && patchId !== 'user-sampler') throw new Error('Zones require user-sampler');
+    for (const zone of zones ?? []){
+      if ((zone.lowPitch ?? 0) > (zone.highPitch ?? 127) || (zone.lowVelocity ?? 1) > (zone.highVelocity ?? 127) ||
+          (zone.loopStartSec ?? 0) >= (zone.loopEndSec ?? Infinity)) throw new RangeError('Invalid sampler zone bounds');
+      const asset = doc.assets?.[zone.assetId];
+      if (asset?.kind !== 'audio' || !/^(assets\/|muse-asset:\/\/)/.test(asset.uri)) throw new Error('Missing portable sampler audio asset');
+      if (asset.durationSec !== undefined && ((zone.offsetSec ?? 0) >= asset.durationSec ||
+          zone.loopEndSec > asset.durationSec)) throw new RangeError('Sampler zone exceeds audio duration');
+    }
     const check = (key, value) => {
       if (!/^macro[1-8]$/.test(key) || !Number.isFinite(value) || value < 0 || value > 1){
         throw new RangeError('Expected macro1..macro8 in range 0..1');

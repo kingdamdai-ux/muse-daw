@@ -465,4 +465,14 @@ test('Surge XT Effects.clap processes both CLAP and audio stems in HybridBackend
     assert.deepEqual((await analyze()).master, processed.master);
     assert.equal(backend.cacheStats().hostRuns, runsBefore + 2);
   });
+  await t.test('v8 uses an external track key and caches its FX result', async () => {
+    await call('mixer_set_channel', { trackId: leadId, inserts: [{ ...fx[0], sidechainSourceId: audioId }] });
+    const analyze = () => call('audio_analyze_mix', { includeStems: false });
+    const runs = backend.cacheStats().hostRuns;
+    const first = await analyze();
+    const processed = backend.cacheStats().hostRuns;
+    assert.ok(processed > runs);
+    assert.deepEqual((await analyze()).master, first.master);
+    assert.equal(backend.cacheStats().hostRuns, processed);
+  });
 });

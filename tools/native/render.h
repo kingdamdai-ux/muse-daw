@@ -48,6 +48,7 @@ struct TrackPlan {
     bool fx = false;
     std::vector<float> inputAudio;
     std::vector<ParamSetting> paramSettings;
+    std::vector<float> sidechainAudio{};
 };
 
 struct RenderPlan {

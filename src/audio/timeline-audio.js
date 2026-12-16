@@ -7,11 +7,9 @@ export function hasTimelineAudio(track){
   return track.kind === 'audio' && track.clips?.some(c => c.audioAssetId && c.notes === undefined);
 }
 
-export async function prepareTimelineAudio(project, tracks, assetBase){
-  const mapped = new Map();
-  const sources = new Map();
+export function audioAssetLoader(project, assetBase){
   let decoder;
-  async function load(id){
+  return async function load(id){
     const asset = project.assets?.[id];
     if (asset?.kind !== 'audio') throw new Error('Missing timeline audio: ' + id);
     const { uri } = asset;
@@ -31,7 +29,13 @@ export async function prepareTimelineAudio(project, tracks, assetBase){
       return decoder.decodeAudioData(bytes);
     };
     return logical ? cachedDecode(url, decode) : decode();
-  }
+  };
+}
+
+export async function prepareTimelineAudio(project, tracks, assetBase){
+  const mapped = new Map();
+  const sources = new Map();
+  const load = audioAssetLoader(project, assetBase);
   await Promise.all(project.tracks.map(async (track, i) => {
     if (!hasTimelineAudio(track)) return;
     const clips = track.clips.filter(c => c.audioAssetId && c.notes === undefined);

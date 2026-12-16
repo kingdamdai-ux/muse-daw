@@ -481,7 +481,21 @@ function transformClips(project, { trackId, startBar, endBar, targetStartBar = s
   track.clips.sort((a, b) => a.startTick - b.startTick);
 }
 
+function configureSampler(project, { trackId, zones, assets }){
+  const track = findTrack(project, trackId);
+  if (track.clips.some(c => c.audioAssetId)) throw new Error('Sampler requires a track without audio clips');
+  project.assets ??= {};
+  for (const [id, asset] of Object.entries(assets)){
+    if (Object.hasOwn(project.assets, id) && project.assets[id].uri !== asset.uri) throw new Error('Audio asset ID already in use');
+    project.assets[id] = asset;
+  }
+  track.kind = 'instrument';
+  track.instrument = { patchId: 'user-sampler', zones };
+  return { trackId, zoneCount: zones.length };
+}
+
 const editors = {
+  configureSampler,
   importMidiData, transformClips,
   setArrangementStructure, configureTrack, configureBus, setChannelStrip, setMasterChain,
   writeClipNotes, writeAudioClip, writeAutomation,
@@ -520,6 +534,7 @@ export class ProjectSession {
   transformClips(params){ return this.#edit('transformClips', params); }
 
   setArrangementStructure(params){ return this.#edit('setArrangementStructure', params); }
+  configureSampler(params){ return this.#edit('configureSampler', params); }
   configureTrack(params){ return this.#edit('configureTrack', params); }
   configureBus(params){ return this.#edit('configureBus', params); }
   setChannelStrip(params){ return this.#edit('setChannelStrip', params); }

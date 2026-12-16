@@ -96,6 +96,9 @@ export const toolSchemas = [
     object({ includeBarSummary: boolean })],
   ['catalog_search_sounds', 'Search the Route A built-in patches and their available parameters.',
     object({ query: { type: 'string' }, category: string, kind: choice('instrument', 'drum', 'ir', 'effect') })],
+  ['sampler_configure', 'Play local WAV or FLAC samples across pitch and velocity zones.',
+    object({ trackId: string, zones: { ...defs.instrumentSpec.properties.zones,
+      items: object({ path: string, ...defs.samplerZone.properties }, ['path']) } }, ['trackId', 'zones'])],
   ['audio_clip_write', 'Place a local WAV or FLAC on an audio track. The default duration is the remaining source length.',
     object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
       durationBeats: positive, mode: choice('merge', 'replace_range'),
@@ -127,7 +130,7 @@ export const toolSchemas = [
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.filter(tool => !['audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => !['sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
     case 'catalog_search_sounds':
       return { ...tool, description: 'Search locally registered CLAP instruments by patch ID, name or category.' };

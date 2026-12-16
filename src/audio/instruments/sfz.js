@@ -128,7 +128,7 @@ function playRegion(context, destination, region, midi, time, duration, velocity
       controls.mod.disconnect(source.detune);
     }, { once: true });
   }
-  const piecePan = pieceMix?.pan ?? 0;
+  const piecePan = pieceMix?.pan ?? region.pan ?? 0;
   if (piecePan !== 0 && typeof context.createStereoPanner === 'function') {
     const panner = context.createStereoPanner();
     panner.pan.value = piecePan;

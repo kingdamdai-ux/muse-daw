@@ -1,3 +1,4 @@
+import { audioAssetLoader } from '../timeline-audio.js';
 import { findRouteAPatch } from '../../core/patch-catalog.js';
 import { findLegacyAuxBus } from '../../core/migrate-v1.js';
 import { FDN_ROOM, normalizeEffectParams } from '../../core/effect-params.js';
@@ -86,7 +87,8 @@ function sfzSampleRate(bytes) {
 }
 
 /** Prepare only opt-in patches. Runtime data stays out of the IR and V1 snapshots. */
-export async function prepareRouteAPatches(project, tracks, sampleRate = 48000) {
+export async function prepareRouteAPatches(project, tracks, sampleRate = 48000, assetBase = '/__muse_assets/') {
+  const loadAudio = audioAssetLoader(project, assetBase);
   const prepared = new Map();
   const decoders = new Map();
   function loadSample(url, preserveFrames) {
@@ -110,6 +112,22 @@ export async function prepareRouteAPatches(project, tracks, sampleRate = 48000) 
   }
   for (const [index, track] of project.tracks.entries()) {
     const { patchId, assetId, params } = track.instrument;
+    if (patchId === 'user-sampler') {
+      if (!track.instrument.zones?.length) throw new Error('Configure sampler zones first');
+      const regions = await Promise.all(track.instrument.zones.map(async zone => {
+        const buffer = await loadAudio(zone.assetId);
+        const frame = seconds => Math.round((seconds ?? 0) * buffer.sampleRate);
+        return { buffer, sample: zone.assetId, pitch_keycenter: zone.rootPitch ?? 60,
+          lokey: zone.lowPitch ?? 0, hikey: zone.highPitch ?? 127,
+          lovel: zone.lowVelocity ?? 1, hivel: zone.highVelocity ?? 127,
+          volume: zone.gainDb, pan: zone.pan, tune: zone.tuneCents,
+          ampeg_attack: (zone.attackMs ?? 0) / 1000, ampeg_release: (zone.releaseMs ?? 10) / 1000,
+          offset: frame(zone.offsetSec), loop_start: frame(zone.loopStartSec), loop_end: frame(zone.loopEndSec) - 1,
+          loop_mode: zone.oneShot ? 'one_shot' : zone.loopEndSec ? 'loop_continuous' : 'no_loop' };
+      }));
+      prepared.set(tracks[index], createSfzPatch(regions));
+      continue;
+    }
     const catalogEntry = findRouteAPatch(patchId);
     const catalogAsset = catalogEntry?.asset;
     const asset = assetId === undefined ? catalogAsset : project.assets?.[assetId];

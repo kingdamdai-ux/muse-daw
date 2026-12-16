@@ -12,9 +12,9 @@ export function stemKey(host, plugin, plan, track) {
   })).digest('hex');
 }
 
-export function fxStemKey(host, plugin, inputKey, params, tempoSegments, paramEvents) {
+export function fxStemKey(host, plugin, inputKey, params, tempoSegments, paramEvents, sidechainKey) {
   return createHash('sha256').update(JSON.stringify({
-    protocolVersion: 7, tempoSegments, paramEvents, host, pluginSha256: plugin.sha256, pluginId: plugin.pluginId,
+    protocolVersion: sidechainKey ? 8 : 7, sidechainKey, tempoSegments, paramEvents, host, pluginSha256: plugin.sha256, pluginId: plugin.pluginId,
     presetSha256: plugin.preset?.sha256, inputKey, params,
   })).digest('hex');
 }

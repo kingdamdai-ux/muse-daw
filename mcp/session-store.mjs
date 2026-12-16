@@ -17,10 +17,28 @@ export class SessionStore {
     return result;
   }
 
+  async configureSampler({ trackId, zones }) {
+    const assets = new Map(), paths = new Map(), regions = [];
+    for (const { path, ...params } of zones) {
+      const { file, hash, asset } = await inspectAudio(path);
+      const assetId = params.assetId ?? 'audio-' + hash.slice(0, 12);
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(assetId) ||
+          (assets.has(assetId) && assets.get(assetId).uri !== asset.uri)) throw new Error('Invalid or duplicate asset ID');
+      assets.set(assetId, asset);
+      if (asset.uri.startsWith('muse-asset://')) paths.set(asset.uri, file);
+      regions.push({ ...params, assetId });
+    }
+    const result = this.#session.configureSampler({ trackId, zones: regions, assets: Object.fromEntries(assets) });
+    for (const [uri, file] of paths) this.#assetPaths.set(uri, file);
+    return result;
+  }
+
   audioPaths(project) {
     const paths = new Map();
     for (const track of project.tracks) {
-      for (const { audioAssetId } of track.clips) {
+      const ids = track.clips.map(c => c.audioAssetId);
+      for (const zone of track.instrument.zones ?? []) ids.push(zone.assetId);
+      for (const audioAssetId of ids) {
         const uri = project.assets?.[audioAssetId]?.uri;
         if (!uri?.startsWith('muse-asset://')) continue;
         if (!this.#assetPaths.has(uri)) throw new Error('Missing session audio asset ' + audioAssetId);

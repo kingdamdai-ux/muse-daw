@@ -54,6 +54,30 @@ export function normalizeEffectParams(type, params = {}, path = type) {
 }
 
 export function validateEffectSettings(project) {
+  const groups = (project.buses ?? []).filter(bus => bus.kind === 'group');
+  const sources = new Set([...project.tracks, ...groups].map(t => t.id));
+  const dependencies = new Map();
+  for (const target of [...project.tracks, ...project.buses ?? [], project.master ?? {}]) {
+    const keys = [];
+    for (const fx of (target.channel ?? target).inserts ?? []) {
+      if (fx.sidechainSourceId === undefined) continue;
+      if (fx.type !== 'clap-fx' || !sources.has(fx.sidechainSourceId)) throw new Error('Invalid CLAP FX sidechain source');
+      keys.push(fx.sidechainSourceId);
+    }
+    if (target.kind === 'group') keys.push(...project.tracks.filter(t => t.outputBusId === target.id).map(t => t.id));
+    dependencies.set(target.id ?? 'master', keys);
+  }
+  const visiting = new Set();
+  function visit(id) {
+    if (visiting.has(id)) throw new Error('Circular FX sidechain: ' + id);
+    if (!dependencies.has(id)) return;
+    visiting.add(id);
+    for (const key of dependencies.get(id)) visit(key);
+    visiting.delete(id);
+    dependencies.delete(id);
+  }
+  for (const id of dependencies.keys()) visit(id);
+
   const validClapFxId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id);
   function validateClapFx(effect, path) {
     if (!validClapFxId(effect.preset)) throw new Error(`${path}.preset: expected portable CLAP effect preset ID`);

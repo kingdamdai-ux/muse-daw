@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <clap/clap.h>
 #include <array>
 #include <cmath>
@@ -183,10 +184,11 @@ const clap_plugin_descriptor_t fxDescriptor = {
 };
 
 const clap_plugin_audio_ports_t fxAudio = {
-    [](const clap_plugin_t *, bool) -> uint32_t { return 1; },
-    [](const clap_plugin_t *, uint32_t index, bool, clap_audio_port_info_t *info) {
-        if (index) return false;
-        *info = {0, "Stereo", CLAP_AUDIO_PORT_IS_MAIN, 2, CLAP_PORT_STEREO, CLAP_INVALID_ID};
+    [](const clap_plugin_t *, bool input) -> uint32_t { return input ? 2 : 1; },
+    [](const clap_plugin_t *, uint32_t index, bool input, clap_audio_port_info_t *info) {
+        if (index > (input ? 1u : 0u)) return false;
+        if (index) *info = {1, "Sidechain", 0, 2, CLAP_PORT_STEREO, CLAP_INVALID_ID};
+        else *info = {0, "Stereo", CLAP_AUDIO_PORT_IS_MAIN, 2, CLAP_PORT_STEREO, CLAP_INVALID_ID};
         return true;
     }
 };
@@ -195,7 +197,8 @@ struct DelayFx {
     static constexpr uint32_t latencySamples = 128;
     std::array<std::array<float, latencySamples>, 2> ring{};
     size_t pos = 0;
-    double gain = 1.0, echo = 0;
+    double gain = 1.0, echo = 0, duck = 0;
+    std::array<double, latencySamples> reduction{};
     std::array<std::array<float, 48001>, 2> history{};
     size_t cursor = 0;
     bool offline = false;
@@ -205,6 +208,7 @@ struct DelayFx {
     void resetState() {
         for (auto &ch : ring) ch.fill(0);
         pos = cursor = 0;
+        reduction.fill(0);
         for (auto &ch : history) ch.fill(0);
     }
 
@@ -213,6 +217,7 @@ struct DelayFx {
         const auto &param = *reinterpret_cast<const clap_event_param_value_t *>(e);
         if (param.param_id == 0) gain = param.value * 2.0;
         if (param.param_id == 1) echo = param.value;
+        if (param.param_id == 2) duck = param.value;
     }
 
     static clap_process_status process(const clap_plugin_t *p, const clap_process_t *block) {
@@ -239,8 +244,15 @@ struct DelayFx {
                     const auto lag = std::lround(48000 * 60 / (block->transport->tempo * 16));
                     y += fx.echo * 0.5 * line[(fx.cursor + line.size() - lag) % line.size()];
                 }
-                out[c][frame] = static_cast<float>(y);
+                out[c][frame] = static_cast<float>(y * (1.0 - fx.reduction[fx.pos]));
                 fx.ring[c][fx.pos] = static_cast<float>(in[c][frame] * fx.gain);
+            }
+            // Delay the detector by the same 128 frames as the main signal.
+            fx.reduction[fx.pos] = 0;
+            if (fx.duck > 0 && block->audio_inputs_count >= 2) {
+                auto **key = block->audio_inputs[1].data32;
+                const double peak = std::max(std::abs(key[0][frame]), std::abs(key[1][frame]));
+                fx.reduction[fx.pos] = fx.duck * std::min(1.0, 2.0 * peak);
             }
             fx.cursor = (fx.cursor + 1) % fx.history[0].size();
             fx.pos = (fx.pos + 1) % latencySamples;
@@ -260,30 +272,30 @@ struct DelayFx {
             [](const clap_plugin_t *) -> uint32_t { return latencySamples; }
         };
         static const clap_plugin_params_t params = {
-            [](const clap_plugin_t *) -> uint32_t { return 2; },
+            [](const clap_plugin_t *) -> uint32_t { return 3; },
             [](const clap_plugin_t *, uint32_t i, clap_param_info_t *info) {
-                if (i > 1) return false;
+                if (i > 2) return false;
                 *info = {};
                 info->id = i;
                 info->flags = CLAP_PARAM_IS_AUTOMATABLE;
                 info->min_value = 0;
                 info->max_value = 1;
                 info->default_value = i ? 0 : 0.5;
-                std::strcpy(info->name, i ? "TempoEcho" : "Gain");
+                std::strcpy(info->name, i == 2 ? "SidechainDuck" : i ? "TempoEcho" : "Gain");
                 return true;
             },
             [](const clap_plugin_t *p, clap_id i, double *value) {
-                if (i > 1) return false;
-                *value = i ? get(p).echo : get(p).gain * 0.5;
+                if (i > 2) return false;
+                *value = i == 2 ? get(p).duck : i ? get(p).echo : get(p).gain * 0.5;
                 return true;
             },
             [](const clap_plugin_t *, clap_id i, double value, char *text, uint32_t size) {
-                return !i && std::snprintf(text, size, "%.4f", value) < static_cast<int>(size);
+                return i <= 2 && std::snprintf(text, size, "%.4f", value) < static_cast<int>(size);
             },
             [](const clap_plugin_t *, clap_id i, const char *text, double *value) {
                 char *end;
                 *value = std::strtod(text, &end);
-                return !i && end != text && !*end && *value >= 0 && *value <= 1;
+                return i <= 2 && end != text && !*end && *value >= 0 && *value <= 1;
             },
             [](const clap_plugin_t *p, const clap_input_events_t *in, const clap_output_events_t *) {
                 for (uint32_t i = 0; i < in->size(in); ++i) {

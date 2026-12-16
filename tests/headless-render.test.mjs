@@ -1126,3 +1126,32 @@ test('WSOLA preserves stereo pitch and loop phase across a bar seek', async t =>
   assert.ok(Math.abs(result.slow - 440) < 13 && Math.abs(result.high - 880) < 26 && !result.tail, JSON.stringify(result));
   assert.ok(result.bars.every(n => n > 420) && result.delta < 1e-4, JSON.stringify(result));
 });
+
+test('user-sampler decodes a hashed one-shot and transposes by an octave', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2();
+  const { encodeWav } = await import('../src/audio/render-engine.js');
+  const { createHash } = await import('node:crypto');
+  const samples = Float32Array.from({ length: 24000 }, (_, i) => 0.2 * Math.sin(i * 440 * Math.PI / 24000));
+  const wav = encodeWav({ sampleRate: 48000, length: samples.length, numberOfChannels: 2, getChannelData: () => samples });
+  const body = Buffer.from(await wav.arrayBuffer());
+  const name = createHash('sha256').update(body).digest('hex') + '.wav';
+  await page.route('**/' + name, route => route.fulfill({ body, contentType: 'audio/wav' }));
+  project.assets = { tone: { kind: 'audio', uri: 'muse-asset://' + name } };
+  project.tracks.push({ id: 's', kind: 'instrument', name: 'Sample',
+    instrument: { patchId: 'user-sampler', zones: [{ assetId: 'tone', rootPitch: 69, lowPitch: 69, oneShot: true }] },
+    channel: { mute: false, solo: false, gainDb: 0, pan: 0 }, clips: [
+      { id: 'c', startTick: 0, durationTicks: 3840, notes: [69, 81].map((pitch, i) =>
+        ({ id: 'n' + i, pitch, velocity: 110, tick: 1920 * i, duration: 120 })) }] });
+  const counts = await page.evaluate(async project => {
+    const x = (await window.__MUSE_HEADLESS__.renderProject({ project })).master.buffer.getChannelData(0);
+    return [0, 48000].map(i => x.slice(i, i + 9600).filter((v, j) => v <= 0 && x[i + j + 1] > 0).length);
+  }, project);
+  assert.ok(Math.abs(counts[0] - 88) <= 2 && Math.abs(counts[1] - 176) <= 2, JSON.stringify(counts));
+});

@@ -70,8 +70,8 @@ export class HybridBackend extends AudioBackendAdapter {
     };
     const key = createHash('sha256').update(JSON.stringify({
       kind: 'web-dry', track: dryTrack, transport: project.transport,
-      assets: Object.fromEntries((track.clips ?? []).flatMap(c => c.audioAssetId && project.assets?.[c.audioAssetId]
-        ? [[c.audioAssetId, project.assets[c.audioAssetId]]] : [])),
+      assets: Object.fromEntries([...track.clips.map(c => c.audioAssetId),
+        ...(track.instrument.zones ?? []).map(z => z.assetId)].filter(Boolean).map(id => [id, project.assets[id]])),
     })).digest('hex');
     const path = join(dir, 'web-dry-' + randomUUID() + '.wav');
     const cachedFrames = this.#webDryFrames.get(key);
@@ -138,6 +138,25 @@ export class HybridBackend extends AudioBackendAdapter {
       if (fxTracks.length || groups.length || masterFx) {
         const host = await this.#clap.hostFingerprint();
         const clock = fxClock(project);
+        // Track keys are always dry, independent of processing order. Group keys
+        // include their child inserts and the group's own pre-fader processing.
+        const dry = new Map(stemMap);
+        const getDry = async track => {
+          if (!dry.has(track.id)) dry.set(track.id, await this.#renderWebDryStem(project, track, dir, assetPaths));
+          return dry.get(track.id);
+        };
+        const getKey = async id => {
+          if (!id) return;
+          const track = project.tracks.find(t => t.id === id);
+          if (track) return getDry(track);
+          const bus = project.buses?.find(b => b.kind === 'group' && b.id === id);
+          if (!bus) throw new Error('Unknown sidechain source: ' + id);
+          for (const child of fxTracks.filter(t => t.outputBusId === id)) await processTrack(child);
+          if (groups.includes(bus)) await processGroup(bus);
+          const stage = { ...bus, gainDb: 0, pan: 0, automation: undefined };
+          const pre = { ...project, master: { gainDb: 0 }, buses: project.buses.map(b => b === bus ? stage : b) };
+          return this.#bounce(pre, [...stemMap.values()], dir, assetPaths, '@group:' + id);
+        };
         const processFx = async (stem, inserts, automation) => {
           const frames = stem.frames ?? ((await stat(stem.path)).size - 44) / 6;
           const plan = { frames, sampleRate: 48000 };
@@ -154,22 +173,27 @@ export class HybridBackend extends AudioBackendAdapter {
             }
             const tempoSegments = clock.tempoSegments.filter(s => s.frame <= frames);
             const paramEvents = fxAutomation(automation, effect.id, fxPlugin.parameters, clock);
-            const key = fxStemKey(host, fxPlugin, stem.key, params, tempoSegments, paramEvents);
+            const sidechain = await getKey(effect.sidechainSourceId);
+            const key = fxStemKey(host, fxPlugin, stem.key, params, tempoSegments, paramEvents, sidechain?.key);
             const path = join(dir, 'fx-' + randomUUID() + '.wav');
             if (!await this.#cache.acquire(key, path, plan)) {
               this.#cache.hostStarted();
-              await this.#clap.renderAudioFx({ plugin: fxPlugin, inputPath: stem.path, outputPath: path, frames, params, tempoSegments, paramEvents });
+              await this.#clap.renderAudioFx({ plugin: fxPlugin, inputPath: stem.path, sidechainPath: sidechain?.path, outputPath: path, frames, params, tempoSegments, paramEvents });
               await this.#cache.put(key, path, plan);
             }
             stem = { ...stem, key, path, frames };
           }
           stemMap.set(stem.trackId, stem);
         };
-        for (const track of fxTracks) {
-          const input = stemMap.get(track.id) ?? await this.#renderWebDryStem(project, track, dir, assetPaths);
-          await processFx(input, track.channel.inserts, track.automation);
-        }
-        for (const bus of groups) {
+        const done = new Set();
+        const processTrack = async track => {
+          if (done.has(track)) return;
+          done.add(track);
+          await processFx(await getDry(track), track.channel.inserts, track.automation);
+        };
+        const processGroup = async bus => {
+          if (done.has(bus)) return;
+          done.add(bus);
           const id = '@group:' + bus.id;
           let start = 0;
           for (const [i, insert] of bus.inserts.entries()) {
@@ -180,7 +204,9 @@ export class HybridBackend extends AudioBackendAdapter {
             await processFx(input, [insert], bus.automation);
             start = i + 1;
           }
-        }
+        };
+        for (const track of fxTracks) await processTrack(track);
+        for (const bus of groups) await processGroup(bus);
         if (masterFx) {
           const { eq, quality, inserts, automation } = project.master;
           let start = 0;

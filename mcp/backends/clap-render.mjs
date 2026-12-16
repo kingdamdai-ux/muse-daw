@@ -160,9 +160,10 @@ function interpolate(lane, frame, emit) {
 export const prepareClapRenderV4 = options => prepareExtended(options, 4);
 export const prepareClapRenderV5 = options => prepareExtended(options, 5);
 
-function prepareExtended({ project, tailSeconds = 2.5, dryUnityStems = false, trackIndices }, version) {
+function prepareExtended({ project, tailSeconds = 2.5, dryUnityStems = false, validationProject = project, trackIndices }, version) {
   const limit = version === 5 ? 32 : 8;
-  const { transport, master, tracks } = validateProjectV2(project);
+  validateProjectV2(validationProject);
+  const { transport, master, tracks } = project;
   const { totalBars, swing = 0 } = transport;
   requireSupport(totalBars <= 128 && Number.isFinite(tailSeconds) && tailSeconds >= 0, '1–128 bars and a finite tail');
   requireSupport(tracks.length && tracks.length <= limit && tracks.every(t => t.kind === 'instrument') &&

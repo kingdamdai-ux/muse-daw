@@ -428,7 +428,7 @@ test('MCP stdio composes, measures, revises, compares and exports an eight-bar m
     'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_auto_master', 'audio_clip_write',
     'audio_compare_reference', 'audio_export', 'automation_write', 'browser_preview_sync',
     'bus_configure', 'catalog_search_sounds', 'clip_read', 'clip_transform', 'clip_write', 'master_set_chain', 'midi_import',
-    'mixer_set_channel', 'project_batch_edit', 'project_get_overview', 'project_manage', 'track_configure',
+    'mixer_set_channel', 'project_batch_edit', 'project_get_overview', 'project_manage', 'sampler_configure', 'track_configure',
   ]);
   assert.ok(tools.every(tool => tool.inputSchema.type === 'object' && tool.description));
 
@@ -1276,4 +1276,44 @@ test('pre-fader returns survive silence and sum with bus stems before master eff
   await call('master_set_chain', { inserts: [{ id: 'glue', enabled: true, type: 'vca-compressor',
     params: { thresholdDb: -36, ratio: 8 } }] });
   assert.ok(!mix.equals(await render('compressed')));
+});
+
+test('sampler_configure plays chromatically and saves only portable audio references', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-sampler-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  t.after(() => server.close());
+  const { call } = startClient(t, { MUSE_DEV_SERVER_URL: base });
+  const { encodeWav } = await import('../src/audio/render-engine.js');
+  const samples = Float32Array.from({ length: 14400 }, (_, i) => 0.4 * Math.sin(i * 440 * Math.PI / 24000));
+  const wav = encodeWav({ sampleRate: 48000, numberOfChannels: 2, length: samples.length, getChannelData: () => samples });
+  const path = join(dir, 'original.wav'), outputPath = join(dir, 'out.wav');
+  await writeFile(path, new Uint8Array(await wav.arrayBuffer()));
+  await call('project_manage', { action: 'create', title: 'Sampler' });
+  await call('arrangement_set_structure', { totalBars: 1, initialBpm: 120 });
+  const { trackId } = await call('track_configure', { action: 'add', name: 'Tone' });
+  await call('sampler_configure', { trackId, zones: [{ path, rootPitch: 69, lowPitch: 60, oneShot: true }] });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1, notes: [69, 81].map((pitch, i) =>
+    ({ tick: i * 1920, duration: 480, velocity: 100, pitch })) });
+  const file = join(dir, 'portable.muse.json');
+  await call('project_manage', { action: 'save', path: file });
+  const data = await readFile(file, 'utf8');
+  assert.match(data, /muse-asset:\/\//);
+  assert.doesNotMatch(data, /original\.wav|base64|[A-Z]:\\\\/i);
+  await call('audio_export', { outputPath, format: 'wav24_48k' });
+  const pcm = await readFile(outputPath);
+  for (const [start, hz] of [[960, 440], [48960, 880]]) {
+    assert.ok(tonePower(pcm, hz, start, 4800) > 100 * tonePower(pcm, 1320 - hz, start, 4800));
+  }
+  assert.ok(Number.isFinite((await call('audio_analyze_mix', {})).master.integratedLufs));
+  const events = await fetch(base + '/__muse_sync/events');
+  t.after(() => events.body.cancel());
+  assert.ok((await call('browser_preview_sync', { play: false })).connected);
+  const project = JSON.parse(data);
+  const uri = project.assets[project.tracks.find(t => t.id === trackId).instrument.zones[0].assetId].uri;
+  const response = await fetch(base + '/__muse_sync/assets/' + uri.split('//')[1]);
+  assert.equal(response.status, 200, uri);
+  assert.ok(Buffer.from(await response.arrayBuffer()).equals(await readFile(path)));
 });

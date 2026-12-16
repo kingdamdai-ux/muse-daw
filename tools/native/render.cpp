@@ -186,6 +186,14 @@ std::vector<float> process(Plugin plugin, const TrackPlan &plan, const RenderPla
                 samples[7][i] = plan.inputAudio[2 * frame + 1];
             }
         }
+        if (plan.fx && ports.inputs >= 2 && !plan.sidechainAudio.empty()) {
+            for (uint32_t i = 0; i < count; ++i) {
+                const size_t offset = 2 * (start + i);
+                if (offset + 1 >= plan.sidechainAudio.size()) break;
+                samples[8][i] = plan.sidechainAudio[offset];
+                samples[9][i] = plan.sidechainAudio[offset + 1];
+            }
+        }
         for (auto &bus : buses) bus.constant_mask = 0;
         require(plugin->process(plugin, &block) != CLAP_PROCESS_ERROR, "CLAP processing failed");
         for (uint32_t i = 0; i < count; ++i) {

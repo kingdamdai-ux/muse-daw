@@ -6,7 +6,7 @@ import { prepareRouteAPatches, prepareRouteAReverb } from './instruments/route-a
 
 export async function prepareProjectRouteAudio(project, tracks, sampleRate, folders = [], assetBase = '/__muse_sync/assets/') {
   const [instrumentPatches, reverb, timelineAudio] = await Promise.all([
-    prepareRouteAPatches(project, tracks, sampleRate),
+    prepareRouteAPatches(project, tracks, sampleRate, assetBase),
     prepareRouteAReverb(project, sampleRate),
     prepareTimelineAudio(project, tracks, assetBase),
   ]);
@@ -52,6 +52,6 @@ export function browserRouteProject(project) {
 
 export function hasRouteAudio(project) {
   return !!project.master?.inserts?.length || project.buses.length > 0 || project.tracks.some(track =>
-    hasTimelineAudio(track) || track.instrument.assetId !== undefined || findRouteAPatch(track.instrument.patchId)?.asset ||
+    hasTimelineAudio(track) || track.instrument.patchId === 'user-sampler' || track.instrument.assetId !== undefined || findRouteAPatch(track.instrument.patchId)?.asset ||
     track.channel.inserts?.length || track.channel.sidechain);
 }

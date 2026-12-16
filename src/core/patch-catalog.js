@@ -25,6 +25,7 @@ export const synthFallbacks = {
   'synth-brass': ['brass', 'Synth Brass', 'orchestral-brass'],
 };
 export const routeAPatches = [
+  { patchId: 'user-sampler', kind: 'instrument', category: 'sampler', name: 'Custom Multi-Zone Sampler' },
   { patchId: 'openair-rymer', kind: 'ir', category: 'reverb', name: 'Arthur Sykes Rymer Auditorium',
     asset: { kind: 'audio-ir', uri: 'assets/ir/openair-rymer/s1r7-stereo.wav' } },
   { patchId: 'openair-patrington', kind: 'ir', category: 'reverb', name: "St Patrick’s Church, Patrington",
