@@ -294,3 +294,54 @@ test('Solaris Eclipse: automated mastering and 28-bar group and direct stems', {
     }
   }
 });
+
+test('Aetherial Pulse: 32 bars through auto mix, mastering and both stem modes', { timeout: 1800000 }, async t => {
+  const { createAetherialPulse } = await import('../tools/native/aetherial-pulse.mjs');
+  const local = await mkdtemp(join(tmpdir(), 'Muse M11 '));
+  const backend = new HybridBackend({ mapPath: await registerSurge(local, { includeEffects: true }) });
+  t.after(async () => {
+    await backend.dispose();
+    await rm(local, { recursive: true, force: true });
+  });
+  const dir = process.env.MUSE_AETHER_TEST_OUTPUT || join(local, 'mix');
+  const call = createToolHandler(new SessionStore(), backend);
+  const { master, sections, stems, mixing } = await createAetherialPulse(call, dir);
+  const read = suffix => readFile(join(dir, 'Aetherial-Pulse' + suffix));
+  const doc = validateProjectV2(JSON.parse(await read('.muse.json')));
+  assert.doesNotMatch(JSON.stringify(doc), /bindings|sha256|pluginId|__muse_|file:|[a-z]:[\\/](?!\/)|\/tmp\/|base64/i);
+  assert.equal(doc.transport.initialBpm, 128);
+  assert.equal(doc.transport.totalBars, 32);
+  assert.equal(doc.tracks.length, 11);
+  assert.equal(doc.tracks.find(t => t.instrument.patchId === 'user-sampler').instrument.zones.length, 2);
+  assert.ok(doc.tracks.some(t => t.clips.some(c => c.warp && c.loop && c.sourceBpm === 120 && c.pitchCents === 200)));
+  assert.ok(doc.tracks.some(t => t.channel.sends?.some(s => s.preFader)));
+  const effects = doc.tracks.flatMap(t => t.channel.inserts ?? []);
+  assert.ok(effects.some(fx => fx.sidechainSourceId));
+  assert.ok(effects.some(fx => fx.id === 'auto-unmask'));
+  assert.ok(doc.master.inserts.some(fx => fx.type === 'dynamic-eq'));
+  assert.deepEqual(sections.map(s => s.startBar), [1, 5, 13, 17, 25, 29]);
+  const lift = sections[3].integratedLufs - sections[1].integratedLufs;
+  const stats = backend.cacheStats();
+  const peaks = [mixing.before.truePeakDbtp, mixing.after.truePeakDbtp];
+  t.diagnostic(JSON.stringify({ lift, lufs: master.integratedLufs, peak: master.truePeakDbtp, peaks, stats }));
+  assert.ok(lift > 2 && Math.abs(master.integratedLufs + 13) <= 0.35 && master.truePeakDbtp <= -0.95);
+  assert.ok(Math.abs(peaks[1] + 6) < Math.abs(peaks[0] + 6) || mixing.maskingAfterCount < mixing.maskingBeforeCount);
+  assert.ok(stats.hits >= 20 && stats.hostRuns === 2);
+  assert.equal(stems.length, 11);
+  assert.ok(stems.every(s => Number.isFinite(s.integratedLufs) && 'lraLu' in s && 'lowBandSideDbfs' in s.stereo));
+  const wav = await read('.wav');
+  assert.equal(wav.readUInt16LE(34), 24);
+  assert.equal(wav.readUInt32LE(24), 48000);
+  assert.equal((await read('-16bit-dithered.wav')).readUInt16LE(34), 16);
+  assert.equal((await read('.flac')).toString('ascii', 0, 4), 'fLaC');
+  assert.equal((await read('.mid')).readUInt16BE(12), 960);
+  for (const [suffix, count] of [['-stems.zip', 11], ['-bus-stems.zip', 5]]) {
+    const archive = readStemArchive(await read(suffix));
+    assert.equal(archive.size, count);
+    if (count === 5) for (const aux of ['room', 'delay']) assert.ok([...archive.keys()].some(name => name.includes(aux)));
+    for (const stem of archive.values()) {
+      assert.equal(stem.length, wav.length);
+      assert.ok(stem.subarray(44).some(v => v));
+    }
+  }
+});

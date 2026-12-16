@@ -10956,6 +10956,7 @@ var masterFxSliders = [
 const EQ_CHANNELS = { stereo: 'L/R', mid: 'Mid', side: 'Side' };
 
 function renderMasterEqControls(){
+  renderBadgeRow($('masterInsertBadges'), formatRouteInsertBadges(state.masterInserts));
   const eq = state.masterEq;
   const bands = eq?.bands ?? [];
   const enabledInput = /** @type {HTMLInputElement} */ ($('masterEqEnabled'));
@@ -13110,6 +13111,10 @@ function mountTimelineRouteBadges(track, section){
         ? ' · Fade ' + (clip.fadeInSec ?? 0) + 's / ' + (clip.fadeOutSec ?? 0) + 's'
         : '';
       const region = [
+        clip.warp && 'Warp',
+        clip.stretchRatio && clip.stretchRatio + '×',
+        clip.sourceBpm && clip.sourceBpm + ' BPM',
+        clip.loop && 'Loop',
         clip.reverse && 'Reverse',
         clip.pitchCents !== undefined && 'Pitch ' + (clip.pitchCents > 0 ? '+' : '') + clip.pitchCents + 'c',
         clip.pan !== undefined && 'Pan ' + clip.pan,
@@ -13121,9 +13126,17 @@ function mountTimelineRouteBadges(track, section){
       });
     }
   }
+  if (track.routePatch?.patchId === 'user-sampler'){
+    const n = track.routePatch.zones?.length ?? 0;
+    items.push({ kind: 'sampler', text: 'Sampler (' + n + (n === 1 ? ' zone)' : ' zones)') });
+  }
+  if (track.reverbPreFader || track.delayPreFader || sourceTrack?.channel.sends?.some(send => send.preFader)){
+    items.push({ kind: 'pre-fader', text: 'Pre-Fader' });
+  }
   for (const fx of sourceTrack?.channel?.inserts ?? []){
     if (fx.enabled && fx.type === 'clap-fx'){
       items.push({ kind: 'clap-fx', text: 'CLAP FX: ' + (fx.preset ?? fx.id) });
+      if (fx.sidechainSourceId) items.push({ kind: 'sidechain', text: 'CLAP SC: ' + fx.sidechainSourceId });
     }
   }
   const sc = track.sidechain ?? sourceTrack?.channel.sidechain;

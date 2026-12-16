@@ -996,6 +996,15 @@ test('browser UI renders Master M/S EQ, track M/S EQ, group bus parallel VCA bad
   );
 
   doc.tracks[1].channel.sidechain = { enabled: true, mode: 'audio', maxFreqHz: 160, sourceTrackId: 'kit' };
+  doc.master.inserts = [{ id: 'tone', type: 'dynamic-eq', enabled: true }];
+  doc.buses.push({ id: 'room', kind: 'aux', name: 'Room', gainDb: 0, pan: 0,
+    inserts: [{ id: 'wet', type: 'reverb', enabled: true }] });
+  doc.tracks[0].channel.sends = [{ busId: 'room', gainDb: -12, preFader: true }];
+  doc.tracks[0].channel.inserts[0].sidechainSourceId = 'riser';
+  Object.assign(doc.tracks[1].clips[0], { warp: true, sourceBpm: 120, stretchRatio: 1.2, loop: true });
+  doc.tracks.push({ id: 'keys', name: 'Keys', kind: 'instrument', clips: [],
+    channel: { gainDb: 0, pan: 0, mute: false, solo: false },
+    instrument: { patchId: 'user-sampler', zones: [{ assetId: 'sweep' }] } });
   const pushRes = await fetch(base + '/__muse_sync/push', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ project: doc }),
@@ -1021,6 +1030,10 @@ test('browser UI renders Master M/S EQ, track M/S EQ, group bus parallel VCA bad
     assert.ok(ui.badges.some(b => b.includes(label)), JSON.stringify(ui.badges));
   }
   assert.ok(ui.badges.some(b => b.includes('Kit Mix: 2')), JSON.stringify(ui.badges));
+  for (const label of ['Warp', '120 BPM', 'Loop', '1.2×', 'CLAP SC', 'Pre-Fader', 'Sampler (1 zone)']) {
+    assert.ok(ui.badges.some(b => b.includes(label)), JSON.stringify(ui.badges));
+  }
+  assert.match(await page.locator('#masterInsertBadges').innerText(), /ダイナミックEQ/);
   assert.ok(ui.badges.some(b => b.includes('CLAP FX: surge-xt-fx')), JSON.stringify(ui.badges));
   assert.ok(ui.badges.some(b => b.includes('Audio Clip: 小節 2 拍 1')), JSON.stringify(ui.badges));
 

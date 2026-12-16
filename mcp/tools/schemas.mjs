@@ -116,6 +116,10 @@ export const toolSchemas = [
     object({ baselineSnapshotId: string, ...range }, ['baselineSnapshotId'])],
   ['audio_compare_reference', 'Analyze a local WAV or FLAC reference without storing it, and return loudness-normalized 7-band spectral, LRA, crest, and stereo deltas (current minus reference).',
     object({ referencePath: string, ...range, maxSeconds: positive }, ['referencePath'])],
+  ['audio_auto_mix', 'Balance audible tracks by role, filter lows and address masking in one undoable edit.',
+    object({ ...range, targetHeadroomDbtp: { type: 'number', minimum: -18, maximum: -3 },
+      balanceRoles: boolean, autoHighpass: boolean, unmask: boolean,
+      maxDynamicEqTracks: { ...integer, maximum: 16 } })],
   ['audio_auto_master', 'Match loudness and true peak in one undoable edit, optionally matching a WAV or FLAC reference.',
     object({ ...range, targetLufs: { type: 'number', minimum: -24, maximum: -6 },
       ceilingDbtp: { type: 'number', minimum: -6, maximum: -0.1 }, referencePath: string,
@@ -130,7 +134,7 @@ export const toolSchemas = [
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.filter(tool => !['sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => !['audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
     case 'catalog_search_sounds':
       return { ...tool, description: 'Search locally registered CLAP instruments by patch ID, name or category.' };

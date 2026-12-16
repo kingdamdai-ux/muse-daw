@@ -335,6 +335,9 @@
 .take-timeline .recorded { background: #244058; }
 .take-timeline .selected { color: #fff; background: #236345; }
 .route-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.route-badges[hidden] { display: none; }
+.timeline-audio-clips .route-badge { white-space: normal; overflow-wrap: anywhere; }
+.route-badge[data-kind="sampler"], .route-badge[data-kind="pre-fader"] { background: #352716; color: #ffe6b0; border-color: #936938; }
 .route-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 12px;
   background: #172230; border: 1px solid #2e4a66; color: #cfe6ff; font-variant-numeric: tabular-nums; }
 .route-badge[data-kind="audio-clip"] { background: #182b24; border-color: #2d6a52; color: #c9f5e1; }

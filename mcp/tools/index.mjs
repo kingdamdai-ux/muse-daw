@@ -1,3 +1,4 @@
+import { autoMix } from '../auto-mix.mjs';
 import { autoMaster } from '../auto-master.mjs';
 import { previewAssets } from '../audio-files.mjs';
 import { compareMixToReference } from '../reference-compare.mjs';
@@ -65,6 +66,7 @@ async function syncBrowserPreview(backend, project, { play, seekBar }, paths) {
 export function createToolHandler(store, backend, tools = toolSchemas) {
   const analyzeMix = options => backend.analyzeMix({ ...options, assetPaths: store.audioPaths(options.project) });
   const handlers = {
+    audio_auto_mix: args => autoMix(store.session, analyzeMix, args),
     audio_auto_master: args => autoMaster(store.session, analyzeMix, args),
     sampler_configure: args => store.configureSampler(args),
     audio_clip_write: args => store.writeAudioClip(args),

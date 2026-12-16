@@ -158,3 +158,46 @@ test('auto mastering commits once and leaves undo and redo intact on failure or 
   assert.ok(store.session.redo());
   assert.deepEqual(store.session.getProject().master, result.master);
 });
+
+test('auto mix preserves existing processing, respects roles and commits only after the final measurement', async () => {
+  const store = new SessionStore();
+  let fail = false, silent = false;
+  const call = createToolHandler(store, { analyzeMix: async ({ project, includeStems, includeMasking }) => {
+    const tracks = project.tracks.map(t => ({ trackId: t.id }));
+    const adjusted = project.tracks[0].channel.gainDb !== 0;
+    if (fail && adjusted && includeStems) throw new Error('Render failed');
+    return {
+      master: { integratedLufs: silent ? null : -19, truePeakDbtp: project.tracks[0].channel.gainDb - 2 },
+      stems: tracks.map((t, i) => ({ ...t, integratedLufs: [-18, -12, -24][i] })),
+      ...(includeMasking && { masking: { findings: [
+        { tracks: tracks.slice(0, 2), lowHz: 200, highHz: 800, score: 0.95 },
+        { tracks: tracks.slice(1, 3), lowHz: 100, highHz: 900, score: 0.5 },
+      ] } }),
+    };
+  } });
+  for (const role of ['lead', 'pad', 'bass']) await call('track_configure', { action: 'add', role });
+  const trackId = store.session.getProject().tracks[1].id;
+  const band = { type: 'peaking', gainDb: -1, freqHz: 900, q: 1 };
+  await call('mixer_set_channel', { trackId, eq: { enabled: true, bands: [band] },
+    inserts: [{ id: 'glue', type: 'vca-compressor', enabled: true }] });
+  const original = store.session.getProject();
+  const result = await call('audio_auto_mix', {});
+  assert.equal(result.after.truePeakDbtp, -6);
+  const [lead, pad, bass] = store.session.getProject().tracks.map(t => t.channel);
+  assert.equal(lead.eq.bands[0].freqHz, 110);
+  assert.equal(pad.eq.bands[0].freqHz, 85);
+  assert.deepEqual(pad.eq.bands[1], band);
+  assert.equal(pad.gainDb, lead.gainDb - 9);
+  assert.equal(bass.eq, undefined);
+  assert.deepEqual(pad.inserts.map(f => f.id), ['glue', 'auto-unmask']);
+  assert.equal(pad.inserts[1].params.frequencyHz, 400);
+  assert.ok(store.session.undo());
+  assert.deepEqual(store.session.getProject(), original);
+  fail = true;
+  await assert.rejects(call('audio_auto_mix', {}), /Render failed/);
+  silent = true;
+  await assert.rejects(call('audio_auto_mix', {}), /silence/);
+  assert.deepEqual(store.session.getProject(), original);
+  assert.ok(store.session.redo());
+  assert.deepEqual(store.session.getProject().tracks[1].channel, pad);
+});

@@ -120,7 +120,7 @@ export async function buildMixAnalysisReport({
       findings: await inspect(masterChannels),
     },
     stems: await Promise.all(stems.map(async ({ trackId, name, role, channels }) => {
-      const { integratedLufs, truePeakDbtp, crestFactorDb } =
+      const { integratedLufs, truePeakDbtp, crestFactorDb, lraLu, phaseCorrelation } =
         measureObjectiveAudioMetrics(channels, sampleRate);
       return {
         trackId,
@@ -129,6 +129,8 @@ export async function buildMixAnalysisReport({
         integratedLufs,
         truePeakDbtp,
         crestFactorDb,
+        lraLu,
+        stereo: { phaseCorrelation, lowBandSideDbfs: measureLowBandSideDbfs(channels, sampleRate) },
         bandRmsDbfs: measure7BandRmsDbfs(channels, sampleRate),
         ...(project && { findings: await inspect(channels, name) }),
       };

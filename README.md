@@ -250,3 +250,11 @@ export default {
 ## ライセンス
 
 ライセンスは未定です（none）。
+
+### M11 デモ「Aetherial Pulse」
+
+Windows x64 の Release ホストと Surge XT 1.3.4（Effects を含む）を準備し、`MUSE_SURGE_ROOT` を指定して `npm run demo:aether -- .tmp/Aetherial-Pulse` を実行します。出力先には未作成のフォルダーを指定してください。
+
+128 BPM、32 小節、11 トラックの曲です。MIDI モチーフを取り込んでサビで 1 オクターブ上に展開し、120 BPM のステレオループをワープして、2 ゾーンのサンプラーと重ねます。キックを Surge XT Effects の外部キーに送り、プリフェーダーの残響とマスターの動的 EQ を使います。
+
+`audio_auto_mix` に続いて `audio_auto_master` で基準音源に合わせます。出力は IR v2、24-bit/48 kHz WAV、ディザー付き 16-bit WAV、FLAC、MIDI、個別ステム ZIP、リバーブとディレイを含むバスステム ZIP、測定結果 JSON です。生成した素材 WAV はプロジェクトと一緒に保管してください。別セッションではローカル素材の再登録が必要です。

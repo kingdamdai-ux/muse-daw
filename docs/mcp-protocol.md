@@ -201,3 +201,15 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 Web and Hybrid `sampler_configure({trackId, zones})` assigns a user-sampler in one undo step. Supply a WAV/FLAC path per zone with optional rootPitch, pitch and velocity ranges, gainDb, pan, tuneCents, attackMs, releaseMs, offsetSec, loopStartSec, loopEndSec and oneShot. Paths stay in the session. Projects reference audio by asset ID and portable URI. Keep the original files available for rendering and preview.
 
 Hybrid clap-fx inserts may use `sidechainSourceId` to feed a dry track or pre-fader group into stereo input 1 via host v8. The key participates in the FX cache. Feedback routes are invalid.
+
+### M11-5 — 自動ミックスとステム指標
+
+`audio_analyze_mix` の `includeStems: true` は各ステムの `lraLu`、`stereo.phaseCorrelation`、`stereo.lowBandSideDbfs` を同じ PCM から算出します。測定できない値は JSON で `null` です。
+
+Web / Hybrid の `audio_auto_mix` は明示的に呼び出す編集ツールです。任意の `startBar`、`endBar` で測定区間を指定できます。編集はプロジェクト全体のチャンネルに反映されます。
+
+- `balanceRoles` はロールごとの相対音量を最大 ±9 dB 補正します。全体のゲインはマスター処理前のピークが `targetHeadroomDbtp`（−18〜−3、既定 −6）に近づくよう調整します。音量オートメーションやプリフェーダーの戻り音があると目標に届かない場合があります。
+- `autoHighpass` は低域を担う楽器を除いてハイパスを設定します。既存の他のバンドを残し、8 バンドを超える場合は追加しません。
+- `unmask` は ERB 解析を行い、優先度の低い側に動的 EQ を設定します。`maxDynamicEqTracks` は 0〜16、既定 4 です。上記の真偽値はすべて既定で有効です。通常の解析は引き続きマスキング検出を既定で無効とし、編集を行いません。
+
+戻り値はマスター指標 `before` / `after`、変更したチャンネル設定 `adjustments`、検出件数 `maskingBeforeCount` / `maskingAfterCount` です。無音や測定失敗時は変更されません。成功時の編集は 1 回の Undo で取り消せます。

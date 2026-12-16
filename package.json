@@ -5,6 +5,7 @@
   "description": "AI-Native Web DAW (Web Audio API + AudioWorklet + ES Modules)",
   "type": "module",
   "scripts": {
+    "demo:aether": "node tools/native/aetherial-pulse.mjs",
     "demo:solaris": "node tools/native/solaris-eclipse.mjs",
     "demo:chrono": "node tools/native/chrono-horizon.mjs",
     "demo:meridian": "node tools/native/velvet-meridian.mjs",

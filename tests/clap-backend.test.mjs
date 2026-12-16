@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 import { readStemArchive } from './stem-archive.mjs';
 import { measureObjectiveAudioMetrics } from '../src/audio/analysis/diagnostics.js';
-import { measure7BandRmsDbfs } from '../src/audio/analysis/spectrum.js';
+import { measure7BandRmsDbfs, measureLowBandSideDbfs } from '../src/audio/analysis/spectrum.js';
 import { ClapBackend } from '../mcp/backends/clap.mjs';
 import { HybridBackend } from '../mcp/backends/hybrid.mjs';
 import { analyzeClapRender } from '../mcp/backends/clap-analysis.mjs';
@@ -397,10 +397,11 @@ test('CLAP bar reports match the same PCM in each exported stem, including susta
   for (const [i, stem] of report.stems.entries()) {
     const channels = [0, 1].map(c => Float32Array.from({ length: 96000 }, (_, frame) =>
       files[i].readIntLE(44 + (96000 + frame) * 6 + c * 3, 3) / 8388608));
-    const { integratedLufs, truePeakDbtp, crestFactorDb } = measureObjectiveAudioMetrics(channels, 48000);
+    const { integratedLufs, truePeakDbtp, crestFactorDb, lraLu, phaseCorrelation } = measureObjectiveAudioMetrics(channels, 48000);
     assert.ok(Number.isFinite(integratedLufs));
     const { id, name, role } = project.tracks[i];
     assert.deepEqual(stem, { trackId: id, name, role, integratedLufs, truePeakDbtp, crestFactorDb, findings: [],
+      lraLu, stereo: { phaseCorrelation, lowBandSideDbfs: measureLowBandSideDbfs(channels, 48000) },
       bandRmsDbfs: measure7BandRmsDbfs(channels, 48000) });
   }
   assert.deepEqual(project, original);

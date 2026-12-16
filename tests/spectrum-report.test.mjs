@@ -92,6 +92,8 @@ test('mix report includes documented master and stem fields, findings, and maxim
     integratedLufs: stemMetrics.integratedLufs,
     truePeakDbtp: stemMetrics.truePeakDbtp,
     crestFactorDb: stemMetrics.crestFactorDb,
+    lraLu: stemMetrics.lraLu,
+    stereo: { phaseCorrelation: stemMetrics.phaseCorrelation, lowBandSideDbfs: measureLowBandSideDbfs([signal], sampleRate) },
     bandRmsDbfs: measure7BandRmsDbfs([signal], sampleRate),
   }]);
 });
