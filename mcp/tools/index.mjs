@@ -40,7 +40,7 @@ async function compareMix(analyzeMix, baselineProject, currentProject, range) {
 
 async function syncBrowserPreview(backend, project, { play, seekBar }, paths) {
   const base = process.env.MUSE_DEV_SERVER_URL ?? 'http://127.0.0.1:3000';
-  const externalStemUrls = await backend.previewStems?.(project, new URL(base));
+  const externalStemUrls = await backend.previewStems?.(project, new URL(base), paths);
   if (externalStemUrls === null) return { connected: false, clientCount: 0 };
   try {
     if (!await previewAssets(new URL(base), paths)) return { connected: false, clientCount: 0 };
@@ -82,6 +82,7 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
     audio_compare_reference: args =>
       compareMixToReference(analyzeMix, store.session.getProject(), args),
     audio_export: async args => {
+      if (args.includeReturns && !args.stems) throw new Error('includeReturns requires stems=true');
       if (args.stemMode && !args.stems) throw new Error('stemMode requires stems=true');
       const project = store.session.getProject();
       if (args.format !== 'midi') return backend.renderExport({ ...args, project, assetPaths: store.audioPaths(project) });

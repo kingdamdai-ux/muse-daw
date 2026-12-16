@@ -507,6 +507,7 @@ test('CLAP FX compensates 128-sample PDC and applies Gain via HybridBackend with
     await call('track_configure', { action: 'update', trackId, outputBusId: 'group' });
     await call('master_set_chain', { gainDb: -60 });
     const outputPath = join(dir, 'buses.zip');
+    // Master processing must remain isolated from the archive.
     await call('audio_export', { outputPath, format, stems: true, stemMode: 'buses' });
     const archive = readStemArchive(await readFile(outputPath));
     assert.equal(archive.size, 1);
@@ -516,6 +517,12 @@ test('CLAP FX compensates 128-sample PDC and applies Gain via HybridBackend with
     const expected = (sample(halfPcm, frame) + halfPcm.readIntLE(6 * frame + 3, 3)) / 2;
     assert.ok(Math.abs(sample(pcm, frame) - expected) < 6, [sample(pcm, frame), expected].join(' vs '));
     assert.equal(pcm.readIntLE(6 * frame + 3, 3), 0);
+    const native = { id: 'unity', type: 'clap-fx', preset: 'delay-fx', enabled: true };
+    const web = { type: 'vca-compressor', enabled: true, params: { thresholdDb: -40, ratio: 10 } };
+    await call('master_set_chain', { gainDb: 0, inserts: [native] });
+    const dry = await exportRead('dry-master.wav');
+    await call('master_set_chain', { inserts: [{ ...web, id: 'pre' }, native, { ...web, id: 'post' }] });
+    assert.ok(!dry.equals(await exportRead('hybrid-master.wav')));
   });
 });
 

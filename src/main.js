@@ -457,6 +457,7 @@ var DEFAULT_DUCK = { enabled: false, depth: 55, release: 180 };
 function syncTrackInput(source){
   var input = graph?.inputs.get(source);
   if (!input) return;
+  input = input.postFader ?? input;
   input.gain.gain.value = source.vol;
   if (input.pan) input.pan.pan.value = source.pan;
 }
@@ -474,7 +475,7 @@ function refreshLiveRoute(){
     }
     return;
   }
-  const settings = JSON.stringify([ir.tracks, ir.buses]);
+  const settings = JSON.stringify([ir.tracks, ir.buses, ir.master]);
   if (liveRoute?.tracks === state.tracks && liveRoute.folders === state.folders && liveRoute.assets === ir.assets && liveRoute.settings === settings) {
     return liveRoutePending;
   }
@@ -485,7 +486,7 @@ function refreshLiveRoute(){
     await Promise.all([
       ...Array.from(prepared.instrumentPatches.values(), patch => patch.prepareContext?.(context)),
       [...prepared.routeSidechains.values()].some(s => s.mode === 'audio' || s.maxFreqHz) ||
-      prepared.fdnReverb || prepared.trackEffects.size || prepared.busEffects.size ? loadRouteEffects(context) : undefined,
+      prepared.masterEffects.length || prepared.fdnReverb || prepared.trackEffects.size || prepared.busEffects.size ? loadRouteEffects(context) : undefined,
     ]);
     if (liveRoute !== request) return false;
     graph.setRouteAudio(prepared);
@@ -6721,6 +6722,8 @@ function projectSnapshot(project = state, clone = structuredClone){
     chorus: Object.assign({}, project.chorus),
     tracks: project.tracks.map(function(track){
       var data = { type: track.type, name: track.name, mute: track.mute, solo: track.solo,
+                   ...(track.reverbPreFader && { reverbPreFader: true }),
+                   ...(track.delayPreFader && { delayPreFader: true }),
                    quality: { ...track.quality }, eq: clone(track.eq), inserts: clone(track.inserts), reverbSend: track.reverbSend, delaySend: track.delaySend,
                    trackCompressor: { ...track.trackCompressor }, vol: track.vol, pan: track.pan,
                    automation: clone(track.automation) };

@@ -759,7 +759,7 @@ async function loadTrackInserts(c){
 }
 
 function usesMasterBus(project, routing){
-  return routing === 'mix' || (routing === 'stem' && project.mastering?.applyToStems === true);
+  return (routing === 'mix' && !project.returnType) || (routing === 'stem' && project.mastering?.applyToStems === true);
 }
 
 function needsSend(tracks, key){
@@ -815,7 +815,9 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   var masterQuality = (routing === 'freeze' || routing === 'analysis' || masking) ? null : createQualityChain(c);
   if (masterQuality) mix.connect(masterQuality.input);
   var masterSource = masterQuality?.output ?? mix;
-  if (bypassMaster) masterSource.connect(c.destination);
+  if (bypassMaster){
+    if (!project.returnType) masterSource.connect(c.destination);
+  }
   else {
     var master = c.createGain();
     var compressor = c.createDynamicsCompressor();
@@ -891,8 +893,9 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     } else {
       delayInput.connect(busInput(delay, project.busEq?.delay));
       delay.connect(damp); damp.connect(fb); fb.connect(delay);
-      damp.connect(delayWet); delayWet.connect(mix);
-      delay.connect(legacyDelayWet); legacyDelayWet.connect(mix);
+      // Pull a single delay tap offline so the feedback cycle always breaks at the same node.
+      if (withMeters || project.delayDivision !== 'legacy') damp.connect(delayWet).connect(mix);
+      if (withMeters || project.delayDivision === 'legacy') delay.connect(legacyDelayWet).connect(mix);
     }
   }
 
@@ -909,6 +912,12 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   const verbFeed = withMeters ? c.createGain() : verb;
   if (withMeters) verbFeed.connect(verb);
   const verbInput = useVerb ? busInput(verbFeed, project.busEq?.reverb) : verbFeed;
+
+  if (project.returnType === 'reverb') verbWet.connect(c.destination);
+  if (project.returnType === 'delay'){
+    delayWet.connect(c.destination);
+    legacyDelayWet.connect(c.destination);
+  }
 
   var inputs = new Map();
   var channels = new Map();
@@ -938,7 +947,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       gain.connect(pan);
     }
     var output = pan || gain;
-    output.connect(destination);
+    if (destination) output.connect(destination);
     return { gain: gain, pan: pan, output: output, meter: meter ? stereoMeter(c, output) : null };
   }
 
@@ -1108,8 +1117,10 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var quality = createQualityChain(c);
     var dynamics = c.createGain();
     var duck = duckControl(dynamics);
-    if (!folderRouting && !project.keyOnly?.has(track)) duck.gain.connect(mix);
-    var output = duck.gain;
+    const postFader = track.reverbPreFader || track.delayPreFader ? trackInput(track, null, false) : null;
+    if (postFader) duck.gain.connect(postFader.gain);
+    var output = postFader?.output ?? duck.gain;
+    if (!folderRouting && !project.keyOnly?.has(track)) output.connect(mix);
     let effectOutput = quality.input;
     if (track.type === 'drum'){
       // パートごとのミックスを維持したまま、ドラム全体を操作する。
@@ -1122,7 +1133,8 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     SEND_KEYS.forEach(function(key){
       var send = sends[key] = c.createGain();
       send.gain.value = track[key];
-      output.connect(send);
+      const pre = key === 'delaySend' ? track.delayPreFader : track.reverbPreFader;
+      (pre ? duck.gain : output).connect(send);
       if (!folderRouting && !project.keyOnly?.has(track) && !masking && routing !== 'analysis') send.connect(outputDestinations[key]);
     });
     var midi;
@@ -1150,6 +1162,12 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       // The native buffer already contains CC7/10/11, pitch and modulation.
       inputs.set(source, trackInput(source, track.externalStemBuffer ? eqInput : midi?.expression ?? eqInput));
     });
+    if (postFader){
+      const input = inputs.get(track);
+      input.gain.gain.value = 1;
+      if (input.pan) input.pan.pan.value = 0;
+      input.postFader = postFader;
+    }
     channels.set(track, { sources: sources, eqInput: eqInput, equalized: equalized, external: track.externalStemBuffer,
                           output: output, duck: duck, quality: quality, dynamics: dynamics,
                           sends: sends, destinations: {}, midi: midi, bands: [], filters: [], pluginOutput, pluginNodes: [],
@@ -1284,6 +1302,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   function automationParam(track, key){
     if (track.frozen) return;
     var input = inputs.get(track);
+    input = input.postFader ?? input;
     if (key === 'vol') return input.gain.gain;
     if (key === 'pan') return input.pan?.pan;
     return channels.get(track).sends[key].gain;
@@ -1321,6 +1340,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
           (channel.frozen || channel.external === track.externalStemBuffer)) return;
       if (channel.output === spectrumSource) selectSpectrum(null);
       channel.duck.node?.disconnect();
+      inputs.get(track)?.postFader?.output.disconnect();
       channel.duck.gain.disconnect();
       channel.duck.depth.disconnect();
       if (channel.frozen){
@@ -1425,23 +1445,29 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var first = settings.multiband.enabled ? multiband.input : processing.compressor.enabled ? compressor : null;
     var last = useMaximizer ? maximizer : processing.limiter.enabled ? limiter.input : output;
     const bands = project.masterEq?.enabled ? project.masterEq.bands : [];
-    const signature = JSON.stringify(bands);
+    const signature = JSON.stringify([bands, routeAudio.masterEffects]);
     if (first !== firstStage || last !== finalStage || signature !== previousEq){
       if (!masterFx) master.disconnect();
       compressor.disconnect();
       multiband?.output.disconnect();
       maximizer?.disconnect();
       masterFilters.forEach(node => node.disconnect());
+      const nodes = (routeAudio.masterEffects ?? []).map(fx => createRouteEffectNode(c, fx, reportRouteEffectError));
+      const target = bounce === '@master' ? c.destination : first ?? last;
+      nodes.forEach((node, i) => node.connect(nodes[i + 1] ?? target));
+      const entry = nodes[0] ?? target;
       if (masterFx){
         if (!masterInput){
           masterInput = c.createGain();
           playBounce(masterFx, masterInput);
         }
         masterInput.disconnect();
-        masterInput.connect(first ?? last);
-      } else masterFilters = connectMidSideEq(c, master, bounce === '@master' ? c.destination : first ?? last,
+        masterInput.connect(entry);
+        masterFilters = [];
+      } else masterFilters = connectMidSideEq(c, master, entry,
         bands.map(({ type, freqHz, q, gainDb, channel: bandChannel }) =>
           ({ type, frequency: freqHz, q, gain: gainDb, channel: bandChannel })));
+      masterFilters.push(...nodes);
       previousEq = signature;
       if (first) (first === compressor ? compressor : multiband.output).connect(last);
       if (useMaximizer) maximizer.connect(output);
@@ -1559,6 +1585,8 @@ function restoreProjectTracks(p, steps){
     if (saved.pluginInstrument) track.pluginInstrument = saved.pluginInstrument;
     if (saved.inserts !== undefined) track.inserts = structuredClone(saved.inserts);
     Object.assign(track.quality, saved.quality);
+    if (saved.reverbPreFader) track.reverbPreFader = true;
+    if (saved.delayPreFader) track.delayPreFader = true;
     track.reverbSend = saved.reverbSend ?? 0;
     track.delaySend = saved.delaySend ?? (p.delayDivision === undefined && p.delayTime !== undefined ? 1 : 0);
     track.vol = saved.vol ?? track.vol;
@@ -3021,7 +3049,8 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
   } : project;
   var insertsReady = audioProject.tracks.some(usesTrackInserts);
   if (insertsReady) await loadTrackInserts(off);
-  const routeEffectsReady = audioProject.tracks.some(track => {
+  const routeEffectsReady = (usesMasterBus(audioProject, routing) && audioProject.masterEffects?.length > 0) ||
+    audioProject.tracks.some(track => {
     const sc = project.routeSidechains?.get(track) ?? track.sidechain;
     return sc?.enabled && (sc.mode === 'audio' || sc.maxFreqHz);
   }) || ((routing === 'mix' || routing === 'bus') && audioProject.busEffects?.size > 0) || (routing !== 'masking' && audioProject.fdnReverb && needsSend(audioProject.tracks, 'reverbSend')) ||

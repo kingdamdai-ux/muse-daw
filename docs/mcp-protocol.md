@@ -87,7 +87,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 | `audio_auto_master` | `targetLufs?`, `ceilingDbtp?`, `referencePath?`, `toneMatchStrength?`, `sideHighpassHz?`, `startBar?`, `endBar?` | web/hybrid のマスター設定を最大5回の測定で調整 |
 | `audio_compare_reference` | `referencePath`, `startBar?`, `endBar?`, `maxSeconds?` | ローカル WAV/FLAC 基準音源を保存せずに解析し、LUFS 正規化後の 7 帯域スペクトル差分・LRA 差・Crest 差・低域サイド／位相相関差を返却 |
 | `audio_clip_write` | `trackId`, `path`, `startBar`, `beat?`, `assetId?`, `durationBeats?`, `audioOffsetSec?`, `reverse?`, `pitchCents?`, `pan?`, `gainDb?`, `fadeInSec?`, `fadeOutSec?`, `mode?` | web/hybrid の audio トラックに WAV/FLAC を配置 |
-| `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `stemMode?: "tracks" \| "buses"`, `dither?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
+| `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `includeReturns?: boolean`, `stemMode?: "tracks" \| "buses"`, `dither?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
 | `browser_preview_sync` | `play?: boolean`, `seekBar?: number` | 開いているブラウザ DAW 画面へ編集状態をリアルタイム反映（任意接続時） |
 
 `npm run dev` でローカルのDAWを開いている間、`browser_preview_sync` は現在のIR v2を接続中の全タブに反映します。反映前のプロジェクトはUndoで復元できます。`seekBar` は1始まりで、`play: true` は再生、`play: false` は停止です。自動再生が保留された場合はブラウザ上の再生ボタンから続けられます。
@@ -189,3 +189,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 目標との差が0.3 LU以内で上限の超過が0.05 dB以内なら、変更を履歴1件にまとめ、測定値 `before` / `after`、確定設定 `master`、調整回数 `iterations` を返します。無音、測定失敗、未収束時はセッションを変更しません。
 
 `audio_export` の `stems: true` に `stemMode: "buses"` を加えると、グループのインサート・EQ・音量・パン・オートメーション適用後、マスター処理前のステレオ音声と、グループ未所属の直結トラックを同じ長さでZIPに収めます。既定の `"tracks"` は個別トラックを出力します。
+
+### プリフェーダーとリターン
+
+`mixer_set_channel` の `sends[].preFader: true` はトラック音量・パンの前で分岐します。`master_set_chain.inserts` は EQ 後に記載順で処理され、Hybrid では Web DSP と CLAP FX を交互に配置できます。`audio_export` で `stems: true, stemMode: "buses", includeReturns: true` を指定すると、グループと直結トラックに加えて有効なリバーブとディレイの戻り音を個別収録します。

@@ -927,7 +927,10 @@ test('late browser connections and reloads replay the latest preview state safel
   const page1 = await browser.newPage();
   const previous = process.env.MUSE_DEV_SERVER_URL;
   process.env.MUSE_DEV_SERVER_URL = base;
-  t.after(() => { process.env.MUSE_DEV_SERVER_URL = previous; });
+  t.after(() => {
+    if (previous === undefined) delete process.env.MUSE_DEV_SERVER_URL;
+    else process.env.MUSE_DEV_SERVER_URL = previous;
+  });
   await Promise.all([page1.waitForResponse(base + '/__muse_sync/events'), page1.goto(base + '/index.html')]);
   const pushed = await call('browser_preview_sync', { play: true, seekBar: 2 });
   assert.equal(pushed.connected, true);
@@ -1071,4 +1074,22 @@ test('reversed ramp seeks sample accurately and pitched clips double frequency w
     return [l.slice(0, 12000).filter((x, i) => x <= 0 && l[i + 1] > 0).length, energy(l) / energy(r)];
   }, project);
   assert.ok(Math.abs(count - 110) <= 1 && ratio > 10, JSON.stringify([count, ratio]));
+});
+
+test('pre-fader sends round-trip through the browser projection and preview carries asset paths', async () => {
+  const { migrateV2ToV1 } = await import('../src/core/migrate-v1.js');
+  const { projectV2Projection } = await import('../src/ui/project-v2.js');
+  const project = createEmptyProjectV2();
+  project.buses = [{ id: 'room', kind: 'aux', name: 'Room', gainDb: 0, pan: 0,
+    inserts: [{ id: 'room', type: 'reverb', enabled: true }] }];
+  project.tracks.push({ id: 'p', name: 'P', kind: 'instrument', instrument: { patchId: 'basic-sine' }, clips: [],
+    channel: { gainDb: -120, pan: 0, mute: false, solo: false, sends: [{ busId: 'room', gainDb: 0, preFader: true }] } });
+  const legacy = migrateV2ToV1(project);
+  assert.equal(legacy.tracks[0].reverbPreFader, true);
+  assert.equal(projectV2Projection(legacy).tracks[0].channel.sends.find(s => s.busId === 'reverb').preFader, true);
+  const call = createToolHandler(new SessionStore(), { previewStems: async (_project, _url, paths) => {
+    assert.ok(paths instanceof Map);
+    return null;
+  } });
+  await call('browser_preview_sync');
 });

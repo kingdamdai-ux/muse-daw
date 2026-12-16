@@ -1239,3 +1239,41 @@ test('aux mid highpass removes bass from the tail and ping-pong echoes alternate
     assert.ok(energy(echo, start, side) > 100 * energy(echo, start, 1 - side));
   }
 });
+
+test('pre-fader returns survive silence and sum with bus stems before master effects', async t => {
+  const { call } = startClient(t);
+  const dir = await mkdtemp(join(tmpdir(), 'muse-returns-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await call('project_manage', { action: 'create' });
+  await call('master_set_chain', { gainDb: 0 });
+  await call('bus_configure', { busId: 'keys', kind: 'group' });
+  for (const type of ['reverb', 'delay']) await call('bus_configure', {
+    busId: type, kind: 'aux', gainDb: -6, inserts: [{ id: type, type, enabled: true }],
+  });
+  const { trackId } = await call('track_configure', { action: 'add', outputBusId: 'keys', instrument: { patchId: 'basic-sine' } });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1, notes: [{ tick: 0, duration: 480, pitch: 60, velocity: 100 }] });
+  const send = (preFader, gainDb) => call('mixer_set_channel', { trackId, gainDb,
+    sends: ['reverb', 'delay'].map(busId => ({ busId, preFader, gainDb: 0 })) });
+  async function render(name, options = {}) {
+    const outputPath = join(dir, name + (options.stems ? '.zip' : '.wav'));
+    await call('audio_export', { format: 'wav24_48k', outputPath, ...options });
+    return readFile(outputPath);
+  }
+  await send(false, -120);
+  assert.ok(!(await render('silent')).subarray(44).some(Boolean));
+  await send(true, -120);
+  assert.ok((await render('wet')).subarray(44).some(Boolean));
+  await send(true, -12);
+  const mix = await render('mix');
+  const stems = [...readStemArchive(await render('returns', { stems: true, stemMode: 'buses', includeReturns: true })).values()];
+  assert.equal(stems.length, 3);
+  assert.ok(stems.every(s => s.length === mix.length && s.subarray(44).some(Boolean)));
+  let error = 0;
+  for (let i = 44; i < mix.length; i += 3) {
+    error += ((mix.readIntLE(i, 3) - stems.reduce((sum, stem) => sum + stem.readIntLE(i, 3), 0)) / 8388608) ** 2;
+  }
+  assert.ok(10 * Math.log10(error / ((mix.length - 44) / 3)) < -60);
+  await call('master_set_chain', { inserts: [{ id: 'glue', enabled: true, type: 'vca-compressor',
+    params: { thresholdDb: -36, ratio: 8 } }] });
+  assert.ok(!mix.equals(await render('compressed')));
+});

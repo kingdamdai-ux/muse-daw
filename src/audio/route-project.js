@@ -1,7 +1,7 @@
 import { hasTimelineAudio, prepareTimelineAudio } from './timeline-audio.js';
 import { DRUM_PITCH } from '../core/constants.js';
 import { findRouteAPatch } from '../core/patch-catalog.js';
-import { prepareBusEffects, prepareTrackEffects } from './dsp/route-effects.js';
+import { prepareBusEffects, prepareMasterEffects, prepareTrackEffects } from './dsp/route-effects.js';
 import { prepareRouteAPatches, prepareRouteAReverb } from './instruments/route-a-patches.js';
 
 export async function prepareProjectRouteAudio(project, tracks, sampleRate, folders = [], assetBase = '/__muse_sync/assets/') {
@@ -29,7 +29,7 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate, fold
       triggerPitch: findRouteAPatch(source.instrument.patchId)?.kind === 'drum' ? DRUM_PITCH.kick : null,
     });
   }
-  return { timelineAudio, instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
+  return { masterEffects: prepareMasterEffects(project), timelineAudio, instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
 }
 
 export function browserRouteProject(project) {
@@ -47,11 +47,11 @@ export function browserRouteProject(project) {
   }));
   const buses = (project.folders ?? []).map(folder => ({ kind: 'group', id: folder.id, inserts: folder.inserts }));
   if (project.routeReverb) buses.push(project.routeReverb);
-  return { tracks, assets: source?.assets, buses };
+  return { tracks, master: { inserts: project.masterInserts }, assets: source?.assets, buses };
 }
 
 export function hasRouteAudio(project) {
-  return project.buses.length > 0 || project.tracks.some(track =>
+  return !!project.master?.inserts?.length || project.buses.length > 0 || project.tracks.some(track =>
     hasTimelineAudio(track) || track.instrument.assetId !== undefined || findRouteAPatch(track.instrument.patchId)?.asset ||
     track.channel.inserts?.length || track.channel.sidechain);
 }

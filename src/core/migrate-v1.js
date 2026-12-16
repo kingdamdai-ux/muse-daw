@@ -85,7 +85,8 @@ function toChannel(track, tracks){
   const channel = {
     gainDb: linearToDb(track.vol ?? 1), pan: track.pan ?? 0, mute: !!track.mute, solo: !!track.solo,
     sends: Object.entries(SENDS).filter(([key]) => track[key] !== undefined)
-      .map(([key, busId]) => ({ busId, gainDb: linearToDb(track[key]) })),
+      .map(([key, busId]) => ({ busId, gainDb: linearToDb(track[key]),
+        ...(track[busId + 'PreFader'] && { preFader: true }) })),
   };
   if (track.eq){
     const { enabled, bands } = normalizeEq(track.eq);
@@ -295,7 +296,9 @@ function legacyChannel(channel, busIds){
     vol: gain(channel.gainDb), pan: channel.pan, mute: channel.mute, solo: channel.solo,
   };
   for (const [key, id] of Object.entries(SENDS)){
-    result[key] = gain(channel.sends?.find(send => send.busId === busIds[id])?.gainDb ?? -120);
+    const send = channel.sends?.find(send => send.busId === busIds[id]);
+    result[key] = gain(send?.gainDb ?? -120);
+    if (send?.preFader) result[id + 'PreFader'] = true;
   }
   if (channel.eq){
     result.eq = { enabled: channel.eq.enabled, bands: channel.eq.bands.map(({ type, freqHz, q, gainDb, channel: bandChannel }) =>
@@ -528,7 +531,7 @@ function fromMix(doc, lastTick){
     const keys = type === 'reverb' ? ['reverbPreset'] : ['delayDivision', 'delayTime', 'delayFeedback', 'delayCutoff', 'delayPingPong'];
     if (bus.eq) (result.busEq ??= {})[type] = structuredClone(bus.eq);
     Object.assign(result, pick(insert?.params ?? {}, keys),
-      { [`${type}Mix`]: gain(bus.gainDb), [`${type}Enabled`]: insert?.enabled ?? !bus.mute });
+      { [`${type}Mix`]: gain(bus.gainDb), [`${type}Enabled`]: !bus.mute && (insert?.enabled ?? true) });
     if (bus.automation){
       const lanes = fromAutomation(bus.automation, lastTick, ['vol']);
       if (Object.keys(lanes).length) busAutomation[type] = lanes;

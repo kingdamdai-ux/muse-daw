@@ -182,10 +182,15 @@ export class HybridBackend extends AudioBackendAdapter {
           }
         }
         if (masterFx) {
-          const { eq, quality } = project.master;
-          const pre = { ...project, master: { gainDb: 0, eq, quality } };
-          const input = await this.#bounce(pre, [...stemMap.values()], dir, assetPaths, '@master');
-          await processFx(input, project.master.inserts, project.master.automation);
+          const { eq, quality, inserts, automation } = project.master;
+          let start = 0;
+          for (const [i, insert] of inserts.entries()) {
+            if (!activeFx(insert)) continue;
+            const pre = { ...project, master: { gainDb: 0, eq, quality, inserts: inserts.slice(start, i) } };
+            const input = await this.#bounce(pre, [...stemMap.values()], dir, assetPaths, '@master');
+            await processFx(input, [insert], automation);
+            start = i + 1;
+          }
         }
       }
       return await consume([...stemMap.values()]);

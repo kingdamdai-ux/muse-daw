@@ -56,6 +56,6 @@ export async function downloadRender({ format, ...options }) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return {
     bytes: blob.size, sampleRate: master.buffer.sampleRate, reused: master.reused,
-    ...(options.stems && { stems: stems.map(({ trackId, name }) => ({ trackId, name })) }),
+    ...(options.stems && { stems: stems.map(({ trackId, name, role }) => ({ trackId, name, ...(role === 'aux' && { role }) })) }),
   };
 }

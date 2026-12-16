@@ -1,7 +1,7 @@
 import { cachedDecode } from './decoded-cache.js';
 import { hasTimelineAudio } from './timeline-audio.js';
 import { DEFAULT_STEPS, TICKS_PER_STEP } from '../core/constants.js';
-import { isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
+import { findLegacyAuxBus, isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
 import { secondsBetweenTicks } from '../core/timeline.js';
 import { buildMixAnalysisReport } from './analysis/report.js';
@@ -70,7 +70,7 @@ export async function loadExternalStems(project, tracks, externalStems){
   }));
 }
 
-async function renderRange({ project, bounce, stemMode, externalStems, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
+async function renderRange({ project, bounce, stemMode, includeReturns, externalStems, startBar = 1, endBar, includeStems, includeMasking = false, wavFormat, onStem }){
   const key = bounce ? null : await masterKey(project, externalStems, startBar, endBar, wavFormat);
   const hit = key && lastMaster?.key === key ? lastMaster : null;
   if (hit && !includeStems && !includeMasking) return { ...hit, buffer: copyMaster(hit.buffer), reused: true };
@@ -110,7 +110,12 @@ async function renderRange({ project, bounce, stemMode, externalStems, startBar 
       }
     }
     const sampleRate = wavSampleRate(audioProject);
-    Object.assign(audioProject, await prepareProjectRouteAudio({ ...project, buses: [...groups, ...(project.buses ?? []).filter(b => b.kind !== 'group')] }, audioProject.tracks, sampleRate, audioProject.folders, '/__muse_assets/'));
+    const master = { ...project.master };
+    if (audioProject.masterFx && master.inserts){
+      const last = master.inserts.findLastIndex(f => f.enabled && f.type === 'clap-fx');
+      master.inserts = master.inserts.slice(last + 1);
+    }
+    Object.assign(audioProject, await prepareProjectRouteAudio({ ...project, master, buses: [...groups, ...(project.buses ?? []).filter(b => b.kind !== 'group')] }, audioProject.tracks, sampleRate, audioProject.folders, '/__muse_assets/'));
   }
   await prepareProjectAudio(audioProject);
   const firstStep = (startBar - 1) * DEFAULT_STEPS;
@@ -122,7 +127,7 @@ async function renderRange({ project, bounce, stemMode, externalStems, startBar 
     : await renderWav(audioProject, tracks, wavDuration(audioProject, tracks, range), 'mix', range);
   if (!hit) lastMaster = key ? { key, buffer: copyMaster(buffer), startBar, endBar, arrangementSeconds } : null;
   if (includeStems){
-    const selected = stemTracks(audioProject);
+    const selected = includeReturns ? tracks : stemTracks(audioProject);
     const duration = wavDuration(audioProject, selected, range);
     const buses = stemMode === 'buses';
     const folders = audioProject.folders ?? [];
@@ -147,6 +152,17 @@ async function renderRange({ project, bounce, stemMode, externalStems, startBar 
         role: original?.role ?? track.type,
         buffer: rendered,
       });
+    }
+    if (includeReturns){
+      for (const type of ['reverb', 'delay']){
+        const bus = findLegacyAuxBus(project, type);
+        const key = type + 'Send';
+        if (!bus || bus.mute || !audioProject[type + 'Enabled'] ||
+            !tracks.some(t => t[key] > 0 || t.automation?.[key]?.some(p => p.value > 0))) continue;
+        const rendered = await renderWav({ ...audioProject, returnType: type, masterFx: null },
+          tracks, duration, 'mix', range);
+        onStem({ trackId: bus.id, name: bus.name, role: 'aux', buffer: rendered });
+      }
     }
   }
   let masking;
@@ -189,11 +205,11 @@ function copyMaster(source){
 }
 
 /** Return the master and optional stems as AudioBuffers and WAV Blobs. Bars are one-based and inclusive. */
-export async function renderProject({ project, bounce, externalStems, startBar, endBar, stems = false, stemMode = 'tracks', wavFormat = 'pcm24', dither = false }){
+export async function renderProject({ project, bounce, externalStems, startBar, endBar, stems = false, stemMode = 'tracks', includeReturns = false, wavFormat = 'pcm24', dither = false }){
   if (!['pcm16', 'pcm24', 'float32'].includes(wavFormat)) throw new RangeError('Unknown WAV format');
   const renderedStems = [];
   const { buffer, reused } = await renderRange({
-    project, bounce, stemMode, externalStems, startBar, endBar, includeStems: stems, wavFormat,
+    project, bounce, stemMode, includeReturns, externalStems, startBar, endBar, includeStems: stems, wavFormat,
     onStem(stem){ renderedStems.push({ ...stem, wav: encodeWav(stem.buffer, wavFormat, { dither }) }); },
   });
   return { master: { buffer, reused, wav: encodeWav(buffer, wavFormat, { dither }) }, stems: renderedStems };

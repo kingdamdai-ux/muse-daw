@@ -8,6 +8,11 @@ export function prepareBusEffects(project, folders) {
   return prepareEffects((project.buses ?? []).filter(b => b.kind === 'group'), folders);
 }
 
+export function prepareMasterEffects(project) {
+  const master = project.master ?? {};
+  return prepareEffects([master], [master]).get(master) ?? [];
+}
+
 function prepareEffects(sources, targets) {
   const effects = new Map();
   for (const [index, source] of sources.entries()) {
