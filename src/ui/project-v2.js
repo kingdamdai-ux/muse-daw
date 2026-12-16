@@ -1,3 +1,4 @@
+import { unpackZipBytes } from '../core/zip.js';
 import { DEFAULT_STEPS, MAX_STEPS } from '../core/constants.js';
 import { findLegacyAuxBus, migrateV1ToV2 } from '../core/migrate-v1.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
@@ -136,4 +137,28 @@ export function exportBrowserProjectV2(snapshot, title) {
   if (doc.buses.length === 0 && !original.buses) delete doc.buses;
   if (doc.sections === undefined) delete doc.sections;
   return validateProjectV2(doc);
+}
+
+/** Resolve content-addressed audio in memory, outside project/history JSON. */
+export async function readMusepack(file){
+  if (file.size > 512 * 1024 ** 2) throw new Error('Musepack exceeds 512 MiB');
+  const entries = await unpackZipBytes(new Uint8Array(await file.arrayBuffer()));
+  const json = entries.get('project.muse.json');
+  if (!json) throw new Error('Missing project.muse.json');
+  const project = validateProjectV2(JSON.parse(new TextDecoder().decode(json)));
+  const assets = new Map();
+  for (const { uri } of Object.values(project.assets ?? {})){
+    if (uri.startsWith('data:')) throw new Error('Embedded audio is not supported in Musepack');
+    if (!uri.startsWith('muse-asset://') || assets.has(uri)) continue;
+    const name = uri.slice('muse-asset://'.length);
+    const bytes = entries.get('assets/' + name);
+    if (!bytes) throw new Error('Missing audio: ' + name);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    if (name.split('.')[0] !== Array.from(digest, n => n.toString(16).padStart(2, '0')).join('')){
+      throw new Error('Audio SHA-256 mismatch');
+    }
+    assets.set(uri, bytes.slice().buffer);
+  }
+  if (entries.size !== assets.size + 1) throw new Error('Unexpected Musepack entries');
+  return { project, assets };
 }

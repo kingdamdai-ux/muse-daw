@@ -4,7 +4,7 @@ import { loadExternalStems, toLegacyProject } from './audio/project-render.js';
 import { isProjectV2 } from './core/migrate-v1.js';
 import { projectV2Rules } from './core/schema-v2-rules.js';
 import { linearToDb, validateProjectV2, validateSchema } from './core/schema-v2.js';
-import { exportBrowserProjectV2, keepBrowserRouteSettings, projectV2Projection } from './ui/project-v2.js';
+import { readMusepack, exportBrowserProjectV2, keepBrowserRouteSettings, projectV2Projection } from './ui/project-v2.js';
 import { connectBrowserPreview } from './ui/live-sync.js';
 import { browserRouteProject, hasRouteAudio, prepareProjectRouteAudio } from './audio/route-project.js';
 import { loadRouteEffects } from './audio/dsp/route-effects.js';
@@ -63,13 +63,14 @@ function trackFolder(track, project = state){ return findTrackFolder(track, proj
 function trackAudible(track, soloActive, project = state){ return isTrackAudible(track, soloActive, project); }
 function anySolo(project = state){ return projectHasSolo(project); }
 const browserRenders = new WeakMap();
+let packAssets = new Map();
 async function prepareBrowserRender(project, routing = 'mix'){
   const sampleRate = routing !== 'freeze' && routing !== 'analysis' && project.wavFormat === 'pcm24' ? 48000 : RENDER_SAMPLE_RATE;
   const cached = browserRenders.get(project);
   if (cached?.tracks === project.tracks && cached.sampleRate === sampleRate) return cached.ready;
   const ir = browserRouteProject(project);
   if (!hasRouteAudio(ir)) return project;
-  const ready = prepareProjectRouteAudio(ir, project.tracks, sampleRate, project.folders).then(route => {
+  const ready = prepareProjectRouteAudio(ir, project.tracks, sampleRate, project.folders, packAssets).then(route => {
     const prepared = { ...project, ...route };
     browserRenders.set(prepared, { tracks: project.tracks, sampleRate, ready });
     return prepared;
@@ -482,7 +483,7 @@ function refreshLiveRoute(){
   const request = liveRoute = { tracks: state.tracks, folders: state.folders, assets: ir.assets, settings };
   const context = ctx;
   liveRoutePending = (async () => {
-    const prepared = await prepareProjectRouteAudio(ir, request.tracks, context.sampleRate, request.folders);
+    const prepared = await prepareProjectRouteAudio(ir, request.tracks, context.sampleRate, request.folders, packAssets);
     await Promise.all([
       ...Array.from(prepared.instrumentPatches.values(), patch => patch.prepareContext?.(context)),
       [...prepared.routeSidechains.values()].some(s => s.mode === 'audio' || s.maxFreqHz) ||
@@ -4177,7 +4178,7 @@ function allowsScaleNote(tick, midi, original){
 
 function harmonyLabel(harmony){
   return NOTE_NAMES[harmony.root] + (harmony.scale === 'minor' ? '短調' :
-    harmony.scale === 'major' ? '長調' : '（スケール支援なし）');
+    harmony.scale === 'major' ? '長調' : harmony.scale === 'off' ? '（スケール支援なし）' : ' ' + harmony.scale);
 }
 
 function validModulation(point){
@@ -6648,7 +6649,7 @@ async function listSavedProjects(){
   });
 }
 
-function pitchedSnapshot(track){
+function pitchedSnapshot(track, clone = structuredClone){
   var notes = Object.keys(track.notes);
   var velocities = {}, noteLengths = {};
   notes.forEach(function(key){
@@ -6770,7 +6771,7 @@ function projectSnapshot(project = state, clone = structuredClone){
         if (track.sampleEdit) data.sampleEdit = { ...track.sampleEdit };
         data.hits = Object.assign({}, track.hits);
       } else {
-        Object.assign(data, pitchedSnapshot(track));
+        Object.assign(data, pitchedSnapshot(track, clone));
         if (track.bassGeneration) data.bassGeneration = clone(track.bassGeneration);
         if (Object.keys(track.chordTrack ?? {}).length) data.chordTrack = clone(track.chordTrack);
         if (track.accompaniment) data.accompaniment = clone(track.accompaniment);
@@ -6870,6 +6871,12 @@ function applyProject(p, definitions = loadedPlugins){
   state.wavFormat = p.wavFormat ?? 'legacy';
   state.metronome = Object.assign({}, DEFAULT_METRONOME, p.metronome);
   Object.assign(state, restoreProjectMix(p));
+  state.auxBuffers = undefined;
+  state.routeAux = p.routeAux && structuredClone(p.routeAux);
+  if (packAssets.size){
+    const refs = new Set(Object.values(p.routeProject?.source?.assets ?? {}).map(a => a.uri));
+    packAssets = new Map([...packAssets].filter(([uri]) => refs.has(uri)));
+  }
   state.routeProject = p.routeProject && structuredClone(p.routeProject);
   state.routeReverb = p.routeReverb && structuredClone(p.routeReverb);
   state.folders = structuredClone(p.folders ?? []);
@@ -8546,9 +8553,11 @@ async function importProject(file){
   var status = $('projectFileStatus');
   var button = $('btnProjectImport');
   button.disabled = true;
-  status.textContent = 'JSONを読み込んでいます…';
+  status.textContent = 'プロジェクトを読み込んでいます…';
   try {
-    var project = await prepareImportedProject(JSON.parse(await file.text()));
+    const bundle = /\.musepack\.zip$/i.test(file.name) ? await readMusepack(file) : null;
+    var project = await prepareImportedProject(bundle?.project ?? JSON.parse(await file.text()));
+    if (request === projectLoadRequest) packAssets = bundle?.assets ?? new Map();
   } catch (err){
     var detail = err instanceof SyntaxError ? 'JSONの構文が不正です。' : err.message;
     status.textContent = 'インポートに失敗しました。' + detail;
@@ -8561,7 +8570,7 @@ async function importProject(file){
     return;
   }
   applyImportedProject(project);
-  status.textContent = 'JSONをインポートしました。';
+  status.textContent = (/\.musepack\.zip$/i.test(file.name) ? 'Musepack' : 'JSON') + 'をインポートしました。';
 }
 
 const previewNotes = new WeakMap();
@@ -8622,6 +8631,7 @@ async function syncBrowserPreview({ project, play, seekBar, externalStemUrls }){
     await loadExternalStems({ tracks: aux }, aux, externalStemUrls);
     if (request !== projectLoadRequest) return;
     if (playing) stopPlay();
+    packAssets = new Map();
     applyImportedProject(imported);
     state.auxBuffers = new Map(aux.filter(a => a.externalStemBuffer).map(a => [a.id, a.externalStemBuffer]));
     liveRoute = null;
@@ -10971,7 +10981,20 @@ var masterFxSliders = [
 const EQ_CHANNELS = { stereo: 'L/R', mid: 'Mid', side: 'Side' };
 
 function renderMasterEqControls(){
-  renderBadgeRow($('masterInsertBadges'), formatRouteInsertBadges(state.masterInserts));
+  const editor = $('masterRouteEditor');
+  editor.replaceChildren();
+  function syncMasterBadges(){
+    const items = formatRouteInsertBadges(state.masterInserts);
+    if (hasDspLanes(state.masterAutomation)) items.push({ kind: 'automation', text: 'EQ / FX Auto' });
+    for (const aux of state.routeProject?.source.buses ?? []){
+      if (aux.kind === 'aux' && aux.inserts?.some(i => i.enabled && i.type === 'clap-fx')){
+        items.push({ kind: 'clap-fx', text: 'Aux CLAP FX · ' + aux.name });
+      }
+    }
+    renderBadgeRow($('masterInsertBadges'), items);
+  }
+  mountRouteTrackEffects(state, editor, 'masterInserts', syncMasterBadges);
+  syncMasterBadges();
   const eq = state.masterEq;
   const bands = eq?.bands ?? [];
   const enabledInput = /** @type {HTMLInputElement} */ ($('masterEqEnabled'));
@@ -12185,6 +12208,8 @@ function mountBassRoutePresets(track, controls){
 }
 
 const ROUTE_EFFECT_LABELS = [
+  ['stereo-chorus', 'ステレオコーラス'],
+  ['saturator', 'サチュレーター'],
   ['vca-compressor', 'VCA コンプレッサー'],
   ['transient-shaper', 'トランジェントシェイパー'],
   ['dynamic-eq', 'ダイナミックEQ'],
@@ -12240,6 +12265,24 @@ function mountRouteTrackEffects(track, editor, field = 'routeEffects', onChange 
     bindRouteParameters(parameters, effectParameterRanges(type), { ...existing()?.params }, (name, value) => {
       update({ params: { ...existing()?.params, [name]: value } });
     });
+    if (type === 'saturator' || type === 'stereo-chorus'){
+      for (const numeric of parameters.querySelectorAll('input')){
+        const slider = document.createElement('input');
+        slider.type = 'range';
+        slider.min = numeric.min;
+        slider.max = numeric.max;
+        slider.step = 'any';
+        slider.value = numeric.value;
+        slider.setAttribute('aria-label', label + ' ' + numeric.name);
+        bindRange(slider, () => {
+          numeric.value = slider.value;
+          update({ params: { ...existing()?.params, [numeric.name]: slider.valueAsNumber } });
+          if (ctx) refreshLiveRoute();
+        });
+        numeric.addEventListener('change', () => { slider.value = numeric.value; });
+        numeric.after(slider);
+      }
+    }
     group.append(legend, active, parameters);
     editor.append(group);
   }
@@ -13112,9 +13155,18 @@ function mountMidiLane(track, view){
   sync();
 }
 
+function hasDspLanes(lanes){
+  return Object.keys(lanes ?? {}).some(key => /^(eq|fx):/.test(key));
+}
+
 function mountTimelineRouteBadges(track, section){
   const sourceTrack = track.routeId && state.routeProject?.source?.tracks?.find(item => item.id === track.routeId);
   const items = [];
+  if (track.midiAutomation?.cc64?.points.length) items.push({ kind: 'pedal', text: 'CC64 Pedal' });
+  if (track.routePatch?.articulation || Object.keys(track.noteArticulations ?? {}).length){
+    items.push({ kind: 'articulation', text: 'Articulation' });
+  }
+  if (hasDspLanes(track.automation)) items.push({ kind: 'automation', text: 'EQ / FX Auto' });
   if (track.routeKind === 'audio' && sourceTrack?.clips){
     for (const clip of sourceTrack.clips){
       if (clip.audioAssetId === undefined) continue;
@@ -13143,7 +13195,11 @@ function mountTimelineRouteBadges(track, section){
   }
   if (track.routePatch?.patchId === 'user-sampler'){
     const n = track.routePatch.zones?.length ?? 0;
-    items.push({ kind: 'sampler', text: 'Sampler (' + n + (n === 1 ? ' zone)' : ' zones)') });
+    const zones = track.routePatch.zones ?? [];
+    const details = [n + (n === 1 ? ' zone' : ' zones')];
+    if (zones.some(z => z.offBy)) details.push('Choke');
+    if (zones.some(z => z.seqLength > 1)) details.push('RR');
+    items.push({ kind: 'sampler', text: 'Sampler (' + details.join(' · ') + ')' });
   }
   if (track.reverbPreFader || track.delayPreFader || sourceTrack?.channel.sends?.some(send => send.preFader)){
     items.push({ kind: 'pre-fader', text: 'Pre-Fader' });
@@ -13352,6 +13408,7 @@ function mountTrackFolder(folder){
   badgeRow.className = 'route-badges folder-insert-badges';
   function syncFolderInserts(){
     const items = formatRouteInsertBadges(folder.inserts);
+    if (hasDspLanes(folder.automation)) items.push({ kind: 'automation', text: 'EQ / FX Auto' });
     if (folder.eq?.enabled) items.push({ kind: 'bus-eq', text: 'Bus EQ' });
     summary.textContent = 'グループバスのエフェクト' + (items.length ? ' · ' + items.map(i => i.text).join(' / ') : '');
     renderBadgeRow(badgeRow, items);

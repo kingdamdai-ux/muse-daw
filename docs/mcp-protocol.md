@@ -34,7 +34,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 
 ---
 
-## 2. MCP ツールセット（全16ツール）
+## 2. MCP ツールセット（Web / Hybrid 26件、CLAP 21件）
 
 ### 2.1 プロジェクト・楽曲構成（Project & Arrangement）
 
@@ -214,14 +214,28 @@ Web / Hybrid の `audio_auto_mix` は明示的に呼び出す編集ツールで�
 
 戻り値はマスター指標 `before` / `after`、変更したチャンネル設定 `adjustments`、検出件数 `maskingBeforeCount` / `maskingAfterCount` です。無音や測定失敗時は変更されません。成功時の編集は 1 回の Undo で取り消せます。
 
+### M12-1 — 演奏表現
+
+`clip_write` の controllers.cc64 は 64 以上で踏み込み、64 未満で解放します。ノートの articulation で楽器の既定奏法を上書きできます。`sampler_configure` では group / offBy で開閉ハイハットの消音関係を、seqLength / seqPosition で同じ音の交互発音順を設定します。
+
 ### M12-2 — 和声と生成
 
 `clip_generate` は trackId、startBar、endBar、pattern（chords / arpeggio / bassline / drums）を指定します。転調と拍子変更に従い、960 PPQN のノートを生成します。chords は voicing、rhythm、strumTicks、sustainPedal、arpeggio は direction、rateBeats、octaves、gatePct、bassline と drums は style に対応します。mode は replace_range または merge です。project_batch_edit でも利用できます。
 
 `harmony_analyze` は startBar、endBar、trackIds を任意指定し、音域、スケールとコード構成音の割合、短9度とスケール外の持続音候補を最大50件返します。プロジェクトは変更しません。
 
+### M12-3 — エフェクトとオートメーション
+
+トラック、グループ、マスターで `stereo-chorus`（rateHz、depthMs、delayMs、feedbackPct、widthPct、mixPct）と `saturator`（driveDb、bias、toneHz、outputDb、mixPct）を使用できます。Hybrid では複数のトラックから同じ Aux の `clap-fx` へ送り、sidechainSourceId で外部キーを指定できます。
+
+`automation_write` の param には EQ の `eq:0:freqHz`（バンド番号 0〜7、freqHz / gainDb / q）、インサート ID を含む `fx:warm:mixPct` などの Web FX パラメーター、音源の macro1〜macro8（0〜1）を指定できます。
+
 ### M12-4 — 保存とリサンプリング
 
 `project_manage` の save / load は JSON と `.musepack.zip` を拡張子で判別します。通常保存は `Song.muse.json` と隣の `Song.assets/` に素材を分けます。`bundleAssets: false` は JSON のみです。Musepack は `project.muse.json` と `assets/<sha256>.wav` または `.flac` を含み、最大256エントリ、圧縮前後とも512 MiB以内です。CRC と素材の SHA-256 を検証し、ローカルパスを IR に保存しません。
 
 Web / Hybrid の `track_bounce` に sourceId と任意の startBar / endBar を渡すと、マスター前の音を48 kHz・24-bitで再録します。mode は post_fader、pre_fader、またはトラック専用の dry です。targetTrackId を省略すると新規 Audio トラックになります。targetStartBar、insertMode、name、muteSource を指定でき、追加とミュートを一括で取り消せます。戻り値の assetId は `audio_clip_write` で path の代わりに使えます。
+
+### M12-5 — Luminous Cathedral
+
+Windows x64 の Release ホストと Surge XT 1.3.4（Effects 込み）を用意し、MUSE_SURGE_ROOT を設定して `npm run demo:cathedral -- .tmp/Luminous-Cathedral` を実行します。未作成の出力先に36小節のプロジェクト、素材、Musepack、WAV、FLAC、MIDI、トラック別・バス別ステム、解析 JSON を生成します。ブラウザーでは Musepack 内の素材をメモリー上で解決し、プロジェクトを切り替えると解放します。

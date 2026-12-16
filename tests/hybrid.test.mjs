@@ -295,6 +295,59 @@ test('Solaris Eclipse: automated mastering and 28-bar group and direct stems', {
   }
 });
 
+test('Luminous Cathedral: portable 36-bar hybrid production and fresh session playback', { timeout: 1800000 }, async t => {
+  const { createLuminousCathedral } = await import('../tools/native/luminous-cathedral.mjs');
+  const { unpackZipBytes } = await import('../src/core/zip.js');
+  const local = await mkdtemp(join(tmpdir(), 'Muse M12 '));
+  const backend = new HybridBackend({ mapPath: await registerSurge(local, { includeEffects: true }) });
+  const store = new SessionStore(), fresh = new SessionStore();
+  t.after(async () => {
+    await backend.dispose();
+    await store.dispose();
+    await fresh.dispose();
+    await rm(local, { recursive: true, force: true });
+  });
+  const dir = process.env.MUSE_CATHEDRAL_TEST_OUTPUT || join(local, 'mix');
+  const { master, sections, stems, harmony } = await createLuminousCathedral(createToolHandler(store, backend), dir);
+  const file = suffix => join(dir, 'Luminous-Cathedral' + suffix);
+  const read = suffix => readFile(file(suffix));
+  const doc = validateProjectV2(JSON.parse(await read('.muse.json')));
+  const pack = await unpackZipBytes(await read('.musepack.zip'));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(pack.get('project.muse.json'))), doc);
+  assert.doesNotMatch(JSON.stringify(doc), /bindings|pluginId|__muse_|file:|[a-z]:[\\/](?!\/)|\/tmp\/|base64|\.clap\b/i);
+  assert.equal(doc.transport.initialBpm, 124);
+  assert.equal(doc.transport.totalBars, 36);
+  assert.equal(doc.tracks.length, 12);
+  assert.equal(stems.length, 12);
+  assert.equal(doc.harmony.initialKey.scale, 'dorian');
+  assert.equal(doc.harmony.modulations[0].bar, 17);
+  assert.ok(doc.tracks.some(t => t.clips.some(c => c.warp && c.reverse && c.fadeInSec === 0.2)));
+  assert.ok(doc.buses.some(b => b.kind === 'aux' && b.inserts?.some(f => f.type === 'clap-fx' && f.sidechainSourceId)));
+  assert.deepEqual(harmony.findings.filter(f => f.kind === 'avoid_b9'), []);
+  assert.deepEqual(sections.map(s => s.startBar), [1, 5, 13, 17, 25, 29]);
+  const lift = Math.max(sections[3].integratedLufs, sections[5].integratedLufs) - sections[0].integratedLufs;
+  t.diagnostic(JSON.stringify({ lift, lufs: master.integratedLufs, peak: master.truePeakDbtp }));
+  assert.ok(lift > 2.5 && Math.abs(master.integratedLufs + 13) <= 0.4 && master.truePeakDbtp <= -0.95);
+  assert.deepEqual(master.findings.filter(f => f.kind === 'peak' && f.value >= 1), []);
+  const wav = await read('.wav');
+  assert.equal(wav.readUInt16LE(34), 24);
+  assert.equal(wav.readUInt32LE(24), 48000);
+  assert.equal((await read('-16bit-dithered.wav')).readUInt16LE(34), 16);
+  assert.equal((await read('.flac')).toString('ascii', 0, 4), 'fLaC');
+  assert.equal((await read('.mid')).readUInt16BE(12), 960);
+  for (const [suffix, count] of [['-stems.zip', 12], ['-bus-stems.zip', 5]]) {
+    const archive = readStemArchive(await read(suffix));
+    assert.equal(archive.size, count);
+    for (const stem of archive.values()) assert.equal(stem.length, wav.length);
+  }
+  const call = createToolHandler(fresh, backend);
+  await call('project_manage', { action: 'load', path: file('.musepack.zip') });
+  const replay = await call('audio_analyze_mix', { startBar: 1, endBar: 36, includeStems: false });
+  const delta = Math.abs(replay.master.integratedLufs - master.integratedLufs);
+  t.diagnostic('Musepack LU delta ' + delta);
+  assert.ok(delta < 0.05);
+});
+
 test('Aetherial Pulse: 32 bars through auto mix, mastering and both stem modes', { timeout: 1800000 }, async t => {
   const { createAetherialPulse } = await import('../tools/native/aetherial-pulse.mjs');
   const local = await mkdtemp(join(tmpdir(), 'Muse M11 '));

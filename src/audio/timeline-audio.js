@@ -14,12 +14,16 @@ export function audioAssetLoader(project, assetBase){
     if (asset?.kind !== 'audio') throw new Error('Missing timeline audio: ' + id);
     const { uri } = asset;
     const logical = uri.startsWith('muse-asset://');
-    const url = logical ? assetBase + uri.slice('muse-asset://'.length)
+    const local = assetBase instanceof Map ? assetBase.get(uri) : null;
+    const url = local ? uri : logical ? (assetBase instanceof Map ? '/__muse_sync/assets/' : assetBase) + uri.slice('muse-asset://'.length)
       : new URL(uri, new URL('../../', import.meta.url)).href;
     const decode = async () => {
-      const response = await fetch(url, { redirect: 'error' });
-      if (!response.ok) throw new Error('Cannot load timeline audio: ' + id);
-      const bytes = await response.arrayBuffer();
+      let bytes = local?.slice(0);
+      if (!bytes){
+        const response = await fetch(url, { redirect: 'error' });
+        if (!response.ok) throw new Error('Cannot load timeline audio: ' + id);
+        bytes = await response.arrayBuffer();
+      }
       if (logical){
         const digest = await crypto.subtle.digest('SHA-256', bytes);
         const hash = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');

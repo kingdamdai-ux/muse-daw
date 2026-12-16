@@ -344,3 +344,11 @@
 .route-badge[data-kind="sidechain"], .route-badge[data-kind="bus-eq"] { background: #152b39; border-color: #40758a; color: #c6edff; }
 .route-badge[data-kind="clap-fx"] { background: #291d36; border-color: #5c3d82; color: #e6d4ff; }
 #masterEqBands .eq-band { margin: 6px 0; padding: 6px 8px; }
+
+.master-inserts { margin-top: 0.75rem; }
+.master-inserts summary { cursor: pointer; }
+#masterRouteEditor { display: grid; gap: 0.5rem; }
+.track-insert-settings[data-route-effect] input[type="range"] { max-width: 9rem; vertical-align: middle; }
+.route-badge[data-kind="pedal"], .route-badge[data-kind="articulation"], .route-badge[data-kind="automation"] {
+  color: #bfeff2; background: #103536; border-color: #348184;
+}

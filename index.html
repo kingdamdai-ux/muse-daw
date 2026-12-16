@@ -322,6 +322,7 @@
           <div id="masterInsertBadges" class="route-badges" hidden></div>
         </div>
         <div id="masterEqBands"></div>
+        <details class="master-inserts"><summary>マスターエフェクト</summary><div id="masterRouteEditor"></div></details>
       </fieldset>
       <fieldset>
         <legend>マルチバンドコンプレッサー</legend>
@@ -446,6 +447,13 @@
       <select id="harmonyRoot"></select>
       <label for="harmonyScale">スケール支援</label>
       <select id="harmonyScale">
+        <option value="dorian">dorian</option>
+        <option value="phrygian">phrygian</option>
+        <option value="lydian">lydian</option>
+        <option value="mixolydian">mixolydian</option>
+        <option value="harmonic_minor">harmonic minor</option>
+        <option value="pentatonic_major">pentatonic major</option>
+        <option value="pentatonic_minor">pentatonic minor</option>
         <option value="off">オフ（進行はメジャー）</option>
         <option value="major">メジャー</option>
         <option value="minor">ナチュラルマイナー</option>
@@ -461,6 +469,13 @@
       <label>小節 <select id="modulationBar"></select></label>
       <label>主音 <select id="modulationRoot"></select></label>
       <label>調 <select id="modulationScale">
+        <option value="dorian">dorian</option>
+        <option value="phrygian">phrygian</option>
+        <option value="lydian">lydian</option>
+        <option value="mixolydian">mixolydian</option>
+        <option value="harmonic_minor">harmonic minor</option>
+        <option value="pentatonic_major">pentatonic major</option>
+        <option value="pentatonic_minor">pentatonic minor</option>
         <option value="major">長調</option>
         <option value="minor">短調</option>
         <option value="base">元のキーに戻す</option>
@@ -897,7 +912,7 @@
       <button id="btnProjectExport">エクスポート</button>
       <button id="btnProjectExportV2">IR v2をエクスポート</button>
       <button id="btnProjectImport">インポート</button>
-      <input type="file" id="projectFile" accept=".json,application/json" hidden>
+      <input type="file" id="projectFile" accept=".json,.musepack.zip,.zip,application/json,application/zip" hidden>
     </div>
     <div class="status" id="projectFileStatus" role="status"></div>
     <div class="status" id="projectBackupStatus" role="status" hidden></div>

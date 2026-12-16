@@ -257,4 +257,12 @@ Windows x64 の Release ホストと Surge XT 1.3.4（Effects を含む）を準
 
 128 BPM、32 小節、11 トラックの曲です。MIDI モチーフを取り込んでサビで 1 オクターブ上に展開し、120 BPM のステレオループをワープして、2 ゾーンのサンプラーと重ねます。キックを Surge XT Effects の外部キーに送り、プリフェーダーの残響とマスターの動的 EQ を使います。
 
-`audio_auto_mix` に続いて `audio_auto_master` で基準音源に合わせます。出力は IR v2、24-bit/48 kHz WAV、ディザー付き 16-bit WAV、FLAC、MIDI、個別ステム ZIP、リバーブとディレイを含むバスステム ZIP、測定結果 JSON です。生成した素材 WAV はプロジェクトと一緒に保管してください。別セッションではローカル素材の再登録が必要です。
+`audio_auto_mix` に続いて `audio_auto_master` で基準音源に合わせます。出力は IR v2、24-bit/48 kHz WAV、ディザー付き 16-bit WAV、FLAC、MIDI、個別ステム ZIP、リバーブとディレイを含むバスステム ZIP、測定結果 JSON です。素材は保存時に生成される同名の `.assets/` フォルダーと一緒に保管してください。
+
+### M12 デモ「Luminous Cathedral」
+
+MCP の Web / Hybrid では従来の23件に加え、コードから伴奏を作る `clip_generate`、短9度などの衝突を調べる `harmony_analyze`、演奏を音声クリップにする `track_bounce` を使えます。計26件の[ツール仕様](docs/mcp-protocol.md)を参照してください。
+
+M11 と同じ Windows 環境で `npm run demo:cathedral -- .tmp/Luminous-Cathedral` を実行します。出力先は未作成のフォルダーを指定します。124 BPM、36小節、12トラックの曲で、ピアノを逆再生して17小節目の F♯ ドリアンから A メジャーへの転調につなぎます。共有 Aux の `clap-fx`、`stereo-chorus`、`saturator`、EQ と Web FX のオートメーションを使っています。
+
+M11 と同じ各種音声・解析結果に加え、`.muse.json` と隣の `.assets/` をまとめた `.musepack.zip` を出力します。ZIP はそのままブラウザーのプロジェクト読込で開けます。ブラウザー単体では CLAP を実行しないため、Surge XT を含む完成音は Hybrid または書き出した WAV で確認してください。

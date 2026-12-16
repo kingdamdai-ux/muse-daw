@@ -1230,3 +1230,71 @@ test('EQ frequency and Worklet mix automation change the rendered spectrum', asy
   const [dry, wet] = await analyze();
   assert.ok(Math.abs(dry.rmsDbfs - low.rmsDbfs) < 0.5 && wet.rmsDbfs < high.rmsDbfs - 20);
 });
+
+test('browser opens a standalone Musepack, plays both audio sources and preserves M12 edits', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/index.html');
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const { packZipEntries } = await import('../src/core/zip.js');
+  const { encodeWav } = await import('../src/audio/render-engine.js');
+  const samples = Float32Array.from({ length: 12000 }, (_, i) => 0.2 * Math.sin(i / 15));
+  const wav = encodeWav({ length: samples.length, numberOfChannels: 2, sampleRate: 48000, getChannelData: () => samples });
+  const bytes = new Uint8Array(await wav.arrayBuffer());
+  const name = createHash('sha256').update(bytes).digest('hex') + '.wav';
+  const doc = createEmptyProjectV2({ title: 'Portable', totalBars: 2 });
+  doc.harmony.initialKey = { root: 6, scale: 'dorian' };
+  doc.harmony.modulations = [{ bar: 2, root: 9, scale: 'major' }];
+  doc.assets = { hit: { kind: 'audio', uri: 'muse-asset://' + name } };
+  const channel = { gainDb: -6, pan: 0, mute: false, solo: false };
+  const points = [{ tick: 0, value: 0.2, interp: 'linear' }, { tick: 3840, value: 0.6 }];
+  doc.buses = [{ id: 'room', kind: 'aux', name: 'Space', gainDb: -6, pan: 0,
+    inserts: [{ id: 'aux', type: 'clap-fx', preset: 'surge-xt-fx', enabled: true, sidechainSourceId: 'audio' }] }];
+  doc.tracks = [
+    { id: 'keys', name: 'RR', kind: 'instrument', instrument: { patchId: 'user-sampler',
+      zones: [1, 2].map(seqPosition => ({ assetId: 'hit', lowPitch: 60, group: 2, offBy: 1, seqLength: 2, seqPosition })) },
+      channel: { ...channel, inserts: [{ id: 'wet', type: 'stereo-chorus', enabled: true }],
+        sends: [{ busId: 'room', gainDb: -9 }] },
+      automation: { macro1: { points }, 'fx:wet:mixPct': { points } },
+      clips: [{ id: 'a', startTick: 0, durationTicks: 3840,
+        notes: [{ tick: 0, pitch: 60, duration: 240, velocity: 110, articulation: 'tenuto' }],
+        controllers: { cc64: { points: [{ tick: 0, value: 127 }, { tick: 960, value: 0 }] } } }] },
+    { id: 'audio', name: 'Hit', kind: 'audio', instrument: { patchId: 'audio-sample' }, channel,
+      clips: [{ id: 'b', startTick: 0, durationTicks: 480, audioAssetId: 'hit' }] },
+  ];
+  const zip = packZipEntries([{ name: 'project.muse.json', bytes: Buffer.from(JSON.stringify(doc)) },
+    { name: 'assets/' + name, bytes }]);
+  await page.evaluate(() => {
+    const start = AudioBufferSourceNode.prototype.start;
+    window.hits = 0;
+    AudioBufferSourceNode.prototype.start = function(...args){
+      if (this.context instanceof AudioContext && Math.abs(this.buffer.duration - 0.25) < 0.001) window.hits++;
+      return start.apply(this, args);
+    };
+  });
+  await page.setInputFiles('#projectFile', { name: 'song.musepack.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) });
+  await page.waitForFunction(() => !document.getElementById('btnProjectImport').disabled);
+  assert.deepEqual(errors, []);
+  assert.match(await page.locator('#projectFileStatus').textContent(), /インポートしました/);
+  const labels = (await page.locator('.route-badge').allTextContents()).join(' ');
+  for (const text of ['Articulation', 'CC64 Pedal', 'Choke', 'RR', 'EQ / FX Auto', 'Aux CLAP FX']) assert.ok(labels.includes(text), labels);
+  assert.equal(await page.inputValue('#harmonyScale'), 'dorian');
+  await page.click('#btnPlay');
+  await page.waitForFunction(() => window.hits >= 2, null, { timeout: 5000 });
+  await page.locator('#masterRouteEditor [data-route-effect="saturator"] input[type="checkbox"]').evaluate(el => el.click());
+  await page.click('#btnPlay');
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.click('#btnProjectExportV2')]);
+  const saved = validateProjectV2(JSON.parse(await fs.readFile(await download.path(), 'utf8')));
+  assert.deepEqual(saved.harmony, doc.harmony);
+  assert.deepEqual(saved.tracks[0].instrument.zones, doc.tracks[0].instrument.zones);
+  assert.deepEqual(saved.tracks[0].automation, doc.tracks[0].automation);
+  assert.deepEqual(saved.buses.find(b => b.id === 'room'), doc.buses[0]);
+  assert.ok(saved.master.inserts.some(i => i.type === 'saturator' && i.enabled));
+  assert.doesNotMatch(JSON.stringify(saved), /blob:|base64|file:/i);
+  assert.deepEqual(errors, []);
+});
