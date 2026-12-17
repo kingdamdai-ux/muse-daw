@@ -113,3 +113,20 @@ test('empty and silent PCM have no measurable band levels', async () => {
   for (const value of Object.values(empty.master.bandRmsDbfs)) assert.equal(value, -Infinity);
   assert.deepEqual(report.master.bandRmsDbfs, empty.master.bandRmsDbfs);
 });
+
+test('phase warnings use score beats and bar contours exclude post-roll', async () => {
+  const { createEmptyProjectV2 } = await import('../src/core/schema-v2.js');
+  const project = createEmptyProjectV2({ totalBars: 2, initialBpm: 120 });
+  project.transport.timeSignatures = [{ bar: 2, numerator: 7, denominator: 8 }];
+  const left = tone(440, 48000, 5, 0.2);
+  const right = left.map((x, i) => i >= 120000 && i < 148800 ? -0.9 * x : x);
+  const report = await buildMixAnalysisReport({ project, startBar: 1, endBar: 2, sampleRate: 48000,
+    masterChannels: [left, right], includeBarMetrics: true });
+  assert.deepEqual(report.bars.map(b => b.durationSec), [2, 1.75]);
+  assert.equal(report.bars[0].phaseCorrelation, 1);
+  assert.ok(report.bars.every(b => Number.isFinite(b.rmsDbfs)));
+  const phase = report.master.findings.filter(f => f.kind === 'phase-cancellation');
+  assert.deepEqual(phase.map(f => [f.startBar, f.startBeat, f.endBar, f.correlation]), [[2, 3, 2, -1]]);
+  const mono = await buildMixAnalysisReport({ project, endBar: 2, sampleRate: 48000, masterChannels: [left, left] });
+  assert.ok(!mono.bars && !mono.master.findings.some(f => f.kind === 'phase-cancellation'));
+});

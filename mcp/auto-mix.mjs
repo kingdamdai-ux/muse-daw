@@ -42,7 +42,7 @@ function unmaskPairs(parts, findings, limit) {
 }
 
 export async function autoMix(session, analyzeMix, {
-  targetHeadroomDbtp = -6, balanceRoles = true, autoHighpass = true, unmask = true, maxDynamicEqTracks = 4, ...range
+  targetHeadroomDbtp = -6, balanceRoles = true, autoHighpass = true, autoMonoBass = true, unmask = true, maxDynamicEqTracks = 4, ...range
 }) {
   const project = session.getProject();
   const measure = project => analyzeMix({ project, ...range, includeStems: true, includeMasking: unmask });
@@ -55,9 +55,21 @@ export async function autoMix(session, analyzeMix, {
     const { channel, id } = track;
     const group = groups.get(track.outputBusId);
     if (channel.mute || group?.mute || (solo && !channel.solo && !group?.solo)) continue;
-    const level = before.stems.find(s => s.trackId === id)?.integratedLufs;
+    const stem = before.stems.find(s => s.trackId === id);
+    const level = stem?.integratedLufs;
     if (!Number.isFinite(level)) continue;
     const p = profile(track);
+    const side = stem.stereo?.lowBandSideDbfs;
+    if (autoMonoBass && (p.priority === 3 || (Number.isFinite(side) && side > -34 && stem.bandRmsDbfs?.bass_60_150 - side < 12))) {
+      const inserts = channel.inserts ??= [];
+      const existing = inserts.find(f => f.id === 'auto-mono-bass');
+      if (!existing || existing.type === 'stereo-imager') {
+        const imager = { id: 'auto-mono-bass', type: 'stereo-imager', enabled: true,
+          params: { crossoverHz: 140, lowWidthPct: 0, highWidthPct: 100, mixPct: 100 } };
+        if (existing) Object.assign(existing, imager);
+        else inserts.push(imager);
+      }
+    }
     parts.set(id, { channel, priority: p.priority, level: level - p.offset, gain: channel.gainDb });
     if (autoHighpass && p.hp) highpass(channel, p.hp);
   }

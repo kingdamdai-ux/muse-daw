@@ -129,3 +129,23 @@ test('one-shot note 36 cannot leak the later slices of a shared buffer', async t
   assert.ok(ch.subarray(0, 10000).some(v => Math.abs(v) > 0.01));
   assert.ok(ch.subarray(13000, 48000).every(v => Math.abs(v) < 0.0001));
 });
+
+test('Web autoMonoBass reduces wide low notes and leaves manual inserts intact', async t => {
+  const { call, store } = client(t);
+  await call('arrangement_set_structure', { totalBars: 1 });
+  const { trackId } = await call('track_configure', { action: 'add', role: 'bass' });
+  await call('mixer_set_channel', { trackId, inserts: [{ id: 'manual', type: 'saturator', enabled: false }] });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1, notes: [
+    { pitch: 33, tick: 0, velocity: 100, duration: 3200, pan: -1 },
+    { pitch: 36, tick: 0, velocity: 100, duration: 3200, pan: 1 }] });
+  const measure = () => call('audio_analyze_mix', { includeBarMetrics: true, includeStems: true });
+  const before = await measure();
+  assert.equal(before.bars.length, 1);
+  const original = store.session.getProject();
+  await call('audio_auto_mix', { unmask: false });
+  const after = await measure();
+  assert.ok(after.stems[0].stereo.lowBandSideDbfs < before.stems[0].stereo.lowBandSideDbfs - 20);
+  assert.deepEqual(store.session.getProject().tracks[0].channel.inserts.map(f => f.id), ['manual', 'auto-mono-bass']);
+  store.session.undo();
+  assert.deepEqual(store.session.getProject(), original);
+});

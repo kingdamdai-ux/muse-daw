@@ -1,3 +1,5 @@
+import { createStereoImager } from './stereo-imager.js';
+import { createBusLimiter } from './bus-limiter.js';
 import { createDucker } from './sidechain.js';
 import { createCompressor } from './dynamics.js';
 import { createTransientShaper } from './transient-shaper.js';
@@ -9,6 +11,7 @@ import { createSaturator } from './saturator.js';
 import { effectParameterRanges } from '../../core/effect-params.js';
 
 const processors = {
+  'stereo-imager': createStereoImager, 'bus-limiter': createBusLimiter,
   'stereo-chorus': createChorus, saturator: createSaturator,
   'vca-compressor': createCompressor, 'transient-shaper': createTransientShaper, 'fdn-room': createFdnRoom,
   'dynamic-eq': createDynamicEq,

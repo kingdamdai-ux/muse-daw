@@ -189,6 +189,8 @@ test('auto mix preserves existing processing, respects roles and commits only af
   assert.deepEqual(pad.eq.bands[1], band);
   assert.equal(pad.gainDb, lead.gainDb - 9);
   assert.equal(bass.eq, undefined);
+  assert.equal(bass.inserts[0].id, 'auto-mono-bass');
+  assert.equal(bass.inserts[0].params.lowWidthPct, 0);
   assert.deepEqual(pad.inserts.map(f => f.id), ['glue', 'auto-unmask']);
   assert.equal(pad.inserts[1].params.frequencyHz, 400);
   assert.ok(store.session.undo());

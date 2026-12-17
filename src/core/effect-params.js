@@ -1,6 +1,13 @@
 export const FDN_ROOM = 'fdn-room';
 
 const effects = {
+  'stereo-imager': {
+    crossoverHz: [160, 40, 800], lowWidthPct: [0, 0, 200], highWidthPct: [125, 0, 200], mixPct: [100, 0, 100],
+  },
+  'bus-limiter': {
+    thresholdDb: [-6, -36, 0], ceilingDb: [-1, -24, 0], releaseMs: [60, 5, 500],
+    softClipPct: [30, 0, 100], mixPct: [100, 0, 100],
+  },
   'stereo-chorus': {
     rateHz: [0.8, 0.05, 8], depthMs: [3.5, 0, 15], delayMs: [12, 2, 35],
     feedbackPct: [15, 0, 75], widthPct: [100, 0, 100], mixPct: [40, 0, 100],
@@ -116,7 +123,7 @@ export function validateEffectSettings(project) {
     for (const effect of bus.inserts ?? []) {
       const path = `bus ${bus.id} insert ${effect.id}`;
       if (isTrackEffect(effect.type)) {
-        if (bus.kind !== 'group' && effect.type !== 'stereo-chorus') throw new Error(`${path}: ${effect.type} requires a track or group`);
+        if (bus.kind !== 'group' && !['stereo-chorus', 'stereo-imager'].includes(effect.type)) throw new Error(`${path}: ${effect.type} requires a track or group`);
         normalizeEffectParams(effect.type, effect.params, path);
       }
       if (effect.type === 'clap-fx') {

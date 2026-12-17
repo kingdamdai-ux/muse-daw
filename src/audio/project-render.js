@@ -243,7 +243,7 @@ function channels(buffer){
 }
 
 /** Render the requested bars and return the M2-2 analysis report. */
-export async function analyzeProject({ project, externalStems, startBar, endBar, includeStems = true, includeMasking = false, includeSections = false }){
+export async function analyzeProject({ project, externalStems, startBar, endBar, includeStems = true, includeMasking = false, includeSections = false, includeBarMetrics = false }){
   const stems = [];
   const result = await renderRange({
     project, externalStems, startBar, endBar, includeStems, includeMasking,
@@ -251,7 +251,7 @@ export async function analyzeProject({ project, externalStems, startBar, endBar,
     onStem({ buffer, ...stem }){ stems.push({ ...stem, channels: channels(buffer) }); },
   });
   const report = await buildMixAnalysisReport({
-    project, includeSections,
+    project, includeSections, includeBarMetrics,
     masterChannels: channels(result.buffer),
     sampleRate: result.buffer.sampleRate,
     startBar: result.startBar,

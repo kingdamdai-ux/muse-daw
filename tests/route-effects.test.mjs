@@ -201,3 +201,33 @@ test('stereo chorus widens mono with exact bypass, saturator produces harmonics 
   assert.ok(Math.abs(out[0].reduce((s, v) => s + v) / x.length) < 0.001);
   assert.ok(Math.abs(out[0].reduce((s, v, i) => s + v * Math.sin(i * Math.PI / 20), 0)) > 100);
 });
+
+test('two-band imaging reconstructs unity, removes bass side and widens treble', async () => {
+  const { createStereoImager } = await import('../src/audio/dsp/stereo-imager.js');
+  const { measureLowBandSideDbfs } = await import('../src/audio/analysis/spectrum.js');
+  const left = Float32Array.from({ length: 96000 }, (_, i) =>
+    0.45 * Math.sin(i * Math.PI / 300) + 0.15 * Math.sin(i * Math.PI / 6));
+  const input = [left, left.map(x => -x)], output = input.map(x => x.slice());
+  const params = { crossoverHz: 160, lowWidthPct: 100, highWidthPct: 100, mixPct: 100 };
+  const process = createStereoImager(48000, params);
+  process(input, output);
+  assert.deepEqual(output, input);
+  params.lowWidthPct = 0;
+  params.highWidthPct = 150;
+  process(input, output);
+  assert.ok(measureLowBandSideDbfs(output, 48000) < -45);
+  const treble = x => Math.abs(x.reduce((s, v, i) => s + v * Math.sin(i * Math.PI / 6), 0));
+  assert.ok(treble(output[0]) > 1.4 * treble(left));
+});
+
+test('linked bus limiter bounds +6 dB bursts across quantum boundaries', async () => {
+  const { createBusLimiter } = await import('../src/audio/dsp/bus-limiter.js');
+  const limit = createBusLimiter(48000, normalizeEffectParams('bus-limiter', { ceilingDb: -3 }));
+  const burst = Float32Array.from({ length: 128 }, (_, i) => i > 90 ? 2 : 0);
+  const out = [new Float32Array(128), new Float32Array(128)];
+  limit([burst, burst.map(x => x * 0.25)], out);
+  assert.equal(Math.max(...out[0]), 0);
+  limit([], out);
+  assert.ok(Math.max(...out[0]) <= 10 ** (-2.95 / 20) && Math.max(...out[0]) > 0.6);
+  assert.ok(Math.max(...out[1]) < 0.2);
+});

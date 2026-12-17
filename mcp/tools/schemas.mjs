@@ -16,7 +16,7 @@ const boolean = { type: 'boolean' };
 const position = { bar, beat: { type: 'number', minimum: 1 } };
 const range = { startBar: bar, endBar: bar };
 const clip = { trackId: string, ...range };
-const analysis = { ...range, includeSections: boolean, includeStems: boolean, includeMasking: boolean };
+const analysis = { ...range, includeSections: boolean, includeBarMetrics: boolean, includeStems: boolean, includeMasking: boolean };
 const action = choice('create', 'load', 'save', 'snapshot', 'restore');
 const note = object(
   { ...defs.noteEvent.properties, ...position, durationBeats: positive }, ['pitch', 'velocity'],
@@ -145,7 +145,7 @@ export const toolSchemas = [
     object({ referencePath: string, ...range, maxSeconds: positive }, ['referencePath'])],
   ['audio_auto_mix', 'Balance audible tracks by role, filter lows and address masking in one undoable edit.',
     object({ ...range, targetHeadroomDbtp: { type: 'number', minimum: -18, maximum: -3 },
-      balanceRoles: boolean, autoHighpass: boolean, unmask: boolean,
+      balanceRoles: boolean, autoHighpass: boolean, autoMonoBass: boolean, unmask: boolean,
       maxDynamicEqTracks: { ...integer, maximum: 16 } })],
   ['audio_auto_master', 'Match loudness and true peak in one undoable edit, optionally matching a WAV or FLAC reference.',
     object({ ...range, targetLufs: { type: 'number', minimum: -24, maximum: -6 },
@@ -169,7 +169,7 @@ export const clapToolSchemas = toolSchemas.filter(tool => !['audio_slice', 'trac
       return {
         ...tool,
         description: 'Measure the CLAP master WAV over inclusive bars (default: full song). Set includeStems=true to measure all unmuted tracks before master gain, regardless of solo. No masking.',
-        inputSchema: object({ ...range, includeSections: boolean, includeStems: boolean,
+        inputSchema: object({ ...range, includeSections: boolean, includeBarMetrics: boolean, includeStems: boolean,
           includeMasking: { ...boolean, const: false } }),
       };
     case 'audio_ab_compare':

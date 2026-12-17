@@ -551,7 +551,7 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
 }
 
 export function customAux(bus){
-  return bus?.kind === 'aux' && bus.inserts?.some(f => f.enabled && ['stereo-chorus', 'clap-fx'].includes(f.type));
+  return bus?.kind === 'aux' && bus.inserts?.some(f => f.enabled && ['stereo-chorus', 'stereo-imager', 'clap-fx'].includes(f.type));
 }
 
 export function findLegacyAuxBus(doc, type){

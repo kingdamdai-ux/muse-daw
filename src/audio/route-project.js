@@ -45,7 +45,7 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate, fold
     }
     const buffer = project.auxBuffers?.get(id);
     const last = buffer ? bus.inserts.findLastIndex(f => f.type === 'clap-fx' && f.enabled) : -1;
-    const effects = bus.inserts.slice(last + 1).filter(f => f.enabled && f.type === 'stereo-chorus')
+    const effects = bus.inserts.slice(last + 1).filter(f => f.enabled && ['stereo-chorus', 'stereo-imager'].includes(f.type))
       .map(f => ({ ...f, params: normalizeEffectParams(f.type, f.params) }));
     return { id, bus, sends, effects, buffer, lanes: fromAutomation(bus.automation, Infinity, ['vol', 'pan']) };
   });

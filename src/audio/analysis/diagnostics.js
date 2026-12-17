@@ -25,7 +25,7 @@ export async function inspectExportAudio(buffer, arrangementSeconds, track = nul
     var previous = last[kind];
     if (previous?.end === first){
       previous.end = end;
-      if (value > previous.value) Object.assign(previous, { value, peakFrame });
+      if (kind === 'phase-cancellation' ? value < previous.value : value > previous.value) Object.assign(previous, { value, peakFrame });
     } else {
       last[kind] = { kind, first, end, value, peakFrame, track, rate };
       findings.push(last[kind]);
@@ -36,6 +36,7 @@ export async function inspectExportAudio(buffer, arrangementSeconds, track = nul
     var limit = first < arrangementEnd ? arrangementEnd : buffer.length;
     var end = Math.min(limit, first + windowSize);
     var peak = 0, peakFrame = first, rms = 0;
+    let ll = 0, rr = 0, lr = 0;
     channels.forEach(function(samples, channel){
       var squares = 0, sum = 0;
       for (var frame = first; frame < end; frame++){
@@ -46,11 +47,18 @@ export async function inspectExportAudio(buffer, arrangementSeconds, track = nul
           peakFrame = frame;
         }
         squares += sample * sample;
+        if (channel === 1) lr += channels[0][frame] * sample;
         sum += sample;
       }
+      if (channel === 0) ll = squares;
+      if (channel === 1) rr = squares;
       totals[channel] += sum;
       rms = Math.max(rms, Math.sqrt(squares / (end - first)));
     });
+    if (channels.length === 2 && rms > EXPORT_DIAGNOSIS.quiet && ll * rr > 0){
+      const correlation = lr / Math.sqrt(ll * rr);
+      if (correlation < -0.2) record('phase-cancellation', first, end, correlation);
+    }
     if (peak >= EXPORT_DIAGNOSIS.peak) record('peak', first, end, peak, peakFrame);
     if (first < arrangementEnd){
       if (peak <= EXPORT_DIAGNOSIS.silence) record('silence', first, end);
@@ -102,6 +110,18 @@ export function measureObjectiveAudioMetrics(channels, sampleRate){
   meter.push(channels, 0, frames, true);
   var loudness = meter.read();
 
+  return {
+    integratedLufs: loudness.integrated,
+    lraLu: meter.loudnessRange(),
+    shortTermLufs: loudness.shortTerm,
+    shortTermMaxLufs: meter.shortTermMax,
+    truePeakDbtp: loudness.truePeak,
+    ...measureFrameMetrics(channels),
+  };
+}
+
+export function measureFrameMetrics(channels){
+  const numChannels = channels.length, frames = channels[0].length;
   var samplePeak = 0;
   var totalSquares = 0;
   var maxDc = 0;
@@ -142,11 +162,6 @@ export function measureObjectiveAudioMetrics(channels, sampleRate){
   }
 
   return {
-    integratedLufs: loudness.integrated,
-    lraLu: meter.loudnessRange(),
-    shortTermLufs: loudness.shortTerm,
-    shortTermMaxLufs: meter.shortTermMax,
-    truePeakDbtp: loudness.truePeak,
     samplePeakDbfs,
     rmsDbfs,
     crestFactorDb,

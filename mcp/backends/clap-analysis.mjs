@@ -15,7 +15,7 @@ function decodeStereo(wav, first, end) {
   return [left, right];
 }
 
-export async function analyzeClapRender({ project, startBar = 1, endBar = project.transport.totalBars, includeStems = false, includeSections = false },
+export async function analyzeClapRender({ project, startBar = 1, endBar = project.transport.totalBars, includeStems = false, includeSections = false, includeBarMetrics = false },
   renderFiles, tempRoot = tmpdir()) {
   const { totalBars } = project.transport;
   if (!Number.isInteger(startBar) || !Number.isInteger(endBar) ||
@@ -43,7 +43,7 @@ export async function analyzeClapRender({ project, startBar = 1, endBar = projec
     for (const { trackId, name, role, path } of stems) {
       measured.push({ trackId, name, role, channels: await channels(path) });
     }
-    return await buildMixAnalysisReport({ project, includeSections, barFrames: starts,
+    return await buildMixAnalysisReport({ project, includeSections, includeBarMetrics, barFrames: starts,
       masterChannels, sampleRate, startBar, endBar, stems: measured });
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -249,3 +249,9 @@ Web / Hybrid の `audio_slice` は WAV / FLAC の path または登録済み ass
 `arrangement_edit` は insert_bars（startBar、barCount）、delete_bars（startBar、endBar）、duplicate_range（startBar、endBar、任意の targetBar と repeatCount）を1回の Undo で扱います。小節番号は1始まりで、endBar を含みます。
 
 `arrangement_set_structure` と `track_configure` の swing、groove（enabled、template、amountPct）は16分グリッドに適用し、トラック指定を優先します。template は swing-54、swing-62、shuffle です。`clip_generate` の melody と countermelody は seed、density、contour を受け取り、対旋律には主旋律の referenceTrackId が必要です。
+
+### M13-4 — ステレオ幅と小節別診断
+
+`stereo-imager` は crossoverHz を境に lowWidthPct と highWidthPct を独立に調整します。Aux にも対応します。`bus-limiter` はトラック・グループ・マスターで使える64サンプル先読みのステレオリンクリミッターです。mixPct が100のとき ceilingDb でピークを制限します。両方とも fx: レーンで操作できます。
+
+`audio_analyze_mix` に includeBarMetrics: true を渡すと、余韻を除いた小節ごとの秒数、RMS、サンプルピーク、クレストファクター、位相相関を bars に返します。再レンダリングは行いません。−40 dBFS 超の音声で相関が −0.2 を下回る状態が0.5秒続くと phase-cancellation に位置と最低相関を記録します。`audio_auto_mix` は既定でベースや低域サイドの大きなトラックに auto-mono-bass を追加します。autoMonoBass: false で無効化できます。

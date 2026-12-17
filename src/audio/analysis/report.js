@@ -1,11 +1,10 @@
 import { projectPpqn, secondsBetweenTicks } from '../../core/timeline.js';
-import { inspectExportAudio, measureObjectiveAudioMetrics } from './diagnostics.js';
+import { inspectExportAudio, measureFrameMetrics, measureObjectiveAudioMetrics } from './diagnostics.js';
 import { measure7BandRmsDbfs, measureLowBandSideDbfs } from './spectrum.js';
 
 // Each section uses the already rendered master. Round shared boundaries
 // once and exclude the post-roll, even for the final section.
-function measureSections(project, channels, rate, first, last, renderedBarFrames){
-  if (!project?.sections?.length) return [];
+function barBoundaries(project, channels, rate, first, last, renderedBarFrames){
   const frames = [0];
   const meters = new Map(project.transport?.timeSignatures?.map(m => [m.bar, m]));
   let [numerator, denominator] = project.transport?.initialTimeSignature ?? [4, 4];
@@ -20,6 +19,20 @@ function measureSections(project, channels, rate, first, last, renderedBarFrames
       : Math.round(secondsBetweenTicks(project, origin, tick) * rate);
     frames.push(Math.min(end, channels[0].length));
   }
+  return frames;
+}
+
+function measureBars(channels, rate, first, frames){
+  return frames.slice(1).map((end, i) => {
+    const start = frames[i];
+    const { rmsDbfs, samplePeakDbfs, crestFactorDb, phaseCorrelation } =
+      measureFrameMetrics(channels.map(c => c.subarray(start, end)));
+    return { bar: first + i, durationSec: (end - start) / rate, rmsDbfs, samplePeakDbfs, crestFactorDb, phaseCorrelation };
+  });
+}
+
+function measureSections(project, channels, rate, first, last, frames){
+  if (!project?.sections?.length) return [];
   const sections = [];
   for (const section of project.sections){
     const startBar = Math.max(first, section.startBar);
@@ -69,6 +82,7 @@ function findingLocator(project, rate, first, last, barFrames){
     const start = locate(item.first);
     const end = locate(Math.max(item.first, item.end - 1));
     const result = { ...item, startBar: start.bar, startBeat: start.beat, endBar: end.bar };
+    if (item.kind === 'phase-cancellation') result.correlation = Number(item.value.toFixed(3));
     if (item.kind === 'peak'){
       const peak = locate(item.peakFrame);
       Object.assign(result, { peakBar: peak.bar, peakBeat: peak.beat });
@@ -90,12 +104,13 @@ export async function buildMixAnalysisReport({
   endBar = 1,
   arrangementSeconds,
   stems = [],
-  project, includeSections = false, barFrames,
+  project, includeSections = false, includeBarMetrics = false, barFrames,
 }){
   const length = masterChannels[0]?.length ?? 0;
   const durationSec = length / sampleRate;
   const { shortTermLufs, phaseCorrelation, ...metrics } =
     measureObjectiveAudioMetrics(masterChannels, sampleRate);
+  const boundaries = (includeSections || includeBarMetrics) && barBoundaries(project, masterChannels, sampleRate, startBar, endBar, barFrames);
   const locate = project && findingLocator(project, sampleRate, startBar, endBar, barFrames);
   async function inspect(channels, track = null){
     const frames = channels[0]?.length ?? 0;
@@ -109,7 +124,8 @@ export async function buildMixAnalysisReport({
 
   return {
     range: { startBar, endBar, sampleRate, durationSec },
-    ...(includeSections && { sections: measureSections(project, masterChannels, sampleRate, startBar, endBar, barFrames) }),
+    ...(includeSections && { sections: measureSections(project, masterChannels, sampleRate, startBar, endBar, boundaries) }),
+    ...(includeBarMetrics && { bars: measureBars(masterChannels, sampleRate, startBar, boundaries) }),
     master: {
       ...metrics,
       stereo: {
