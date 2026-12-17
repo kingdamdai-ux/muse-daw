@@ -398,3 +398,67 @@ test('Aetherial Pulse: 32 bars through auto mix, mastering and both stem modes',
     }
   }
 });
+
+test('Celestial Clockwork: sliced shared audio, 7/8 bridge and v9 synth replay', { timeout: 1800000 }, async t => {
+  const { createCelestialClockwork } = await import('../tools/native/celestial-clockwork.mjs');
+  const { unpackZipBytes } = await import('../src/core/zip.js');
+  const local = await mkdtemp(join(tmpdir(), 'Muse M13 '));
+  const backend = new HybridBackend({ mapPath: await registerSurge(local, { includeEffects: true }) });
+  const store = new SessionStore(), fresh = new SessionStore();
+  t.after(async () => {
+    await backend.dispose();
+    await store.dispose();
+    await fresh.dispose();
+    await rm(local, { recursive: true, force: true });
+  });
+  const dir = process.env.MUSE_CLOCKWORK_TEST_OUTPUT || join(local, 'mix');
+  const { master, sections, stems, harmony, bars } = await createCelestialClockwork(createToolHandler(store, backend), dir);
+  const file = suffix => join(dir, 'Celestial-Clockwork' + suffix);
+  const read = suffix => readFile(file(suffix));
+  const doc = validateProjectV2(JSON.parse(await read('.muse.json')));
+  const pack = await unpackZipBytes(await read('.musepack.zip'));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(pack.get('project.muse.json'))), doc);
+  assert.doesNotMatch(JSON.stringify(doc), /bindings|pluginId|__muse_|file:|[a-z]:[\\/](?!\/)|\/tmp\/|base64|\.clap\b/i);
+  assert.equal(doc.transport.initialBpm, 126);
+  assert.equal(doc.transport.tempoMap.at(-1).bpm, 130);
+  assert.equal(doc.transport.totalBars, 40);
+  assert.equal(doc.tracks.length, 13);
+  assert.equal(stems.length, 13);
+  assert.equal(bars.length, 40);
+  assert.deepEqual(doc.transport.timeSignatures, [{ bar: 25, numerator: 7, denominator: 8 }, { bar: 33, numerator: 4, denominator: 4 }]);
+  assert.ok(bars[24].durationSec < bars[23].durationSec && bars[31].durationSec < bars[32].durationSec);
+  const zones = doc.tracks.find(t => t.instrument.patchId === 'user-sampler').instrument.zones;
+  assert.ok(zones.length >= 7 && zones.every(z => z.assetId === zones[0].assetId && z.endSec > z.offsetSec));
+  assert.equal(Object.keys(doc.assets).length, 1);
+  assert.ok(doc.tracks.some(t => t.kind === 'audio' && t.clips.length >= 8 && t.clips.every(c => c.audioAssetId === zones[0].assetId)));
+  assert.ok(doc.tracks.some(t => t.groove?.enabled && t.groove.amountPct === 60));
+  assert.ok(doc.tracks.some(t => Object.keys(t.automation ?? {}).some(k => k.startsWith('synth:')) &&
+    t.clips.some(c => c.notes?.some(n => n.glideCents && n.pan && n.brightness))));
+  for (const type of ['clap-fx', 'stereo-imager', 'bus-limiter']){
+    assert.ok(doc.buses.some(b => b.inserts?.some(f => f.type === type && f.enabled)));
+  }
+  assert.ok(!master.findings.some(f => f.kind === 'phase-cancellation'));
+  assert.deepEqual(harmony.findings.filter(f => f.kind === 'avoid_b9'), []);
+  assert.deepEqual(sections.map(s => s.startBar), [1, 5, 13, 17, 25, 33]);
+  const lift = Math.max(sections[3].integratedLufs, sections[5].integratedLufs) - sections[0].integratedLufs;
+  t.diagnostic(JSON.stringify({ lift, lufs: master.integratedLufs, peak: master.truePeakDbtp }));
+  assert.ok(lift > 2.5 && Math.abs(master.integratedLufs + 13) <= 0.4 && master.truePeakDbtp <= -0.95);
+  assert.deepEqual(master.findings.filter(f => f.kind === 'peak' && f.value >= 1), []);
+  const wav = await read('.wav');
+  assert.equal(wav.readUInt16LE(34), 24);
+  assert.equal(wav.readUInt32LE(24), 48000);
+  assert.equal((await read('-16bit-dithered.wav')).readUInt16LE(34), 16);
+  assert.equal((await read('.flac')).toString('ascii', 0, 4), 'fLaC');
+  assert.equal((await read('.mid')).readUInt16BE(12), 960);
+  for (const [suffix, count] of [['-stems.zip', 13], ['-bus-stems.zip', 6]]) {
+    const archive = readStemArchive(await read(suffix));
+    assert.equal(archive.size, count);
+    for (const stem of archive.values()) assert.equal(stem.length, wav.length);
+  }
+  const call = createToolHandler(fresh, backend);
+  await call('project_manage', { action: 'load', path: file('.musepack.zip') });
+  const replay = await call('audio_analyze_mix', { startBar: 1, endBar: 40, includeStems: false });
+  const delta = Math.abs(replay.master.integratedLufs - master.integratedLufs);
+  t.diagnostic('Musepack LU delta ' + delta);
+  assert.ok(delta < 0.05);
+});

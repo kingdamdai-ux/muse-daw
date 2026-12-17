@@ -22,7 +22,7 @@ import {
   WIND_PRESETS, INSTRUMENT_CONTROLS, INSTRUMENT_DEFAULTS, INSTRUMENT_PACKS, INSTRUMENT_PRESETS,
 } from './core/constants.js';
 import {
-  stepDuration, midiTimelinePoint, tempoTick, tempoAtTick, secondsBetweenTicks, tempoBoundaries,
+  measureMap, stepDuration, midiTimelinePoint, tempoTick, tempoAtTick, secondsBetweenTicks, tempoBoundaries,
   meterAt, isMeterBeat,
 } from './core/timeline.js';
 import { truePeakPhases, LoudnessMeter } from './audio/analysis/loudness.js';
@@ -6663,6 +6663,7 @@ function pitchedSnapshot(track, clone = structuredClone){
            ...(track.routeInserts && { routeInserts: clone(track.routeInserts) }),
            ...(track.noteArticulations && { noteArticulations: { ...track.noteArticulations } }),
            ...(track.routeArticulation !== undefined && { routeArticulation: track.routeArticulation }),
+           ...(track.noteExpressions && { noteExpressions: clone(track.noteExpressions) }),
            ...(track.noteDetunes && { noteDetunes: { ...track.noteDetunes } }),
            ...(Object.keys(noteLengths).length && { noteLengths }), vol: track.vol, pan: track.pan,
            mute: track.mute, solo: track.solo,
@@ -8577,7 +8578,7 @@ const previewNotes = new WeakMap();
 const previewPlayback = new Map();
 
 function previewScore(track){
-  return JSON.stringify([track.notes, track.noteLengths, track.noteDetunes, track.noteArticulations, track.routeArticulation, track.midiAutomation, track.routePatch,
+  return JSON.stringify([track.notes, track.noteLengths, track.noteExpressions, track.noteDetunes, track.noteArticulations, track.routeArticulation, track.midiAutomation, track.routePatch,
     track.waveform, track.octave, track.instrumentTone, track.windTone, track.midiEffects,
     track.swing, track.groove, track.humanize, track.takes, track.comp,
     state.bpm, state.tempoMap, state.midiTempos, state.swing, state.stepCount]);
@@ -10408,6 +10409,9 @@ function showExportDiagnosis(findings, project, range, renderPlugins){
     } else if (item.kind === 'silence'){
       title = '無音区間';
       hint = '意図した無音か確認してください。';
+    } else if (item.kind === 'phase-cancellation'){
+      title = '逆相による打ち消し（相関 ' + item.value.toFixed(3) + '）';
+      hint = 'モノラル再生で音量を確認し、左右の位相やステレオ幅を調整してください。';
     } else if (item.kind === 'quiet' || item.kind === 'quiet-track'){
       title = item.kind === 'quiet-track' ? '音量が小さいトラック' : '音量が小さい区間';
       hint = 'トラックやマスターの音量、オートメーションを確認してください。';
@@ -12210,6 +12214,8 @@ function mountBassRoutePresets(track, controls){
 const ROUTE_EFFECT_LABELS = [
   ['stereo-chorus', 'ステレオコーラス'],
   ['saturator', 'サチュレーター'],
+  ['stereo-imager', 'ステレオイメージャー'],
+  ['bus-limiter', 'バスリミッター'],
   ['vca-compressor', 'VCA コンプレッサー'],
   ['transient-shaper', 'トランジェントシェイパー'],
   ['dynamic-eq', 'ダイナミックEQ'],
@@ -12265,7 +12271,7 @@ function mountRouteTrackEffects(track, editor, field = 'routeEffects', onChange 
     bindRouteParameters(parameters, effectParameterRanges(type), { ...existing()?.params }, (name, value) => {
       update({ params: { ...existing()?.params, [name]: value } });
     });
-    if (type === 'saturator' || type === 'stereo-chorus'){
+    if (['saturator', 'stereo-chorus', 'stereo-imager', 'bus-limiter'].includes(type)){
       for (const numeric of parameters.querySelectorAll('input')){
         const slider = document.createElement('input');
         slider.type = 'range';
@@ -13162,17 +13168,28 @@ function hasDspLanes(lanes){
 function mountTimelineRouteBadges(track, section){
   const sourceTrack = track.routeId && state.routeProject?.source?.tracks?.find(item => item.id === track.routeId);
   const items = [];
+  if ((track.groove ?? state.groove)?.enabled) items.push({ kind: 'groove', text: 'Groove' });
+  if (Object.keys(track.noteExpressions ?? {}).length || sourceTrack?.clips.some(c => c.notes?.some(n =>
+    ['glideCents', 'pan', 'brightness', 'pressure'].some(k => n[k] !== undefined)))){
+    items.push({ kind: 'expression', text: 'Note Expr / Glide' });
+  }
+  if ([track.routePatch?.params, track.automation, sourceTrack?.automation].some(fields =>
+    Object.keys(fields ?? {}).some(k => k.startsWith('synth:')))){
+    items.push({ kind: 'synth-auto', text: 'Synth Param Auto' });
+  }
   if (track.midiAutomation?.cc64?.points.length) items.push({ kind: 'pedal', text: 'CC64 Pedal' });
   if (track.routePatch?.articulation || Object.keys(track.noteArticulations ?? {}).length){
     items.push({ kind: 'articulation', text: 'Articulation' });
   }
   if (hasDspLanes(track.automation)) items.push({ kind: 'automation', text: 'EQ / FX Auto' });
   if (track.routeKind === 'audio' && sourceTrack?.clips){
+    const measures = measureMap(state.routeProject.source);
     for (const clip of sourceTrack.clips){
       if (clip.audioAssetId === undefined) continue;
-      const startBar = Math.floor(clip.startTick / 3840) + 1;
-      const startBeat = Number(((clip.startTick % 3840) / 960 + 1).toFixed(2));
-      const beats = Number((clip.durationTicks / 960).toFixed(2));
+      const startBar = Math.min(measures.length - 1, midiTimelinePoint(measures, clip.startTick));
+      const measure = measures[startBar - 1];
+      const startBeat = Number(((clip.startTick - measure.tick) / measure.beatTicks + 1).toFixed(2));
+      const beats = Number((clip.durationTicks / measure.beatTicks).toFixed(2));
       const gainText = clip.gainDb ? (clip.gainDb > 0 ? '+' : '') + Number(clip.gainDb.toFixed(1)) + ' dB' : '0 dB';
       const fadeText = (clip.fadeInSec || clip.fadeOutSec)
         ? ' · Fade ' + (clip.fadeInSec ?? 0) + 's / ' + (clip.fadeOutSec ?? 0) + 's'
@@ -13199,7 +13216,8 @@ function mountTimelineRouteBadges(track, section){
     const details = [n + (n === 1 ? ' zone' : ' zones')];
     if (zones.some(z => z.offBy)) details.push('Choke');
     if (zones.some(z => z.seqLength > 1)) details.push('RR');
-    items.push({ kind: 'sampler', text: 'Sampler (' + details.join(' · ') + ')' });
+    const label = zones.some(z => z.endSec !== undefined) ? 'Sliced Sampler' : 'Sampler';
+    items.push({ kind: 'sampler', text: label + ' (' + details.join(' · ') + ')' });
   }
   if (track.reverbPreFader || track.delayPreFader || sourceTrack?.channel.sends?.some(send => send.preFader)){
     items.push({ kind: 'pre-fader', text: 'Pre-Fader' });

@@ -1326,3 +1326,71 @@ test('Route A measures independent note pan and glide on synth, FM and SFZ', asy
     assert.ok(!stats[0] && stats[1] > 0 && stats[2] > stats[1] * 1.3, patchId + ' ' + stats);
   }
 });
+
+test('mixed meter render ranges use score ticks including the 7/8 bridge', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2({ totalBars: 3, initialBpm: 120 });
+  project.transport.timeSignatures = [{ bar: 2, numerator: 7, denominator: 8 }, { bar: 3, numerator: 4, denominator: 4 }];
+  project.tracks = [{ id: 'a', name: 'Note', kind: 'instrument', instrument: { patchId: 'basic-sine' },
+    channel: { gainDb: -6, pan: 0, mute: false, solo: false },
+    clips: [{ id: 'clip', startTick: 7200, durationTicks: 3840,
+      notes: [{ tick: 0, duration: 120, pitch: 60, velocity: 112 }] }] }];
+  const result = await page.evaluate(async project => {
+    const api = window.__MUSE_HEADLESS__;
+    const render = async (startBar, endBar) => {
+      const { master } = await api.renderProject({ project, startBar, endBar });
+      return [master.buffer.length, master.buffer.getChannelData(0).findIndex(v => Math.abs(v) > 0.0001)];
+    };
+    return [await render(2, 2), await render(3, 3)];
+  }, project);
+  assert.equal(result[1][0] - result[0][0], 12000);
+  assert.equal(result[0][1], -1);
+  assert.ok(result[1][1] >= 0 && result[1][1] < 500);
+});
+
+test('browser preserves M13 timing, sliced zones, synth automation and expressions after live DSP edits', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.stack));
+  await page.goto('http://127.0.0.1:' + server.address().port + '/index.html');
+  const doc = createEmptyProjectV2();
+  doc.transport.groove = { enabled: true, template: 'shuffle', amountPct: 80 };
+  doc.assets = { hit: { kind: 'audio', uri: 'assets/hit.wav' } };
+  const channel = { gainDb: -6, pan: 0, mute: false, solo: false };
+  doc.tracks = [
+    { id: 'a', name: 'Glide', kind: 'instrument', channel, instrument: { patchId: 'synth-pad', params: { 'synth:Global Volume': 0.6 } },
+      groove: { enabled: true, template: 'swing-54', amountPct: 60 }, swing: 0.08,
+      automation: { 'synth:Global Volume': { points: [{ tick: 0, value: 0.8 }] } },
+      clips: [{ id: 'x', startTick: 0, durationTicks: 3840, notes: [
+        { pitch: 60, velocity: 98, tick: 0, duration: 960, glideCents: 700, pan: 0.3, brightness: 0.2, pressure: 0.5 }] }] },
+    { id: 'b', name: 'Cuts', kind: 'instrument', channel, clips: [], instrument: { patchId: 'user-sampler',
+      zones: [{ assetId: 'hit', offsetSec: 0.25, endSec: 0.5, oneShot: true }] } },
+  ];
+  await page.setInputFiles('#projectFile', { name: 'm13.muse.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)) });
+  await page.waitForFunction(() => !document.getElementById('btnProjectImport').disabled);
+  assert.deepEqual(errors, []);
+  const labels = (await page.locator('.route-badge').allTextContents()).join(' ');
+  for (const text of ['Groove', 'Note Expr / Glide', 'Synth Param Auto', 'Sliced Sampler']) assert.ok(labels.includes(text), labels);
+  for (const type of ['stereo-imager', 'bus-limiter']){
+    const editor = page.locator('#masterRouteEditor [data-route-effect="' + type + '"]');
+    await editor.locator('input[type="checkbox"]').evaluate(el => el.click());
+    assert.ok(await editor.locator('input[type="range"]').count() >= 4);
+  }
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.click('#btnProjectExportV2')]);
+  const saved = validateProjectV2(JSON.parse(await fs.readFile(await download.path(), 'utf8')));
+  assert.deepEqual(saved.transport, doc.transport);
+  assert.deepEqual(saved.tracks, doc.tracks);
+  assert.deepEqual(saved.master.inserts.map(f => f.type), ['stereo-imager', 'bus-limiter']);
+  assert.deepEqual(errors, []);
+});

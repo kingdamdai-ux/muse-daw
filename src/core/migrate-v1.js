@@ -667,7 +667,7 @@ export function migrateV2ToV1(doc, v1Extras = null, options = {}){
   validateProjectV2(doc);
   const extras = v1Extras?.baseline ? v1Extras : savedExtras.get(doc);
   const clampToLegacyMaxSteps = v1Extras?.clampToLegacyMaxSteps ?? options.clampToLegacyMaxSteps ?? true;
-  const fullSteps = doc.transport.totalBars * DEFAULT_STEPS;
+  const fullSteps = options.renderSteps ?? doc.transport.totalBars * DEFAULT_STEPS;
   const steps = clampToLegacyMaxSteps ? Math.min(fullSteps, LEGACY_V1_MAX_STEPS) : fullSteps;
   const resolveAudioAsset = v1Extras?.resolveAudioAsset ?? options.resolveAudioAsset;
   if (!extras) return decode(doc, steps, resolveAudioAsset);

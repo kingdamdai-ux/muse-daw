@@ -3,7 +3,7 @@ import { hasTimelineAudio } from './timeline-audio.js';
 import { DEFAULT_STEPS, TICKS_PER_STEP, V1_TO_V2_TICK_SCALE } from '../core/constants.js';
 import { customAux, findLegacyAuxBus, isProjectV2, migrateV2ToV1 } from '../core/migrate-v1.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
-import { secondsBetweenTicks } from '../core/timeline.js';
+import { measureMap, secondsBetweenTicks } from '../core/timeline.js';
 import { buildMixAnalysisReport } from './analysis/report.js';
 import { createMaskingAnalysis } from './analysis/masking.js';
 import { prepareProjectRouteAudio } from './route-project.js';
@@ -19,7 +19,7 @@ function isLegacyOneShot(project, track){
     !clip.reverse && !clip.pitchCents && !clip.pan && !clip.audioOffsetSec && !project.assets?.[clip.audioAssetId]?.uri.startsWith('muse-asset://');
 }
 
-export async function toLegacyProject(project, { embedOneShots = false } = {}){
+export async function toLegacyProject(project, { embedOneShots = false, renderSteps } = {}){
   if (!isProjectV2(project)) return project;
   validateProjectV2(project);
   // The legacy mixer needs a channel strip, but timeline clips bypass V1 sample/hits.
@@ -44,7 +44,7 @@ export async function toLegacyProject(project, { embedOneShots = false } = {}){
     externalAudio.set(id, btoa(binary));
   }
   return migrateV2ToV1({ ...project, tracks }, null, {
-    clampToLegacyMaxSteps: false,
+    clampToLegacyMaxSteps: false, renderSteps,
     resolveAudioAsset: (_, id) => externalAudio.get(id),
   });
 }
@@ -75,12 +75,16 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
   const key = bounce ? null : await masterKey(project, externalStems, startBar, endBar, wavFormat);
   const hit = key && lastMaster?.key === key ? lastMaster : null;
   if (hit && !includeStems && !includeMasking) return { ...hit, buffer: copyMaster(hit.buffer), reused: true };
-  const source = await toLegacyProject(project);
+  // The browser grid counts 16ths. Resolve IR bar boundaries before projecting to V1.
+  const measures = isProjectV2(project) ? measureMap(project) : null;
+  const stepAt = index => measures[index].tick / (V1_TO_V2_TICK_SCALE * TICKS_PER_STEP);
+  const renderSteps = measures ? Math.ceil(stepAt(measures.length - 1)) : undefined;
+  const source = await toLegacyProject(project, { renderSteps });
   const stepCount = source?.stepCount ?? DEFAULT_STEPS;
   if (!Number.isInteger(stepCount) || stepCount < 1 || !Number.isFinite(source?.bpm) || source.bpm <= 0){
     throw new TypeError('Invalid project length or tempo');
   }
-  const totalBars = Math.ceil(stepCount / DEFAULT_STEPS);
+  const totalBars = measures ? measures.length - 1 : Math.ceil(stepCount / DEFAULT_STEPS);
   endBar ??= totalBars;
   if (!Number.isInteger(startBar) || !Number.isInteger(endBar) ||
       startBar < 1 || startBar > endBar || endBar > totalBars){
@@ -121,8 +125,8 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
       auxBuffers: new Map(aux.map(t => [t.id, t.externalStemBuffer])), buses: [...groups, ...(project.buses ?? []).filter(b => b.kind !== 'group')] }, audioProject.tracks, sampleRate, audioProject.folders, '/__muse_assets/'));
   }
   await prepareProjectAudio(audioProject);
-  const firstStep = (startBar - 1) * DEFAULT_STEPS;
-  const endStep = Math.min(endBar * DEFAULT_STEPS, stepCount);
+  const firstStep = measures ? stepAt(startBar - 1) : (startBar - 1) * DEFAULT_STEPS;
+  const endStep = measures ? stepAt(endBar) : Math.min(endBar * DEFAULT_STEPS, stepCount);
   const range = firstStep === 0 && endStep === stepCount ? null : { start: firstStep, end: endStep - 1 };
   const arrangementSeconds = secondsBetweenTicks(audioProject, firstStep * TICKS_PER_STEP, endStep * TICKS_PER_STEP);
   const tracks = audibleTracks(audioProject);

@@ -107,6 +107,10 @@ export function exportBrowserProjectV2(snapshot, title) {
     const from = originalTracks.get(track.id);
     const result = from && before ? changed(from, before, track) : { ...track };
     result.channel = from && before ? changed(from.channel, before.channel, track.channel) : { ...track.channel };
+    // V1 exposes only a subset of automation. Merge per lane so fader edits retain named synth controls.
+    if (from?.automation && before && !same(before.automation, track.automation)){
+      result.automation = changed(from.automation, before.automation ?? {}, track.automation ?? {});
+    }
     if (settings.routeRole !== undefined) result.role = settings.routeRole;
     if (settings.routeKind !== undefined) result.kind = settings.routeKind;
     const originalClips = from && before && same(before.clips, track.clips);

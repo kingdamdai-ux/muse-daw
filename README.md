@@ -266,3 +266,13 @@ MCP の Web / Hybrid では従来の23件に加え、コードから伴奏を作
 M11 と同じ Windows 環境で `npm run demo:cathedral -- .tmp/Luminous-Cathedral` を実行します。出力先は未作成のフォルダーを指定します。124 BPM、36小節、12トラックの曲で、ピアノを逆再生して17小節目の F♯ ドリアンから A メジャーへの転調につなぎます。共有 Aux の `clap-fx`、`stereo-chorus`、`saturator`、EQ と Web FX のオートメーションを使っています。
 
 M11 と同じ各種音声・解析結果に加え、`.muse.json` と隣の `.assets/` をまとめた `.musepack.zip` を出力します。ZIP はそのままブラウザーのプロジェクト読込で開けます。ブラウザー単体では CLAP を実行しないため、Surge XT を含む完成音は Hybrid または書き出した WAV で確認してください。
+
+### M13 デモ「Celestial Clockwork」
+
+Windows x64 の Release ホストと Surge XT 1.3.4（Effects を含む）を準備して `MUSE_SURGE_ROOT` を指定し、`npm run demo:clockwork -- .tmp/Celestial-Clockwork` を実行します。出力先は未作成のフォルダーにしてください。
+
+13トラックの曲が126 BPMから130 BPMへ加速します。`arrangement_edit` で32小節を40小節に拡張し、25〜32小節だけ7/8拍子に切り替えます。`clip_generate` で主旋律と対旋律を作り、リズム隊に groove を設定します。`audio_slice` はバウンスしたドラムを1つの素材として共有し、サンプラーとタイムラインに展開します。Web / Hybrid の MCP ツールはこの2件の追加で計28件です。
+
+CLAP v9 のノート別パン、グライド、明るさ、プレッシャーと `synth:Global Volume` のオートメーションを使います。ブラウザーでは `stereo-imager` と `bus-limiter` をライブ調整できます。ネイティブ音源を含む完成音は Hybrid または書き出した WAV で確認してください。
+
+`audio_analyze_mix` は includeBarMetrics で小節別の音量と相関を返し、逆相が続く区間を phase-cancellation として報告します。`audio_auto_mix` の autoMonoBass は既定で低域のステレオ幅を抑えます。[MCP の引数と出力仕様](docs/mcp-protocol.md)

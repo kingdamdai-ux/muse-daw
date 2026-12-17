@@ -352,3 +352,7 @@
 .route-badge[data-kind="pedal"], .route-badge[data-kind="articulation"], .route-badge[data-kind="automation"] {
   color: #bfeff2; background: #103536; border-color: #348184;
 }
+
+.route-badge[data-kind="groove"], .route-badge[data-kind="expression"], .route-badge[data-kind="synth-auto"] {
+  background: #172f39; border-color: #439894; color: #bcfff4;
+}

@@ -34,7 +34,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 
 ---
 
-## 2. MCP ツールセット（Web / Hybrid 26件、CLAP 21件）
+## 2. MCP ツールセット（Web / Hybrid 28件、CLAP 22件）
 
 ### 2.1 プロジェクト・楽曲構成（Project & Arrangement）
 
@@ -250,8 +250,18 @@ Web / Hybrid の `audio_slice` は WAV / FLAC の path または登録済み ass
 
 `arrangement_set_structure` と `track_configure` の swing、groove（enabled、template、amountPct）は16分グリッドに適用し、トラック指定を優先します。template は swing-54、swing-62、shuffle です。`clip_generate` の melody と countermelody は seed、density、contour を受け取り、対旋律には主旋律の referenceTrackId が必要です。
 
+### M13-3 — CLAP v9 とノート表現
+
+`clip_write` の notes には pan（−1〜1）、glideCents（−2400〜2400）、brightness と pressure（0〜1）を音ごとに指定できます。Route A のシンセ、FM、SFZ も対応します。CLAP では detuneCents と glideCents の合計を±24半音に収めます。
+
+登録済みの書き込み可能パラメーターは、instrument.params と automation_write の param に `synth:Global Volume` のような一意な名前、または `synth:Tone/HarmonicTilt` のようなモジュール付きの名前を使います。値は0〜1です。使用時はホストが v9 に切り替わります。対応状況や効果は音源に依存します。プラグインの場所や登録情報はプロジェクトに保存しません。
+
 ### M13-4 — ステレオ幅と小節別診断
 
 `stereo-imager` は crossoverHz を境に lowWidthPct と highWidthPct を独立に調整します。Aux にも対応します。`bus-limiter` はトラック・グループ・マスターで使える64サンプル先読みのステレオリンクリミッターです。mixPct が100のとき ceilingDb でピークを制限します。両方とも fx: レーンで操作できます。
 
 `audio_analyze_mix` に includeBarMetrics: true を渡すと、余韻を除いた小節ごとの秒数、RMS、サンプルピーク、クレストファクター、位相相関を bars に返します。再レンダリングは行いません。−40 dBFS 超の音声で相関が −0.2 を下回る状態が0.5秒続くと phase-cancellation に位置と最低相関を記録します。`audio_auto_mix` は既定でベースや低域サイドの大きなトラックに auto-mono-bass を追加します。autoMonoBass: false で無効化できます。
+
+### M13-5 — Celestial Clockwork
+
+Surge XT 1.3.4 の Windows x64 環境で MUSE_SURGE_ROOT を設定し、Release ホストで `npm run demo:clockwork -- .tmp/Celestial-Clockwork` を実行します。未作成の出力先に、40小節のプロジェクトと素材、Musepack、24-bit WAV、ディザー付き16-bit WAV、FLAC、MIDI、2種類のステム ZIP、小節指標を含む解析 JSON を生成します。
