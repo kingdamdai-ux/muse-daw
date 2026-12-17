@@ -91,6 +91,11 @@ test('track and group bounce are atomic, exactly bar sized and reusable by asset
   await assert.rejects(call('track_bounce', { sourceId: busId, mode: 'dry' }), /group/);
   for (const id of [sourceId, busId]){
     const bounce = await call('track_bounce', { sourceId: id, endBar: 1, targetStartBar: 2, muteSource: true });
+    const sliced = await call('audio_slice', { assetId: bounce.assetId, target: 'timeline', mode: 'grid', sliceBeats: 0.5 });
+    const cuts = store.session.getProject().tracks.find(t => t.id === sliced.trackId).clips;
+    assert.equal(cuts.length, 8);
+    assert.ok(cuts.every(c => c.audioAssetId === bounce.assetId));
+    store.session.undo();
     assert.equal(bounce.startTick, 3840);
     assert.equal(bounce.durationTicks, 3840);
     const doc = store.session.getProject();
@@ -104,4 +109,23 @@ test('track and group bounce are atomic, exactly bar sized and reusable by asset
     store.session.undo();
     store.session.undo();
   }
+});
+
+test('one-shot note 36 cannot leak the later slices of a shared buffer', async t => {
+  const { call } = client(t);
+  const dir = await mkdtemp(join(tmpdir(), 'slice-render-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'source.wav'), outputPath = join(dir, 'out.wav');
+  const pcm = Float32Array.from({ length: 48000 }, (_, i) =>
+    0.5 * Math.sin(2 * Math.PI * [110, 440, 1760, 3520][Math.floor(i / 12000)] * i / 48000));
+  const wav = encodeWav({ length: pcm.length, numberOfChannels: 2, sampleRate: 48000, getChannelData: () => pcm });
+  await writeFile(path, new Uint8Array(await wav.arrayBuffer()));
+  await call('arrangement_set_structure', { totalBars: 1, initialBpm: 120 });
+  const { trackId } = await call('audio_slice', { path, mode: 'grid', writeMidiPattern: false });
+  await call('clip_write', { trackId, startBar: 1, endBar: 1, notes: [{ pitch: 36, tick: 0, velocity: 100, duration: 1920 }] });
+  await call('audio_export', { outputPath, format: 'wav24_48k' });
+  const { decodeAudioFilePcm } = await import('../mcp/reference-compare.mjs');
+  const { channels: [ch] } = await decodeAudioFilePcm(outputPath);
+  assert.ok(ch.subarray(0, 10000).some(v => Math.abs(v) > 0.01));
+  assert.ok(ch.subarray(13000, 48000).every(v => Math.abs(v) < 0.0001));
 });

@@ -109,6 +109,14 @@ export const toolSchemas = [
   ['sampler_configure', 'Play local WAV or FLAC samples across pitch and velocity zones.',
     object({ trackId: string, zones: { ...defs.instrumentSpec.properties.zones,
       items: object({ path: string, ...defs.samplerZone.properties }, ['path']) } }, ['trackId', 'zones'])],
+  ['audio_slice', 'Detect attacks or grid cuts and create shared sample zones or timeline clips.',
+    { ...object({ path: string, assetId: string, trackId: string, target: choice('sampler', 'timeline'),
+      mode: choice('transients', 'grid'), sensitivity: { type: 'number', minimum: 0, maximum: 1 },
+      minSliceMs: { type: 'number', minimum: 20, maximum: 2000 }, maxSlices: { ...bar, maximum: 64 },
+      sliceBeats: positive, sourceBpm: { type: 'number', minimum: 20, maximum: 400 },
+      startBar: bar, rootStartPitch: { ...integer, maximum: 115 }, oneShot: boolean, writeMidiPattern: boolean,
+      insertMode: choice('replace_range', 'merge'), dryRun: boolean }),
+      anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
   ['track_bounce', 'Resample one track or group into a timeline audio clip in one edit.',
     object({ sourceId: string, ...range, targetTrackId: string, targetStartBar: bar, mode: choice('post_fader', 'pre_fader', 'dry'),
       insertMode: choice('replace_range', 'merge'), muteSource: boolean, name: string }, ['sourceId'])],
@@ -148,7 +156,7 @@ export const toolSchemas = [
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.filter(tool => !['track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => !['audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
     case 'catalog_search_sounds':
       return { ...tool, description: 'Search locally registered CLAP instruments by patch ID, name or category.' };

@@ -345,3 +345,10 @@ test('pedal changes stop at retrigger and custom articulations keep their gate',
   assert.deepEqual(resolveNoteArticulation({ durationTicks: 100, velocity: 78, articulation: 'pizz' }),
     { durationTicks: 100, velocity: 78, zoneArticulation: 'pizz' });
 });
+
+test('SFZ inclusive slice end constrains one-shot tail and rejects invalid source frames', () => {
+  const [region] = parseSfz('<region> key=36 sample=x.wav loop_mode=one_shot offset=12000 end=23999');
+  region.buffer = { length: 48000, sampleRate: 48000, duration: 1 };
+  assert.equal(createSfzPatch([region]).tailSeconds, 0.25);
+  for (const end of [11999, 48000]) assert.throws(() => createSfzPatch([{ ...region, end }]), /SFZ end/);
+});

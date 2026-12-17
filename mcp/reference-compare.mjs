@@ -231,7 +231,7 @@ async function decodeFlacBrowser(bytes, header, maxSeconds) {
   }
 }
 
-export async function analyzeReferenceAudio(referencePath, { maxSeconds } = {}) {
+export async function decodeAudioFilePcm(referencePath, { maxSeconds } = {}) {
   const { ext, bytes } = await readReferenceBytes(referencePath);
   const { channels, sampleRate, frames } = ext === '.wav'
     ? decodeWavReference(bytes, maxSeconds)
@@ -241,6 +241,11 @@ export async function analyzeReferenceAudio(referencePath, { maxSeconds } = {}) 
         ? decodeFlac24Node(bytes, header, maxSeconds)
         : decodeFlacBrowser(bytes, header, maxSeconds);
     })();
+  return { channels, sampleRate, frames };
+}
+
+export async function analyzeReferenceAudio(referencePath, options) {
+  const { channels, sampleRate, frames } = await decodeAudioFilePcm(referencePath, options);
   const { shortTermLufs: _st, phaseCorrelation, ...metrics } = measureObjectiveAudioMetrics(channels, sampleRate);
   const lowBandSideDbfs = measureLowBandSideDbfs(channels, sampleRate);
   const bandRmsDbfs = measure7BandRmsDbfs(channels, sampleRate);

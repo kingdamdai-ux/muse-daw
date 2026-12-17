@@ -4,6 +4,7 @@ const INTEGER_OPCODES = {
   lovel: [0, 127], hivel: [0, 127], seq_length: [1, 100], seq_position: [1, 100],
   group: [-2147483648, 2147483647], off_by: [-2147483648, 2147483647],
   loop_start: [0, Number.MAX_SAFE_INTEGER], loop_end: [0, Number.MAX_SAFE_INTEGER],
+  end: [0, Number.MAX_SAFE_INTEGER],
   offset: [0, Number.MAX_SAFE_INTEGER],
 };
 const NUMBER_OPCODES = {
@@ -110,7 +111,10 @@ function playRegion(context, destination, region, midi, time, duration, velocity
   const oneShot = region.loop_mode === 'one_shot' || region.trigger === 'release';
   let releaseStart = !oneShot && duration !== null ? time + duration : Infinity;
   const release = region.ampeg_release ?? CHOKE_SECONDS;
-  const naturalEnd = loop ? Infinity : time + (source.buffer.duration - offset) / source.playbackRate.value;
+  const sliced = !loop && region.end !== undefined;
+  const limit = sliced ? (region.end + 1) / source.buffer.sampleRate : source.buffer.duration;
+  const naturalEnd = loop ? Infinity : time + Math.max(0, (limit - offset) / source.playbackRate.value);
+  if (sliced) releaseStart = Math.min(releaseStart, naturalEnd - Math.min(0.003, (naturalEnd - time) * 0.2));
   let end = naturalEnd;
   const attackLevel = when => attack ? level * Math.min(1, (when - time) / attack) : level;
   gain.gain.value = level;
@@ -139,16 +143,17 @@ function playRegion(context, destination, region, midi, time, duration, velocity
   source.start(time, offset);
   function fade(when, seconds, startLevel) {
     gain.gain.setValueAtTime(startLevel, when);
-    gain.gain.linearRampToValueAtTime(0, when + seconds);
     end = Math.min(naturalEnd, when + seconds);
+    gain.gain.linearRampToValueAtTime(0, sliced ? end : when + seconds);
     source.stop(end);
   }
-  if (releaseStart < end) fade(releaseStart, release, attackLevel(releaseStart));
+  if (releaseStart < end) fade(releaseStart, sliced && (oneShot || duration === null || releaseStart < time + duration) ? end - releaseStart : release, attackLevel(releaseStart));
   return {
     time,
     get end() { return end; },
     noteOff: !oneShot && duration === null ? when => {
-      if (when >= end || releaseStart !== Infinity) return;
+      if (when >= releaseStart || when >= end) return;
+      if (sliced) gain.gain.cancelScheduledValues(when);
       releaseStart = when;
       if (attack && when < time + attack) {
         gain.gain.cancelScheduledValues(when);
@@ -175,6 +180,9 @@ function playRegion(context, destination, region, midi, time, duration, velocity
 
 export function createSfzPatch(regions) {
   for (const region of regions) {
+    if (region.end !== undefined && (region.end >= region.buffer.length || (region.offset ?? 0) > region.end)) {
+      throw new Error('Invalid SFZ end for ' + region.sample);
+    }
     if (region.offset !== undefined && region.offset >= region.buffer.length) {
       throw new Error('Invalid SFZ offset for ' + region.sample);
     }
@@ -185,7 +193,7 @@ export function createSfzPatch(regions) {
   return {
     tailSeconds: Math.max(...regions.map(region =>
       region.loop_mode === 'one_shot' || region.trigger === 'release'
-        ? region.buffer.duration * 2 ** ((region.pitch_keycenter - region.lokey - (region.tune ?? 0) / 100) / 12)
+        ? (region.end === undefined ? region.buffer.duration : (region.end + 1 - (region.offset ?? 0)) / region.buffer.sampleRate) * 2 ** ((region.pitch_keycenter - region.lokey - (region.tune ?? 0) / 100) / 12)
         : region.ampeg_release ?? CHOKE_SECONDS)),
     createPlayer(context, _onError, pitchMix = null) {
       const sequence = new Map();

@@ -106,7 +106,7 @@ export async function prepareRouteAPatches(project, tracks, sampleRate = 48000, 
       const regions = parseSfz(await file.text());
       return createSfzPatch(await Promise.all(regions.map(async region => ({
         ...region, buffer: await loadSample(assetUrl(region.defaultPath + region.sample, url),
-          region.offset !== undefined || region.loop_start !== undefined),
+          region.end !== undefined || region.offset !== undefined || region.loop_start !== undefined),
       }))));
     });
   }
@@ -126,6 +126,7 @@ export async function prepareRouteAPatches(project, tracks, sampleRate = 48000, 
           amp_veltrack: zone.velTrackPct, trigger: zone.trigger, articulation: zone.articulation,
           volume: zone.gainDb, pan: zone.pan, tune: zone.tuneCents,
           ampeg_attack: (zone.attackMs ?? 0) / 1000, ampeg_release: (zone.releaseMs ?? 10) / 1000,
+          ...(zone.endSec !== undefined && { end: Math.min(buffer.length - 1, Math.max(0, frame(zone.endSec) - 1)) }),
           offset: frame(zone.offsetSec), loop_start: frame(zone.loopStartSec), loop_end: frame(zone.loopEndSec) - 1,
           loop_mode: zone.oneShot ? 'one_shot' : zone.loopEndSec ? 'loop_continuous' : 'no_loop' };
       }));

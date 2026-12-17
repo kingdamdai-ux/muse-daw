@@ -4,7 +4,10 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { loadProject, saveProject, tempAssets } from './project-files.mjs';
-import { clipRange, measureMap } from '../src/core/timeline.js';
+import { fileURLToPath } from 'node:url';
+import { decodeAudioFilePcm } from './reference-compare.mjs';
+import { detectAudioSlices } from '../src/audio/analysis/transients.js';
+import { clipRange, measureMap, tempoAtTick } from '../src/core/timeline.js';
 import { ProjectSession } from '../src/core/commands.js';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 
@@ -12,6 +15,63 @@ export class SessionStore {
   #dir;
   #assetPaths = new Map();
   #session = new ProjectSession();
+
+  async slice({ path, assetId, trackId, target = 'sampler', sourceBpm, startBar = 1, rootStartPitch = 36,
+    oneShot = true, writeMidiPattern = true, insertMode = 'replace_range', dryRun = false, ...options }) {
+    const session = this.#session, doc = session.getProject();
+    if (Boolean(path) === Boolean(assetId)) throw new Error('Specify either path or assetId');
+    const uri = doc.assets?.[assetId]?.uri;
+    if (!path && /^assets\/(?!.*\.\.)[\w./ -]+$/.test(uri)) path = fileURLToPath(new URL('../' + uri, import.meta.url));
+    path ??= this.#assetPaths.get(uri);
+    if (!path) throw new Error('Unknown audio asset');
+    const { asset, file, hash } = await inspectAudio(path);
+    if (assetId && asset.uri !== uri) throw new Error('Audio asset changed');
+    assetId ??= 'audio-' + hash.slice(0, 12);
+    const measures = measureMap(doc);
+    const { start, end } = clipRange(measures, startBar, doc.transport.totalBars);
+    const bpm = sourceBpm ?? tempoAtTick(doc, start);
+    const { channels, sampleRate, frames } = await decodeAudioFilePcm(file);
+    const slices = detectAudioSlices(channels, sampleRate, { ...options, bpm });
+    if (!slices.length) throw new Error('No audio slices detected');
+    const report = { sampleRate, durationSec: frames / sampleRate, sliceCount: slices.length, slices };
+    if (dryRun) return report;
+    const edits = [];
+    const sampler = target === 'sampler';
+    if (!trackId) {
+      trackId = 'slice-' + randomUUID();
+      edits.push({ command: 'configureTrack', params: { trackId, action: 'add', name: 'Slices', kind: sampler ? 'instrument' : 'audio' } });
+    }
+    const tickAt = sec => start + Math.round(sec * bpm * doc.transport.ppqn / 60);
+    const notes = [], zones = [];
+    let lastBar = startBar;
+    for (const s of slices) {
+      const pitch = rootStartPitch + s.index;
+      if (sampler && pitch > 127) break;
+      zones.push({ assetId, rootPitch: pitch, lowPitch: pitch, highPitch: pitch, offsetSec: s.startSec, endSec: s.endSec, oneShot });
+      const tick = tickAt(s.startSec), until = Math.min(end, tickAt(s.endSec));
+      if (tick >= until) continue;
+      const duration = until - tick;
+      if (sampler) {
+        notes.push({ tick, duration, velocity: 110, pitch });
+        lastBar = measures.findIndex(m => m.tick >= until);
+      } else {
+        const bar = measures.findIndex(m => m.tick > tick);
+        const m = measures[bar - 1];
+        edits.push({ command: 'writeAudioClip', params: { trackId, asset, assetId, mode: insertMode,
+          startBar: bar, beat: 1 + (tick - m.tick) / m.beatTicks, durationTicks: duration,
+          audioOffsetSec: s.startSec, fadeInSec: 0.002, fadeOutSec: 0.004 } });
+      }
+    }
+    if (sampler) {
+      edits.push({ command: 'configureSampler', params: { trackId, zones, assets: { [assetId]: asset } } });
+      if (writeMidiPattern && notes.length) edits.push({ command: 'writeClipNotes',
+        params: { trackId, startBar, endBar: lastBar, mode: insertMode, notes } });
+    } else if (!edits.some(e => e.command === 'writeAudioClip')) throw new Error('No slices within arrangement');
+    if (this.#session !== session || !isDeepStrictEqual(doc, session.getProject())) throw new Error('Project changed during slice');
+    session.applyBatch(edits);
+    if (asset.uri.startsWith('muse-asset://')) this.#assetPaths.set(asset.uri, file);
+    return { ...report, trackId, assetId };
+  }
 
   async writeAudioClip({ path, ...params }) {
     if (!path) return this.#session.writeAudioClip(params);

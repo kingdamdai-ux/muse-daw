@@ -239,3 +239,7 @@ Web / Hybrid の `track_bounce` に sourceId と任意の startBar / endBar を�
 ### M12-5 — Luminous Cathedral
 
 Windows x64 の Release ホストと Surge XT 1.3.4（Effects 込み）を用意し、MUSE_SURGE_ROOT を設定して `npm run demo:cathedral -- .tmp/Luminous-Cathedral` を実行します。未作成の出力先に36小節のプロジェクト、素材、Musepack、WAV、FLAC、MIDI、トラック別・バス別ステム、解析 JSON を生成します。ブラウザーでは Musepack 内の素材をメモリー上で解決し、プロジェクトを切り替えると解放します。
+
+### M13-1 — スライス
+
+Web / Hybrid の `audio_slice` は WAV / FLAC の path または登録済み assetId を受け取ります。dryRun で検出位置とレベルを確認し、mode に transients または grid（sourceBpm、sliceBeats）を指定します。target は sampler（既定、endSec 付きゾーンと MIDI）または timeline です。素材を共有し、配置全体を1回で取り消せます。
