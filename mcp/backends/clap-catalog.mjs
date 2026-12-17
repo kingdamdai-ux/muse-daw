@@ -78,6 +78,8 @@ export class ClapPatchResolver extends PatchResolver {
       const validPatch = patchId === referencePatch ? kind === 'instrument' && preset === undefined && pluginId !== surgeId :
         validPatchId(patchId) && ((pluginId !== surgeId && preset === undefined) || validFile(preset, '.fxp')) &&
         [name, category].every(value => typeof value === 'string' && value.trim() && !/[\\/:\x00-\x1f]/.test(value));
+      if (entry.synthParameters !== undefined && (!Array.isArray(entry.synthParameters) ||
+          !entry.synthParameters.every(name => typeof name === 'string' && name))) throw new Error('Invalid synth parameter map');
       if (!validKind || !validPatch || !validParameters(entry.parameters, kind) || !validFile(entry, '.clap') ||
           typeof pluginId !== 'string' || !pluginId.trim() || pluginId.includes('\0')) {
         throw new Error('Invalid CLAP patch map entry');
@@ -154,6 +156,13 @@ export class ClapPatchResolver extends PatchResolver {
     if (plan.version >= 3) {
       const presets = new Map();
       for (const [index, entry] of tracks.entries()) {
+        const track = plan.tracks[index];
+        if (plan.version === 9 && entry.synthParameters) {
+          const allowed = new Set(entry.synthParameters);
+          for (const key of [...Object.keys(track.params ?? {}), ...(track.paramEvents ?? []).map(e => e.name)]) {
+            if (!allowed.has(key)) throw new Error('Unknown or ambiguous synth parameter: ' + key);
+          }
+        }
         if (!entry.preset) continue;
         if (!presets.has(entry)) presets.set(entry, await verify(entry.preset, 'preset'));
         plan.tracks[index].preset = presets.get(entry);

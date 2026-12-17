@@ -37,13 +37,15 @@ struct Voice {
     int16_t key;
     double level, step;
     uint64_t age;
+    double phase = 0, pan = 0.5, brightness = 0, pressure = 0;
+    bool gliding = false;
 };
 
 struct Sine {
     std::array<Voice, 256> voices{};
     size_t count = 0;
     double rate = 0;
-    std::array<double, 2> macros{};
+    std::array<double, 3> macros{};
 
     void parameter(const clap_event_header_t *e) {
         if (e->size < sizeof(clap_event_param_value_t)) return;
@@ -86,11 +88,18 @@ struct Sine {
                 if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_NOTE_EXPRESSION &&
                     e->size >= sizeof(clap_event_note_expression_t)) {
                     const auto &tuning = *reinterpret_cast<const clap_event_note_expression_t *>(e);
-                    if (tuning.expression_id != CLAP_NOTE_EXPRESSION_TUNING) continue;
                     for (size_t i = 0; i < s.count; ++i) {
                         auto &v = s.voices[i];
-                        if (v.id == tuning.note_id && v.key == tuning.key)
-                            v.step = 6.283185307179586 * 440 * std::exp2((v.key - 69 + tuning.value) / 12) / s.rate;
+                        if (v.id != tuning.note_id || v.key != tuning.key) continue;
+                        switch (tuning.expression_id) {
+                            case CLAP_NOTE_EXPRESSION_TUNING:
+                                v.gliding = v.age > 0;
+                                v.step = 6.283185307179586 * 440 * std::exp2((v.key - 69 + tuning.value) / 12) / s.rate;
+                                break;
+                            case CLAP_NOTE_EXPRESSION_PAN: v.pan = tuning.value; break;
+                            case CLAP_NOTE_EXPRESSION_PRESSURE: v.pressure = tuning.value; break;
+                            case CLAP_NOTE_EXPRESSION_BRIGHTNESS: v.brightness = tuning.value; break;
+                        }
                     }
                     continue;
                 }
@@ -100,16 +109,25 @@ struct Sine {
                 if (e->size < sizeof(clap_event_note_t) ||
                     !s.event(*reinterpret_cast<const clap_event_note_t *>(e))) return CLAP_PROCESS_ERROR;
             }
-            double sample = 0;
+            double left = 0, right = 0;
             for (size_t i = 0; i < s.count; ++i) {
                 auto &v = s.voices[i];
-                const auto phase = v.step * static_cast<double>(v.age++);
+                // Preserve exact fixed-pitch samples until tuning changes mid-note.
+                const auto phase = v.gliding ? v.phase : v.step * static_cast<double>(v.age);
+                ++v.age;
+                v.phase = phase + v.step;
                 double wave = std::cos(phase);
                 if (s.macros[0]) wave += s.macros[0] * 0.5 * std::cos(3 * phase);
                 if (s.macros[1]) wave *= 1 - 0.5 * s.macros[1] * (1 - std::cos(phase / 64));
-                sample += v.level * wave;
+                if (s.macros[2]) wave += 0.4 * s.macros[2] * std::cos(2 * phase);
+                if (v.brightness) wave += 0.35 * v.brightness * std::cos(4 * phase);
+                const double sample = v.level * wave * (1 + 0.5 * v.pressure);
+                const double angle = v.pan * 1.5707963267948966;
+                left += sample * (v.pan == 0.5 ? 1 : v.pan == 1 ? 0 : std::sqrt(2.) * std::cos(angle));
+                right += sample * (v.pan == 0.5 ? 1 : v.pan == 0 ? 0 : std::sqrt(2.) * std::sin(angle));
             }
-            out[0][frame] = out[1][frame] = static_cast<float>(sample);
+            out[0][frame] = static_cast<float>(left);
+            out[1][frame] = static_cast<float>(right);
         }
         return next == n ? CLAP_PROCESS_CONTINUE : CLAP_PROCESS_ERROR;
     }
@@ -123,28 +141,29 @@ struct Sine {
             }
         };
         static const clap_plugin_params_t params = {
-            [](const clap_plugin_t *) -> uint32_t { return 2; },
+            [](const clap_plugin_t *) -> uint32_t { return 3; },
             [](const clap_plugin_t *, uint32_t i, clap_param_info_t *info) {
-                if (i >= 2) return false;
+                if (i >= 3) return false;
                 *info = {};
                 info->id = i;
                 info->flags = CLAP_PARAM_IS_AUTOMATABLE;
                 info->max_value = 1;
-                std::strcpy(info->name, i ? "Macro 2" : "Macro 1");
+                if (i == 2) std::strcpy(info->module, "Tone");
+                std::strcpy(info->name, i == 2 ? "HarmonicTilt" : i ? "Macro 2" : "Macro 1");
                 return true;
             },
             [](const clap_plugin_t *p, clap_id i, double *value) {
-                if (i >= 2) return false;
+                if (i >= 3) return false;
                 *value = get(p).macros[i];
                 return true;
             },
             [](const clap_plugin_t *, clap_id i, double value, char *text, uint32_t size) {
-                return i < 2 && std::snprintf(text, size, "%.4f", value) < static_cast<int>(size);
+                return i < 3 && std::snprintf(text, size, "%.4f", value) < static_cast<int>(size);
             },
             [](const clap_plugin_t *, clap_id i, const char *text, double *value) {
                 char *end;
                 *value = std::strtod(text, &end);
-                return i < 2 && end != text && !*end && *value >= 0 && *value <= 1;
+                return i < 3 && end != text && !*end && *value >= 0 && *value <= 1;
             },
             [](const clap_plugin_t *p, const clap_input_events_t *in, const clap_output_events_t *) {
                 for (uint32_t i = 0; i < in->size(in); ++i) {

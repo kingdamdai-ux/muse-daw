@@ -588,3 +588,30 @@ test('v8 SidechainDuck follows port 1 exactly across block boundaries', async t 
   const pcm = (await readFile(outputPath)).subarray(44);
   for (let f = 400; f < 1300; f++) assert.ok(Math.abs(sample(pcm, f) - (f >= 511 && f < 1025 ? 1000000 : 2000000)) < 3);
 });
+
+test('v9 separates a gliding fifth and automates Tone/HarmonicTilt', async t => {
+  const { clip, request, dir } = await fixture(t);
+  const backend = new ClapBackend({ mapPath: join(dir, 'muse-daw', 'native-patch-map.json') });
+  t.after(() => backend.dispose());
+  const track = request.project.tracks[0];
+  clip.notes = [{ pitch: 60, velocity: 100, tick: 0, duration: 1920, pan: -1 },
+    { pitch: 67, velocity: 100, tick: 0, duration: 1920, pan: 1, glideCents: 1200, brightness: 0.1, pressure: 0.2 }];
+  track.instrument.params = { 'synth:HarmonicTilt': 0 };
+  track.automation = { 'synth:Tone/HarmonicTilt': { points: [{ tick: 960, value: 1 }] } };
+  await backend.renderExport(request);
+  const pcm = (await readFile(request.outputPath)).subarray(44);
+  function hz(start, channel){
+    const crossings = [];
+    const read = i => pcm.readIntLE(i * 6 + channel * 3, 3);
+    for (let i = start; i < start + 4799; i++) if (read(i) < 0 && read(i + 1) >= 0) crossings.push(i);
+    return 48000 * (crossings.length - 1) / (crossings.at(-1) - crossings[0]);
+  }
+  for (const start of [0, 43200]) assert.ok(Math.abs(hz(start, 0) - 261.63) < 0.2, String(hz(start, 0)));
+  assert.ok(hz(0, 1) < 420 && hz(43200, 1) > 740);
+  function tilt(start){
+    let sum = 0;
+    for (let i = start; i < start + 20000; i++) sum += sample(pcm, i) / 8388608 * Math.cos(4 * Math.PI * 261.625565 * i / 48000);
+    return sum / 10000;
+  }
+  assert.ok(Math.abs(tilt(0)) < 0.005 && tilt(24000) > 0.1);
+});

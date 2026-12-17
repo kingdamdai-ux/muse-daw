@@ -504,3 +504,26 @@ test('Surge XT Effects.clap processes both CLAP and audio stems in HybridBackend
     assert.deepEqual(store.session.getProject(), doc);
   });
 });
+
+test('v9 Surge expression and named synth lanes participate in dry stem caching', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'muse-v9-'));
+  const backend = new HybridBackend({ mapPath: await registerSurge(dir) });
+  t.after(async () => { await backend.dispose(); await rm(dir, { recursive: true, force: true }); });
+  const project = createEmptyProjectV2({ totalBars: 1 });
+  const key = 'synth:Global Volume';
+  project.tracks = [{ id: 'pad', name: 'Pad', kind: 'instrument', instrument: { patchId: 'synth-pad', params: { [key]: 0.7 } },
+    channel: { gainDb: -6, pan: 0, mute: false, solo: false },
+    automation: { [key]: { points: [{ tick: 0, value: 0.7, interp: 'linear' }, { tick: 960, value: 0.8 }] } },
+    clips: [{ id: 'chord', startTick: 0, durationTicks: 3840, notes: [
+      { tick: 0, pitch: 60, velocity: 100, duration: 1920, pan: -1 },
+      { tick: 0, pitch: 67, velocity: 100, duration: 1920, pan: 1, glideCents: 700, brightness: 0.7, pressure: 0.6 }] }] }];
+  const run = () => backend.analyzeMix({ project, startBar: 1, endBar: 1 });
+  assert.ok(Number.isFinite((await run()).master.integratedLufs));
+  await run();
+  assert.equal(backend.cacheStats().hostRuns, 1);
+  project.tracks[0].automation[key].points[1].value = 0.5;
+  await run();
+  project.tracks[0].clips[0].notes[1].glideCents = 300;
+  await run();
+  assert.equal(backend.cacheStats().hostRuns, 3);
+});

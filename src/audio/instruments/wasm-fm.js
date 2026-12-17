@@ -36,7 +36,7 @@ export function createWasmFmPatch(module, params) {
       const frameAt = time => Math.round(time * context.sampleRate);
       function connect(destination, controls, options, notify) {
         const node = new AudioWorkletNode(context, 'muse-wasm-fm', {
-          numberOfInputs: 0, outputChannelCount: [1],
+          numberOfInputs: 0, outputChannelCount: [options.live || options.notes.some(n => n.expression?.pan) ? 2 : 1],
           processorOptions: { module, ratio, modulationIndex, ...options },
         });
         node.onprocessorerror = () => notify?.(new Error('The WASM FM audio processor stopped'));
@@ -47,10 +47,11 @@ export function createWasmFmPatch(module, params) {
         return node;
       }
       let nextVoiceId = 0;
-      function schedule(destination, midi, time, duration, velocity, controls, detuneCents = 0) {
+      function schedule(destination, midi, time, duration, velocity, controls, detuneCents = 0, _articulation, expression) {
         const start = frameAt(time);
         const gate = duration === null && !offline ? null : Math.max(1, frameAt(duration ?? 0.5));
         const note = {
+          ...(expression && { expression }),
           start, end: gate === null ? Infinity : start + gate + release,
           attack: gate === null ? attack : Math.min(gate, attack), release,
           phase: 0, increment: midiFreq(midi + detuneCents / 100) / context.sampleRate, level: 0.18 * velocity / 127,
@@ -65,7 +66,7 @@ export function createWasmFmPatch(module, params) {
         }
         const { port } = destinations.get(destination).node;
         const voiceId = gate === null ? nextVoiceId++ : null;
-        port.postMessage({ type: 'noteOn', voiceId, startFrame: start, gateFrames: gate,
+        port.postMessage({ type: 'noteOn', ...(expression && { expression }), voiceId, startFrame: start, gateFrames: gate,
           attack: note.attack, release, increment: note.increment, level: note.level });
         if (gate !== null) return;
         let released = false;

@@ -1298,3 +1298,31 @@ test('browser opens a standalone Musepack, plays both audio sources and preserve
   assert.doesNotMatch(JSON.stringify(saved), /blob:|base64|file:/i);
   assert.deepEqual(errors, []);
 });
+
+test('Route A measures independent note pan and glide on synth, FM and SFZ', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2();
+  for (const patchId of ['basic-sine', 'wasm-fm-keys', 'sfz-grand-piano']) {
+    project.tracks = [{ id: 'a', name: 'Note', kind: 'instrument', instrument: { patchId },
+      channel: { gainDb: -6, pan: 0, mute: false, solo: false },
+      clips: [{ id: 'clip', startTick: 0, durationTicks: 3840,
+        notes: [{ tick: 0, duration: 1920, pitch: 60, velocity: 112, glideCents: 1200, pan: 1, brightness: 0.5, pressure: 0.2 }] }] }];
+    const stats = await page.evaluate(async project => {
+      const { master: { buffer } } = await window.__MUSE_HEADLESS__.renderProject({ project });
+      const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+      const count = start => {
+        let n = 0;
+        for (let i = start; i < start + 6400; i++) if (right[i] < 0 && right[i + 1] >= 0) n++;
+        return n;
+      };
+      return [left.some(x => Math.abs(x) > 0.00001), count(4000), count(39000)];
+    }, project);
+    assert.ok(!stats[0] && stats[1] > 0 && stats[2] > stats[1] * 1.3, patchId + ' ' + stats);
+  }
+});

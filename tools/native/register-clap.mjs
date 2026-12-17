@@ -10,7 +10,7 @@ const host = fileURLToPath(new URL('build/Release/muse-clap-host.exe', import.me
 
 export function inspectPlugin(pluginPath, pluginId, presetPath) {
   return new Promise((resolve, reject) => {
-    const child = execFile(host, ['--inspect-plugin'], { windowsHide: true, timeout: 30000 }, (error, stdout) => {
+    const child = execFile(host, ['--inspect-plugin'], { windowsHide: true, maxBuffer: 8 * 1024 ** 2, timeout: 30000 }, (error, stdout) => {
       if (error) return reject(error);
       try { resolve(JSON.parse(stdout)); } catch (cause) { reject(cause); }
     });
@@ -33,6 +33,12 @@ export async function parametersFor(plugin, kind = plugin.kind) {
     }));
   }
   if (!info.compatible || !info.stereoOutput || !info.clapInput) throw new Error('Unsupported CLAP audio or note ports');
+  const names = new Map();
+  for (const { name, module } of info.params ?? []) {
+    const group = module?.replace(/^\/+|\/+$/g, '');
+    for (const key of group ? [name, group + '/' + name] : [name]) names.set(key, (names.get(key) ?? 0) + 1);
+  }
+  plugin.synthParameters = [...names].filter(([key, count]) => key && count === 1).map(([key]) => key);
   return Object.fromEntries(info.macros.filter(m => m.assigned).map(m =>
     [m.key, { min: 0, max: 1, default: m.default, label: m.label }]));
 }

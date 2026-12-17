@@ -8,7 +8,7 @@ export function stemKey(host, plugin, plan, track) {
   return createHash('sha256').update(JSON.stringify({
     protocolVersion: plan.version, host, pluginSha256: plugin.sha256, pluginId: plugin.pluginId,
     presetSha256: track.preset?.sha256, sampleRate: plan.sampleRate, blockSize: plan.blockSize,
-    frames: plan.frames, tempoSegments: plan.tempoSegments, events: track.events,
+    frames: plan.frames, tempoSegments: plan.tempoSegments, events: track.events, params: track.params, paramEvents: track.paramEvents,
   })).digest('hex');
 }
 

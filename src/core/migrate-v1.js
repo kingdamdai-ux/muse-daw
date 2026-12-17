@@ -86,7 +86,7 @@ function toNotes(track, scale){
   return notes.map(([key, velocity]) => {
     const [pitch, tick] = key.split(':').map(Number);
     return note(key, tick * scale, track.noteLengths?.[key] ?? TICKS_PER_STEP, pitch, velocity,
-      { ...(track.noteArticulations?.[key] !== undefined && { articulation: track.noteArticulations[key] }),
+      { ...track.noteExpressions?.[key], ...(track.noteArticulations?.[key] !== undefined && { articulation: track.noteArticulations[key] }),
         ...(track.noteDetunes?.[key] !== undefined && { detuneCents: track.noteDetunes[key] }),
         ...(track.noteProbabilities?.[key] !== undefined && { probability: track.noteProbabilities[key] }) });
   });
@@ -475,6 +475,16 @@ function legacyInstrument(instrument, type){
   return properties;
 }
 
+function expressionFields(events){
+  const noteExpressions = {};
+  for (const [key, note] of Object.entries(events)){
+    for (const field of ['pan', 'glideCents', 'brightness', 'pressure']){
+      if (note[field] !== undefined) (noteExpressions[key] ??= {})[field] = note[field];
+    }
+  }
+  return Object.keys(noteExpressions).length ? { noteExpressions } : {};
+}
+
 function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset){
   const type = legacyType(track);
   const instrument = { ...track.instrument };
@@ -526,6 +536,7 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
   const events = Object.fromEntries(notes.map(note => [`${note.pitch}:${note.tick}`, note]));
   return {
     ...result, ...macros, ...legacyInstrument(instrument, type), notes: Object.keys(events),
+    ...expressionFields(events),
     velocities: Object.fromEntries(Object.entries(events).map(([key, note]) => [key, note.velocity])),
     ...(notes.some(note => note.probability !== undefined) && { noteProbabilities: Object.fromEntries(
       Object.entries(events).filter(([, n]) => n.probability !== undefined).map(([k, n]) => [k, n.probability])) }),

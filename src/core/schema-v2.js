@@ -118,15 +118,20 @@ export function validateProjectV2(doc){
           zone.loopEndSec > asset.durationSec)) throw new RangeError('Sampler zone exceeds audio duration');
     }
     const check = (key, value) => {
+      if (key.startsWith('synth:')){
+        if (!key.slice(6).trim() || /[\\\x00-\x1f]|^\/|^[a-z]:\/|\.clap\b|^data:/i.test(key.slice(6)) ||
+            !Number.isFinite(value) || value < 0 || value > 1) throw new RangeError('Invalid synth parameter or value');
+        return;
+      }
       if (!/^macro[1-8]$/.test(key) || !Number.isFinite(value) || value < 0 || value > 1){
         throw new RangeError('Expected macro1..macro8 in range 0..1');
       }
     };
     for (const [key, value] of Object.entries(track.instrument.params ?? {})){
-      if (/^macro\d+$/.test(key)) check(key, value);
+      if (key.startsWith('synth:') || /^macro\d+$/.test(key)) check(key, value);
     }
     for (const [key, lane] of Object.entries(track.automation ?? {})){
-      if (/^macro\d+$/.test(key)) for (const point of lane.points) check(key, point.value);
+      if (key.startsWith('synth:') || /^macro\d+$/.test(key)) for (const point of lane.points) check(key, point.value);
     }
   }
   for (const target of [...doc.tracks, ...doc.buses ?? [], doc.master]){

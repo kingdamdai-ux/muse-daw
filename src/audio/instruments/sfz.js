@@ -92,10 +92,14 @@ function isLooped(region) {
   return region.loop_mode === 'loop_continuous' || region.loop_mode === 'loop_sustain';
 }
 
-function playRegion(context, destination, region, midi, time, duration, velocity, controls, pieceMix = null) {
+function playRegion(context, destination, region, midi, time, duration, velocity, controls, pieceMix = null, expression = {}) {
   const source = context.createBufferSource();
   source.buffer = region.buffer;
   source.playbackRate.value = 2 ** ((midi - region.pitch_keycenter + (region.tune ?? 0) / 100) / 12);
+  if (expression.glideCents && duration) {
+    source.detune.setValueAtTime(0, time);
+    source.detune.linearRampToValueAtTime(expression.glideCents, time + duration);
+  }
   const loop = isLooped(region) && region.trigger !== 'release';
   const offset = region.offset === undefined ? 0 : region.offset / source.buffer.sampleRate;
   if (loop) {
@@ -106,7 +110,8 @@ function playRegion(context, destination, region, midi, time, duration, velocity
   const gain = context.createGain();
   const tracking = (region.amp_veltrack ?? 100) / 100;
   const pieceGainDb = pieceMix?.gainDb ?? 0;
-  const level = ((1 - tracking) + tracking * (velocity / 127)) * 10 ** (((region.volume ?? 0) + pieceGainDb) / 20);
+  const level = ((1 - tracking) + tracking * (velocity / 127)) * 10 ** (((region.volume ?? 0) + pieceGainDb) / 20) *
+    (1 + (expression.pressure ?? 0) * 0.5) * (0.5 + (expression.brightness ?? 0.5));
   const attack = region.ampeg_attack ?? 0;
   const oneShot = region.loop_mode === 'one_shot' || region.trigger === 'release';
   let releaseStart = !oneShot && duration !== null ? time + duration : Infinity;
@@ -132,7 +137,7 @@ function playRegion(context, destination, region, midi, time, duration, velocity
       controls.mod.disconnect(source.detune);
     }, { once: true });
   }
-  const piecePan = pieceMix?.pan ?? region.pan ?? 0;
+  const piecePan = Math.max(-1, Math.min(1, (pieceMix?.pan ?? region.pan ?? 0) + (expression.pan ?? 0)));
   if (piecePan !== 0 && typeof context.createStereoPanner === 'function') {
     const panner = context.createStereoPanner();
     panner.pan.value = piecePan;
@@ -214,7 +219,7 @@ export function createSfzPatch(regions) {
           return positions.get(key) === (region.seq_position ?? 1);
         });
       }
-      return (destination, midi, time, duration, velocity, controls, detuneCents = 0, articulation) => {
+      return (destination, midi, time, duration, velocity, controls, detuneCents = 0, articulation, expression) => {
         const pieceMix = pitchMix?.get(midi) ?? null;
         voices = voices.filter(({ voice }) => voice.end > time);
         const attacks = select(midi, velocity, 'attack', articulation);
@@ -226,13 +231,13 @@ export function createSfzPatch(regions) {
         });
         const sustained = [];
         for (const region of attacks) {
-          const voice = playRegion(context, destination, region, midi + detuneCents / 100, time, duration, velocity, controls, pieceMix);
+          const voice = playRegion(context, destination, region, midi + detuneCents / 100, time, duration, velocity, controls, pieceMix, expression);
           if (voice.noteOff) sustained.push(voice);
           if (region.off_by !== undefined) voices.push({ offBy: region.off_by, voice });
         }
         function playReleases(when) {
           for (const region of select(midi, velocity, 'release', articulation)) {
-            playRegion(context, destination, region, midi + detuneCents / 100, when, null, velocity, controls, pieceMix);
+            playRegion(context, destination, region, midi + detuneCents / 100, when, null, velocity, controls, pieceMix, expression);
           }
         }
         if (attacks.length && duration !== null) playReleases(time + duration);

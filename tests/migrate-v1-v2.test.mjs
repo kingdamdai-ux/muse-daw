@@ -264,3 +264,13 @@ test('round-trips M/S EQ band channels and validates strict master.multiband sch
   ] };
   assert.throws(() => validateProjectV2(badRatio), /ratio/);
 });
+
+test('voice expression preserves zeroes and independent simultaneous notes through V1', () => {
+  const doc = createEmptyProjectV2();
+  const notes = [-1, 1].map((pan, i) => ({ tick: 0, duration: 960, velocity: 100, pitch: 60 + i * 7,
+    pan, glideCents: i * 1200, pressure: 0, brightness: 0.4 }));
+  doc.tracks = [{ id: 'a', name: 'A', kind: 'instrument', instrument: { patchId: 'basic-sine' },
+    channel: { gainDb: 0, pan: 0, mute: false, solo: false }, clips: [{ id: 'c', startTick: 0, durationTicks: 3840, notes }] }];
+  const round = migrateV1ToV2(migrateV2ToV1(doc));
+  assert.deepEqual(round.tracks[0].clips[0].notes.map(({ id, ...event }) => event), notes);
+});

@@ -440,7 +440,14 @@ function playDrum(c, dest, voice, tone, t, velocity){
  * @param {typeof QUALITY_DEFAULTS & typeof UNISON_DEFAULTS} quality
  * @param {WindTone} [tone]
  */
-function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality, tone, midiControls, instrumentTone, synthReleaseMs){
+function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity, attack, quality, tone, midiControls, instrumentTone, synthReleaseMs, expression){
+  if (expression?.pan) {
+    const panner = c.createStereoPanner();
+    panner.pan.value = expression.pan;
+    panner.connect(dest);
+    dest = panner;
+  }
+  if (expression?.brightness !== undefined) cutoff *= 2 ** ((expression.brightness - 0.5) * 2);
   var instrument = instrumentTone && INSTRUMENT_PRESETS[instrumentTone.preset];
   var level = velocity / DEFAULT_VELOCITY;
   var f = c.createBiquadFilter(), g = c.createGain();
@@ -476,6 +483,10 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
       oscillator.setPeriodicWave(instrumentWave(c, instrumentTone.preset, frequency));
     } else if (quality.oversample !== 'none' && wave !== 'sine'){
       oscillator.setPeriodicWave(synthWave(c, wave, frequency, quality.oversample));
+    }
+    if (expression?.glideCents && dur) {
+      oscillator.detune.setValueAtTime(0, t);
+      oscillator.detune.linearRampToValueAtTime(expression.glideCents, t + dur);
     }
     vibratoGain?.connect(oscillator.detune);
     midiControls?.pitch.connect(oscillator.detune);
@@ -537,7 +548,7 @@ function playSynth(c, dest, midi, t, dur, waveform, cutoff, resonance, velocity,
   var d = dur === null ? 0.12 : Math.min(0.12, dur * 0.5), peak = 0.5;
   if (tone && dur !== null) d = Math.min(d, (dur - attack) * 0.9);
   else if (dur !== null && attack > 0.008) d = Math.min(d, Math.max(0, dur - 0.03 - attack));
-  var sustain = peak * (tone ? 0.78 : 0.45) * level;
+  var sustain = peak * (tone ? 0.78 : 0.45) * level * (1 + 0.5 * (expression?.pressure ?? 0));
   var release = (synthReleaseMs ?? (instrument ? instrumentTone.release : tone ? 75 : 50)) / 1000;
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(peak * level, t + attack);
@@ -613,8 +624,9 @@ function activePlugin(project, definitions, id){
 }
 
 function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_VELOCITY, dest = g.inputs.get(track).gain, gateSample = false, detuneCents = 0, articulation, position){
+  const expression = track.noteExpressions?.[midi + ':' + position];
   const instrumentPlayer = g.instrumentPlayers.get(track);
-  if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity, g.midiControls(track), detuneCents, articulation);
+  if (instrumentPlayer) return instrumentPlayer(dest, midi, time, duration, velocity, g.midiControls(track), detuneCents, articulation, expression);
   var plugin = g.getPlugin(track.pluginInstrument);
   if (plugin){
     try { return playPluginVoice(c, plugin, dest, midi, time, duration, velocity); }
@@ -644,7 +656,7 @@ function playPitchedNote(c, g, track, midi, time, duration, velocity = DEFAULT_V
   if (duration !== null) attack = Math.min(attack, duration * 0.8);
   return playSynth(c, dest, midi + detuneCents / 100, time, duration,
                    bass ? 'triangle' : track.waveform, cutoff, tone?.resonance ?? (bass ? 0.7 : 4),
-                   velocity, attack, track.quality, tone, g.midiControls(track), instrumentTone, synthReleaseMs);
+                   velocity, attack, track.quality, tone, g.midiControls(track), instrumentTone, synthReleaseMs, expression);
 }
 
 function stereoMeter(c, source){
@@ -1719,6 +1731,7 @@ function restoreProjectTracks(p, steps){
       if (saved.routeInserts) track.routeInserts = structuredClone(saved.routeInserts);
       if (saved.noteArticulations) track.noteArticulations = { ...saved.noteArticulations };
       if (saved.routeArticulation !== undefined) track.routeArticulation = saved.routeArticulation;
+      if (saved.noteExpressions) track.noteExpressions = saved.noteExpressions;
       if (saved.noteDetunes) track.noteDetunes = { ...saved.noteDetunes };
       if (saved.noteLengths) track.noteLengths = { ...saved.noteLengths };
       if (track.type === 'sampler') track.keymap = saved.keymap;

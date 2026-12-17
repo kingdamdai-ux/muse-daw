@@ -45,8 +45,11 @@ export async function surgePatches(root = process.env.MUSE_SURGE_ROOT) {
       ...plugin, pluginId: 'org.surge-synth-team.surge-xt', category, name: file.split('/')[1],
       preset: await verified(join(dir, 'SurgeXTData', 'patches_factory', file + '.fxp'), hash),
     };
-    if (!metadata.has(hash)) metadata.set(hash, await parametersFor(patches[id]));
-    patches[id].parameters = structuredClone(metadata.get(hash));
+    if (!metadata.has(hash)) {
+      const parameters = await parametersFor(patches[id]);
+      metadata.set(hash, { parameters, synthParameters: patches[id].synthParameters });
+    }
+    Object.assign(patches[id], structuredClone(metadata.get(hash)));
   }
   return patches;
 }

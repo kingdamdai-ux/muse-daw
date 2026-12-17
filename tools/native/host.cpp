@@ -30,7 +30,7 @@ double number(const Json &value, double low, double high) {
 
 std::string textField(const Json &value);
 
-TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = false, bool v5 = false) {
+TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = false, bool v5 = false, bool v9 = false) {
     TrackPlan plan{number(j.at("trackGainDb"), -120, 24), 0, true, {}, {}, {}, false, {}, {}};
     if (!legacy) {
         plan.pan = number(j.at("pan"), -1, 1);
@@ -38,6 +38,21 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = fals
         if (j.contains("stemPath")) {
             plan.stemPath = textField(j.at("stemPath"));
             require(std::filesystem::u8path(plan.stemPath).is_absolute(), "Expected absolute stem path");
+        }
+    }
+    if (v9 && j.contains("params")) {
+        require(j.at("params").is_object(), "Expected synth params object");
+        for (const auto &[key, val] : j.at("params").items())
+            plan.paramSettings.push_back({key, number(val, 0, 1)});
+    }
+    if (v9 && j.contains("paramEvents")) {
+        require(j.at("paramEvents").is_array(), "Expected synth parameter events");
+        uint32_t previous = 0;
+        for (const auto &event : j.at("paramEvents")) {
+            const auto frame = integer(event.at("frame"), frames);
+            require(frame >= previous, "Unordered synth events");
+            plan.paramSettings.push_back({textField(event.at("name")), number(event.at("value"), 0, 1), frame});
+            previous = frame;
         }
     }
     require(j.at("events").is_array(), "Expected events array");
@@ -49,12 +64,30 @@ TrackPlan parseTrack(const Json &j, uint32_t frames, bool legacy, bool v4 = fals
         const bool cc = v4 && item.at("type") == "cc";
         const bool midi = cc || (v4 && item.at("type") == "pitch");
         const bool param = v5 && item.at("type") == "param";
-        require(on || item.at("type") == "off" || midi || param, "Unknown note event");
+        const bool expr = v9 && item.at("type") == "expr";
+        require(expr || on || item.at("type") == "off" || midi || param, "Unknown note event");
         if (!plan.events.empty()) {
             const auto &last = plan.events.back().header();
-            require(frame > last.time || (frame == last.time && (on || last.type == CLAP_EVENT_NOTE_OFF ||
+            require(frame > last.time || (frame == last.time && (expr || (on && (!v9 || last.type != CLAP_EVENT_NOTE_EXPRESSION)) || last.type == CLAP_EVENT_NOTE_OFF ||
                     ((midi || param) && (last.type == CLAP_EVENT_MIDI || last.type == CLAP_EVENT_PARAM_VALUE)))),
                     "Invalid event order");
+        }
+        if (expr) {
+            clap_event_note_expression_t msg{};
+            msg.header = {sizeof(msg), frame, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0};
+            msg.note_id = static_cast<int32_t>(integer(item.at("noteId"), INT32_MAX));
+            msg.key = static_cast<int16_t>(integer(item.at("key"), 127));
+            const auto it = active.find(msg.note_id);
+            require(it != active.end() && it->second == msg.key, "Inactive expression note");
+            const auto name = textField(item.at("expression"));
+            if (name == "tuning") msg.expression_id = CLAP_NOTE_EXPRESSION_TUNING;
+            else if (name == "pan") msg.expression_id = CLAP_NOTE_EXPRESSION_PAN;
+            else if (name == "brightness") msg.expression_id = CLAP_NOTE_EXPRESSION_BRIGHTNESS;
+            else if (name == "pressure") msg.expression_id = CLAP_NOTE_EXPRESSION_PRESSURE;
+            else throw std::runtime_error("Unknown note expression");
+            msg.value = name == "tuning" ? number(item.at("value"), -24, 24) : number(item.at("value"), 0, 1);
+            plan.events.push_back({msg});
+            continue;
         }
         if (param) {
             const auto key = textField(item.at("key"));
@@ -223,7 +256,8 @@ RenderPlan parsePlan(const Json &j) {
         if (version >= 7 && j.contains("tempoSegments")) parseTempo(j, plan);
         return plan;
     }
-    const bool v5 = version == 5;
+    const bool v9 = version == 9;
+    const bool v5 = version == 5 || v9;
     const bool v4 = version == 4 || v5;
     require((version == 1 || version == 2 || version == 3 || v4) && j.at("sampleRate") == sampleRate && j.at("blockSize") == blockSize,
             "Unsupported CLAP render protocol");
@@ -237,7 +271,7 @@ RenderPlan parsePlan(const Json &j) {
         const auto &tracks = j.at("tracks");
         require(tracks.is_array() && !tracks.empty() && tracks.size() <= (v5 ? 32u : 8u),
                 v5 ? "Expected 1 to 32 tracks" : "Expected 1 to 8 tracks");
-        for (const auto &track : tracks) plan.tracks.push_back(parseTrack(track, frames, false, v4, v5));
+        for (const auto &track : tracks) plan.tracks.push_back(parseTrack(track, frames, false, v4, v5, v9));
     }
     if (v4) parseTempo(j, plan);
     return plan;
@@ -358,7 +392,7 @@ int main(int argc, char **argv) {
             presets.push_back(openPreset(request.at("preset"), plan.tracks.front()));
         } else if (request.at("version") == 6 || request.at("version") == 7 || request.at("version") == 8) {
             if (request.contains("preset")) presets.push_back(openPreset(request.at("preset"), plan.tracks.front(), false));
-        } else if (request.at("version") == 4 || request.at("version") == 5) {
+        } else if (request.at("version") == 4 || request.at("version") == 5 || request.at("version") == 9) {
             for (size_t i = 0; i < plan.tracks.size(); ++i) {
                 const auto &track = request.at("tracks").at(i);
                 if (!track.contains("preset")) continue;

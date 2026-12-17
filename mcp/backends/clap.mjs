@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AudioBackendAdapter } from './backend-interface.mjs';
 import { analyzeClapRender } from './clap-analysis.mjs';
-import { prepareClapRender, prepareClapRenderV4, prepareClapRenderV5, selectClapTracks } from './clap-render.mjs';
+import { needsClapV9, prepareClapRender, prepareClapRenderV4, prepareClapRenderV5, selectClapTracks } from './clap-render.mjs';
 import { finishZip, zipEntry } from '../../src/audio/stem-zip.js';
 import { verifyWav } from './clap-wav.mjs';
 import { retainStem, stemKey } from './stem-cache.mjs';
@@ -23,7 +23,7 @@ function exportPlan(request) {
     t.groove?.enabled || project.tracks.some(track => track.swing || track.groove?.enabled) ||
     t.swing || t.tempoMap?.some(p => p.bpm !== 120) || t.timeSignatures?.some(m => m.numerator !== 4 || m.denominator !== 4) ||
     project.tracks.some(track => track.clips.some(clip => Object.values(clip.controllers ?? {}).some(l => l.points.length)));
-  const v5 = project.tracks.length > 8 || project.tracks.some(track =>
+  const v5 = project.tracks.some(needsClapV9) || project.tracks.length > 8 || project.tracks.some(track =>
     track.clips.some(clip => clip.notes?.some(note => note.detuneCents)) ||
     [track.instrument.params, track.automation].some(fields => Object.keys(fields ?? {}).some(k => /^macro[1-8]$/.test(k))));
   if (!extended && !v5) return prepareClapRender({ ...request, bindCatalog: true });

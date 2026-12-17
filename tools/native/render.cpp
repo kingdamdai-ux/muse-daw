@@ -293,7 +293,10 @@ void bindFxParams(Plugin p, const clap_plugin_params_t *params, const std::vecto
     Events initEvents;
     for (const auto &setting : settings) {
         auto it = std::find_if(writable.begin(), writable.end(), [&](const clap_param_info_t &info) {
-            return setting.name == info.name ||
+            std::string module = info.module;
+            while (!module.empty() && module.front() == '/') module.erase(0, 1);
+            while (!module.empty() && module.back() == '/') module.pop_back();
+            return setting.name == info.name || (!module.empty() && setting.name == module + "/" + info.name) ||
                    (info.module[0] && setting.name == std::string(info.module) + "/" + info.name);
         });
         require(it != writable.end(), "Unknown CLAP FX parameter");
@@ -310,6 +313,18 @@ void bindFxParams(Plugin p, const clap_plugin_params_t *params, const std::vecto
         initEvents.push_back({msg});
     }
     events.insert(events.begin(), initEvents.begin(), initEvents.end());
+    auto priority = [](const Event &e) {
+        switch (e.header().type) {
+            case CLAP_EVENT_NOTE_OFF: return 0;
+            case CLAP_EVENT_NOTE_ON: return 2;
+            case CLAP_EVENT_NOTE_EXPRESSION: return 3;
+            default: return 1;
+        }
+    };
+    std::stable_sort(events.begin(), events.end(), [&](const Event &a, const Event &b) {
+        if (a.header().time != b.header().time) return a.header().time < b.header().time;
+        return priority(a) < priority(b);
+    });
 }
 
 std::vector<float> renderTrack(const clap_plugin_factory_t *factory, const std::string &pluginId,
@@ -426,7 +441,7 @@ nlohmann::json inspectPlugin(const clap_plugin_entry_t &entry, const std::string
         }
     }
     Json writableParams = Json::array();
-    if (effectCompatible && params) {
+    if ((compatible || effectCompatible) && params) {
         for (uint32_t i = 0; i < params->count(p); ++i) {
             clap_param_info_t info{};
             if (!params->get_info(p, i, &info) || info.id == CLAP_INVALID_ID ||
