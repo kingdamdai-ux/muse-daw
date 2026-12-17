@@ -20,6 +20,7 @@ function exportPlan(request) {
   const { project, startBar = 1, endBar, format } = request;
   const t = project.transport;
   const extended = t.totalBars > 8 || t.initialBpm !== 120 || t.initialTimeSignature.join('/') !== '4/4' ||
+    t.groove?.enabled || project.tracks.some(track => track.swing || track.groove?.enabled) ||
     t.swing || t.tempoMap?.some(p => p.bpm !== 120) || t.timeSignatures?.some(m => m.numerator !== 4 || m.denominator !== 4) ||
     project.tracks.some(track => track.clips.some(clip => Object.values(clip.controllers ?? {}).some(l => l.points.length)));
   const v5 = project.tracks.length > 8 || project.tracks.some(track =>

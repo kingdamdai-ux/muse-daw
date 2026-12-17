@@ -29,19 +29,24 @@ const point = object({ ...defs.automationLane.properties.points.items.properties
 point.anyOf = [{ required: ['tick'] }, { required: ['bar'] }];
 
 export const editingTools = {
+  arrangement_edit: ['editArrangement', 'Insert, remove or copy bars across the whole arrangement.',
+    object({ action: choice('insert_bars', 'delete_bars', 'duplicate_range'), ...range,
+      barCount: { ...bar, maximum: 128 }, targetBar: bar, repeatCount: { ...bar, maximum: 32 } }, ['action', 'startBar'])],
   arrangement_set_structure: ['setArrangementStructure', 'Set bars, tempo, meter, key, sections, and chords.',
     object({
-      ...fields(transport, 'totalBars', 'initialBpm', 'tempoMap', 'initialTimeSignature', 'timeSignatures'),
+      ...fields(transport, 'swing', 'groove', 'totalBars', 'initialBpm', 'tempoMap', 'initialTimeSignature', 'timeSignatures'),
       ...fields(harmony, 'initialKey', 'modulations', 'chords'),
       sections,
     })],
   track_configure: ['configureTrack', 'Add, update, or remove an instrument, drum, or audio track.',
     object({
-      ...fields(tracks.items, 'name', 'kind', 'role', 'outputBusId', 'instrument'),
+      ...fields(tracks.items, 'swing', 'groove', 'name', 'kind', 'role', 'outputBusId', 'instrument'),
       trackId: string, action: choice('add', 'update', 'remove'),
     }, ['action'])],
   clip_generate: ['generateClipPattern', 'Compose a part from the current chords, keys and meter.',
-    object({ ...clip, mode: choice('merge', 'replace_range'), pattern: choice('chords', 'arpeggio', 'bassline', 'drums'),
+    object({ ...clip, mode: choice('merge', 'replace_range'), pattern: choice('chords', 'arpeggio', 'bassline', 'drums', 'melody', 'countermelody'),
+      seed: { type: 'integer' }, density: { type: 'number', minimum: 0.1, maximum: 1 },
+      contour: choice('arch', 'ascending', 'descending', 'wave'), referenceTrackId: string,
       voicing: choice('close', 'open', 'drop2', 'shell'), rhythm: choice('whole', 'half', 'syncopated', 'offbeat', 'strum'),
       strumTicks: { ...integer, maximum: 120 }, sustainPedal: boolean, registerMidi: { ...integer, minimum: 24, maximum: 96 },
       velocity: note.properties.velocity, articulation: string, direction: choice('up', 'down', 'upDown', 'chordOrder'),

@@ -34,6 +34,7 @@ export const projectV2Rules = {
         initialBpm: { type: "number", minimum: 4, maximum: 1000 },
         initialTimeSignature: { type: "array", prefixItems: [{"type":"integer","minimum":1,"maximum":32},{"type":"integer","enum":[1,2,4,8,16,32]}], minItems: 2, maxItems: 2 },
         totalBars: { type: "integer", minimum: 1, maximum: 4096 },
+        groove: { $ref: "#/$defs/grooveSpec" },
         swing: { type: "number", minimum: 0, maximum: 0.5 },
         tempoMap: {
           type: "array",
@@ -175,6 +176,8 @@ export const projectV2Rules = {
           id: { type: "string", minLength: 1 },
           name: { type: "string", maxLength: 80 },
           kind: { type: "string", enum: ["instrument","drum","audio"] },
+          groove: { $ref: "#/$defs/grooveSpec" },
+          swing: { type: "number", minimum: 0, maximum: 0.5 },
           role: { type: "string" },
           outputBusId: { type: "string" },
           channel: { $ref: "#/$defs/channelStrip" },
@@ -266,6 +269,14 @@ export const projectV2Rules = {
     },
   },
   $defs: {
+    grooveSpec: {
+      type: "object", required: ["enabled", "template", "amountPct"], additionalProperties: false,
+      properties: {
+        enabled: { type: "boolean" },
+        template: { type: "string", enum: ["swing-54", "swing-62", "shuffle"] },
+        amountPct: { type: "number", minimum: 0, maximum: 100 }
+      }
+    },
     eqBand: {
       type: "object",
       required: ["type","freqHz","q","gainDb"],

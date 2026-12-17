@@ -243,3 +243,9 @@ Windows x64 の Release ホストと Surge XT 1.3.4（Effects 込み）を用意
 ### M13-1 — スライス
 
 Web / Hybrid の `audio_slice` は WAV / FLAC の path または登録済み assetId を受け取ります。dryRun で検出位置とレベルを確認し、mode に transients または grid（sourceBpm、sliceBeats）を指定します。target は sampler（既定、endSec 付きゾーンと MIDI）または timeline です。素材を共有し、配置全体を1回で取り消せます。
+
+### M13-2 — 区間編集と旋律
+
+`arrangement_edit` は insert_bars（startBar、barCount）、delete_bars（startBar、endBar）、duplicate_range（startBar、endBar、任意の targetBar と repeatCount）を1回の Undo で扱います。小節番号は1始まりで、endBar を含みます。
+
+`arrangement_set_structure` と `track_configure` の swing、groove（enabled、template、amountPct）は16分グリッドに適用し、トラック指定を優先します。template は swing-54、swing-62、shuffle です。`clip_generate` の melody と countermelody は seed、density、contour を受け取り、対旋律には主旋律の referenceTrackId が必要です。

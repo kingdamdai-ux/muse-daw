@@ -1,3 +1,4 @@
+import { editArrangement } from './arrangement.js';
 import { createEmptyProjectV2, validateProjectV2 } from './schema-v2.js';
 import { midiTimelinePoint, secondsBetweenTicks, tempoAtTick } from './timeline.js';
 
@@ -52,11 +53,11 @@ const inRange = (tick, { start, end }) => tick >= start && tick < end;
 const overlaps = (tick, duration, { start, end }) => tick < end && tick + duration > start;
 
 function setArrangementStructure(project, {
-  totalBars, initialBpm, tempoMap, initialTimeSignature, timeSignatures,
+  totalBars, initialBpm, tempoMap, initialTimeSignature, timeSignatures, swing, groove,
   initialKey, modulations, sections, chords,
 }){
   for (const [target, changes] of [
-    [project.transport, { totalBars, initialBpm, tempoMap, initialTimeSignature, timeSignatures }],
+    [project.transport, { totalBars, initialBpm, tempoMap, initialTimeSignature, timeSignatures, swing, groove }],
     [project.harmony, { initialKey, modulations, chords }],
     [project, { sections }],
   ]){
@@ -66,8 +67,8 @@ function setArrangementStructure(project, {
   }
 }
 
-function configureTrack(project, { action, trackId, name, kind, role, outputBusId, instrument }){
-  const settings = definedFields({ name, kind, role, outputBusId, instrument });
+function configureTrack(project, { action, trackId, name, kind, role, outputBusId, instrument, swing, groove }){
+  const settings = definedFields({ name, kind, role, outputBusId, instrument, swing, groove });
   if (action === 'add'){
     const ids = new Set([...project.tracks, ...(project.buses ?? [])].map(({ id }) => id));
     const id = trackId === undefined ? nextId('track', ids) : trackId;
@@ -471,6 +472,7 @@ function configureSampler(project, { trackId, zones, assets }){
 }
 
 const editors = {
+  editArrangement,
   configureSampler,
   importMidiData, transformClips,
   setArrangementStructure, configureTrack, configureBus, setChannelStrip, setMasterChain,
@@ -510,6 +512,7 @@ export class ProjectSession {
   generateClipPattern(params){ return this.#edit('generateClipPattern', params); }
   transformClips(params){ return this.#edit('transformClips', params); }
 
+  editArrangement(params){ return this.#edit('editArrangement', params); }
   setArrangementStructure(params){ return this.#edit('setArrangementStructure', params); }
   configureSampler(params){ return this.#edit('configureSampler', params); }
   configureTrack(params){ return this.#edit('configureTrack', params); }

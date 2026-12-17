@@ -50,6 +50,7 @@
           "maxItems": 2
         },
         "totalBars": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "groove": { "$ref": "#/$defs/grooveSpec" },
         "swing": { "type": "number", "minimum": 0, "maximum": 0.5 },
         "tempoMap": {
           "type": "array",
@@ -192,6 +193,8 @@
           "id": { "type": "string", "minLength": 1 },
           "name": { "type": "string", "maxLength": 80 },
           "kind": { "type": "string", "enum": ["instrument", "drum", "audio"] },
+          "groove": { "$ref": "#/$defs/grooveSpec" },
+          "swing": { "type": "number", "minimum": 0, "maximum": 0.5 },
           "role": {
             "type": "string",
             "description": "Musical role hint for mixing & AI diagnostics (e.g., kick, sub_bass, rhythm_drums, harmony_keys, pad, lead)."
@@ -286,6 +289,14 @@
     }
   },
   "$defs": {
+    "grooveSpec": {
+      "type": "object", "required": ["enabled", "template", "amountPct"], "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "template": { "type": "string", "enum": ["swing-54", "swing-62", "shuffle"] },
+        "amountPct": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
     "eqBand": {
       "type": "object",
       "required": ["type", "freqHz", "q", "gainDb"],

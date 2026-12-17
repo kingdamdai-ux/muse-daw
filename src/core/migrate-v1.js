@@ -1,3 +1,13 @@
+function timingFields(track, legacy = false){
+  const { groove, swing } = track;
+  const result = swing === undefined ? {} : { swing };
+  if (groove && ['swing-54', 'swing-62', 'shuffle'].includes(groove.template)){
+    result.groove = { enabled: groove.enabled, template: groove.template,
+      [legacy ? 'amount' : 'amountPct']: groove.amountPct ?? groove.amount ?? 100 };
+  }
+  return result;
+}
+
 import {
   CHORD_TYPES, DEFAULT_STEPS, DEFAULT_VELOCITY, DRUM_PITCH, INSTRUMENT_CONTROLS, INSTRUMENT_DEFAULTS, INSTRUMENT_PRESETS, LEGACY_V1_MAX_STEPS, MAX_TRACK_FOLDERS,
   QUALITY_DEFAULTS, TICKS_PER_BAR, TICKS_PER_STEP, TRACK_NAMES, UNISON_DEFAULTS,
@@ -130,7 +140,7 @@ function toTrack(track, index, tracks, assets, scale, durationTicks){
       .map(([key, lane]) => [key, toLane(lane.points ?? lane, scale, lane.interpolation)]));
   }
   return {
-    id, name: track.name ?? TRACK_NAMES[track.type], kind,
+    id, ...timingFields(track), name: track.name ?? TRACK_NAMES[track.type], kind,
     ...(track.folderId !== undefined && { outputBusId: groupId(track.folderId) }),
     channel: toChannel(track, tracks),
     instrument: { patchId, params, ...(track.routeArticulation !== undefined && { articulation: track.routeArticulation }), ...(assetId && { assetId }) },
@@ -186,7 +196,7 @@ function toTransport(project, transport){
     }
   }
   transport.timeSignatures = [...meters.values()].sort((a, b) => a.bar - b.bar);
-  if (project.swing !== undefined) transport.swing = project.swing;
+  Object.assign(transport, timingFields(project));
 }
 
 function toMaster(project, master, scale){
@@ -267,14 +277,14 @@ function legacyQuality(quality){
     width: quality.imager?.widthPct ?? 50 };
 }
 
-function fromTransport({ initialBpm, initialTimeSignature, timeSignatures, tempoMap, swing }, lastTick){
+function fromTransport({ initialBpm, initialTimeSignature, timeSignatures, tempoMap, swing, groove }, lastTick){
   const points = (tempoMap ?? []).filter(point => point.tick < lastTick).sort(sortTicks);
   const lastOffBar = points.findLast(point => point.tick % BAR !== 0)?.tick ?? -1;
   const manual = points.filter(point => point.tick > lastOffBar);
   const midi = points.filter(point => point.tick <= lastOffBar);
   if (midi.length && midi[0].tick !== 0) midi.unshift({ tick: 0, bpm: initialBpm });
   return {
-    bpm: Math.round(initialBpm), ...(swing !== undefined && { swing }),
+    bpm: Math.round(initialBpm), ...timingFields({ swing, groove }, true),
     tempoMap: [...new Map(manual.map(({ tick, bpm, curve }) => [tick,
       { bar: toBar(tick), bpm, curve }])).values()].sort((a, b) => a.bar - b.bar),
     ...(midi.length && { midiTempos: [...new Map(midi.map(({ tick, bpm }) => [tick,
@@ -492,7 +502,7 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
       }
     }
   }
-  const result = { type, name: track.name.slice(0, 80).trim() || TRACK_NAMES[type],
+  const result = { type, ...timingFields(track, true), name: track.name.slice(0, 80).trim() || TRACK_NAMES[type],
     quality: trackQuality(instrument.params ?? {}, type), ...legacyChannel(track.channel, busIds) };
   if (folders.has(track.outputBusId)) result.folderId = folders.get(track.outputBusId);
   if (Object.keys(track.automation ?? {}).some(k => k.startsWith('fx:'))) result.routeInserts = structuredClone(track.channel.inserts);

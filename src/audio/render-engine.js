@@ -1,3 +1,4 @@
+import { applyGrooveOffsetTicks } from '../core/groove.js';
 import { resolveNoteArticulation, sustainedNoteEndTick } from '../core/articulation.js';
 import { interpolatedSample, renderSamplerClip, samplerClipFrames } from './dsp/warp.js';
 import { shouldTriggerNoteProbability } from '../core/probability.js';
@@ -1781,9 +1782,11 @@ function grooveRandom(key, position, salt){
 
 function groovePosition(project, track, key, position, firstTick, endTick, tempoOffset = 0){
   // 16分音符の裏拍に適用し、3連符の位置は維持する。
-  var offset = position % (2 * TICKS_PER_STEP) === TICKS_PER_STEP
-    ? grooveSwing(project, track) * TICKS_PER_STEP : 0;
-  var templateOffset = grooveTemplateOffset(project, track, position);
+  var offset = applyGrooveOffsetTicks(position, { swing: grooveSwing(project, track), ppqn: TICKS_PER_STEP * 4 });
+  var groove = grooveSettings(project, track);
+  var templateOffset = Object.hasOwn(GROOVE_PRESETS, groove.template)
+    ? applyGrooveOffsetTicks(position, { groove, ppqn: TICKS_PER_STEP * 4 })
+    : grooveTemplateOffset(project, track, position);
   var humanize = grooveHumanize(project, track);
   var shifted = position + offset + templateOffset;
   if (!humanize.enabled || !humanize.amount){

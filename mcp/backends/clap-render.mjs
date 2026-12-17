@@ -1,3 +1,4 @@
+import { applyGrooveOffsetTicks } from '../../src/core/groove.js';
 import { resolveNoteArticulation, STANDARD_ARTICULATIONS } from '../../src/core/articulation.js';
 import { shouldTriggerNoteProbability } from '../../src/core/probability.js';
 import { V2_PPQN } from '../../src/core/constants.js';
@@ -48,7 +49,7 @@ function noteEvents(clips, totalTicks, clock, events, trackIndex, defaultArticul
       requireSupport(start + note.duration <= totalTicks, 'notes ending within the song');
       const key = note.pitch;
       if (!shouldTriggerNoteProbability(note.probability, trackIndex, start, key)) continue;
-      const shift = clock && start % 480 === 240 ? clock.swing * 240 : 0;
+      const shift = clock ? applyGrooveOffsetTicks(start, clock) : 0;
       const first = clock ? clock.frame(start + shift) : start * framesPerTick;
       const last = clock ? clock.frame(Math.min(totalTicks, end + shift)) : end * framesPerTick;
       events.push({ frame: first, type: 'on', noteId, key, velocity: velocity / 127,
@@ -175,7 +176,7 @@ function prepareExtended({ project, tailSeconds = 2.5, dryUnityStems = false, va
   const selection = selectClapTracks(tracks);
   return { version, sampleRate, blockSize: 512, frames, tempoSegments, barFrames,
     masterGainDb: dryUnityStems ? 0 : master.gainDb,
-    tracks: tracks.map((t, i) => prepareTrack(project, t, tick, selection[i].inMix, { frame, swing, version }, dryUnityStems, trackIndices?.[i])) };
+    tracks: tracks.map((t, i) => prepareTrack(project, t, tick, selection[i].inMix, { frame, swing: t.swing ?? swing, groove: t.groove ?? transport.groove, version }, dryUnityStems, trackIndices?.[i])) };
 }
 
 export function fxClock(project, tailSeconds = 0) {

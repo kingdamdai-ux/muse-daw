@@ -239,3 +239,47 @@ test('MIDI import round-trips meter, notes and CC then repeats four bars as one 
   await assert.rejects(call('midi_import', { path }));
   assert.deepEqual(session.getProject(), before);
 });
+
+test('bar edits slice MIDI, audio and automation in the original meter with single undo', () => {
+  const session = makeSession();
+  session.setArrangementStructure({ timeSignatures: [{ bar: 2, numerator: 7, denominator: 8 }],
+    modulations: [{ bar: 3, root: 5, scale: 'major' }], sections: [{ id: 's', name: 'S', startBar: 1, endBar: 4 }],
+    chords: [{ tick: 3840, root: 0, quality: 'major', duration: 3360 }] });
+  session.configureTrack({ action: 'add', kind: 'audio', trackId: 'audio' });
+  session.writeAudioClip({ trackId: 'audio', startBar: 1, assetId: 'a', asset: { kind: 'audio', uri: 'assets/a.wav', durationSec: 10 }, durationTicks: 10000 });
+  session.writeClipNotes({ trackId, startBar: 1, endBar: 4, notes: [{ ...note, tick: 3800, duration: 300 }] });
+  session.writeAutomation({ targetId: 'master', param: 'vol', points: [{ tick: 3900, value: 0.5 }] });
+  const original = session.getProject();
+  session.editArrangement({ action: 'insert_bars', startBar: 2, barCount: 1 });
+  const inserted = session.getProject();
+  assert.equal(inserted.harmony.chords[0].tick, 7200);
+  assert.equal(inserted.sections[0].endBar, 5);
+  assert.equal(inserted.tracks[1].clips[1].startTick, 7200);
+  session.editArrangement({ action: 'duplicate_range', startBar: 3, endBar: 3 });
+  const copied = session.getProject();
+  assert.deepEqual(copied.master.automation.vol.points.map(p => p.tick), [7260, 10620]);
+  assert.equal(copied.harmony.modulations[0].bar, 5);
+  assert.equal(copied.tracks[0].clips[2].notes[0].duration, 260);
+  session.editArrangement({ action: 'delete_bars', startBar: 2, endBar: 3 });
+  assert.equal(session.getProject().harmony.chords[0].tick, 3840);
+  for (const expected of [copied, inserted, original]) { session.undo(); assert.deepEqual(session.getProject(), expected); }
+});
+
+test('Route A and CLAP agree on groove inheritance, overrides and off-grid notes', async () => {
+  const { groovePosition } = await import('../src/audio/render-engine.js');
+  const { prepareClapRenderV4 } = await import('../mcp/backends/clap-render.mjs');
+  const { migrateV2ToV1 } = await import('../src/core/migrate-v1.js');
+  const session = makeSession();
+  session.setArrangementStructure({ initialBpm: 120, swing: 0.1, groove: { enabled: true, template: 'swing-54', amountPct: 60 } });
+  session.writeClipNotes({ trackId, startBar: 1, endBar: 1, notes: [240, 640, 720].map(tick => ({ ...note, tick, duration: 48 })) });
+  for (const template of ['swing-54', 'shuffle']){
+    if (template === 'shuffle') session.configureTrack({ action: 'update', trackId, swing: 0, groove: { enabled: true, template, amountPct: 80 } });
+    const project = session.getProject();
+    const v1 = migrateV2ToV1(project);
+    const events = prepareClapRenderV4({ project }).tracks[0].events.filter(e => e.type === 'on');
+    assert.deepEqual(events.map(e => e.frame), [240, 640, 720].map(tick =>
+      Math.round(groovePosition({ ...v1, humanize: { enabled: false } }, v1.tracks[0], 64, tick / 80, 0, 48) * 2000)));
+    assert.equal(events[1].frame, 16000);
+    assert.ok(events[0].frame > 6000);
+  }
+});

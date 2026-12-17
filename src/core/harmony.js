@@ -106,6 +106,54 @@ function drumPart(track, measures, options, add){
   }
 }
 
+function melodyPart(project, measures, chords, options, add){
+  const { startBar, endBar, seed = 1, density = 0.65, contour = 'arch', referenceTrackId,
+    registerMidi = 67, velocity = 96 } = options;
+  const counter = options.pattern === 'countermelody';
+  const reference = counter && project.tracks.find(t => t.id === referenceTrackId);
+  if (counter && !reference) throw new Error('countermelody requires an existing referenceTrackId');
+  const lead = reference ? reference.clips.flatMap(c => (c.notes ?? []).map(n => ({ ...n, tick: n.tick + c.startTick }))) : [];
+  let state = seed >>> 0;
+  const random = () => (state = (Math.imul(1664525, state) + 1013904223) >>> 0) / 4294967296;
+  const motif = Array.from({ length: 16 }, random);
+  let previous = registerMidi, jump = 0;
+  for (let bar = startBar; bar <= endBar; bar++){
+    const { tick: first, beats, beatTicks } = measures[bar - 1];
+    const { root, scale } = keyAtBar(project, bar);
+    const allowed = scalePitchClasses(root, scale);
+    for (let i = 0; i < beats * 2; i++){
+      const tick = first + i * beatTicks / 2;
+      const chord = chords[midiTimelinePoint(chords, tick) - 1];
+      if (!chord || tick >= chord.tick + chord.duration) continue;
+      const strong = i % 2 === 0;
+      const duration = Math.min(Math.round(beatTicks * 0.44), chord.tick + chord.duration - tick);
+      const sounding = lead.filter(n => n.tick < tick + duration && n.tick + n.duration > tick);
+      if (sounding.some(n => n.duration < 1.5 * beatTicks)) continue;
+      if ((bar - startBar) % 2 && i >= beats * 2 - 2) continue;
+      if (i && motif[i % 16] > density * (strong ? 1 : 0.8)) continue;
+      const tones = parseChordIntervals(chord.quality).map(n => pc(n + chord.root));
+      if (chord.bass !== undefined) tones.push(chord.bass);
+      const x = ((bar - startBar) % 4 + i / (beats * 2)) / 4;
+      const curve = { ascending: x, descending: 1 - x, arch: Math.sin(Math.PI * x), wave: 0.5 + 0.5 * Math.sin(4 * Math.PI * x) }[contour];
+      const target = registerMidi + (curve - 0.5) * 12 + (random() - 0.5) * 4;
+      let best, cost = Infinity;
+      for (let pitch = registerMidi - 12; pitch <= registerMidi + 12; pitch++){
+        const tone = tones.includes(pc(pitch));
+        if (allowed.size && !allowed.has(pc(pitch)) || !tone && (strong || tones.includes(pc(pitch - 1)))) continue;
+        if (sounding.some(n => ![3,4,7,8,9].includes(Math.abs(n.pitch - pitch) % 12))) continue;
+        const delta = pitch - previous;
+        const score = Math.abs(pitch - target) + Math.abs(delta) * (strong ? 0.45 : 1.4) +
+          (delta === 0 ? 3 : 0) + (Math.abs(jump) > 5 && jump * delta >= 0 ? 8 : 0) + random();
+        if (score < cost) { best = pitch; cost = score; }
+      }
+      if (best === undefined) continue;
+      add(tick, best, duration, velocity * (strong ? 1 : 0.82));
+      jump = best - previous;
+      previous = best;
+    }
+  }
+}
+
 export function generateHarmonyClip(project, options){
   const { startBar, endBar, pattern, trackId, voicing, registerMidi = pattern === 'bassline' ? 36 : 60,
     rhythm = 'whole', strumTicks = rhythm === 'strum' ? 24 : 0, sustainPedal, direction = 'up',
@@ -123,6 +171,10 @@ export function generateHarmonyClip(project, options){
     return { notes: notes.sort((a, b) => a.tick - b.tick), controllers };
   }
   const chords = activeChordsInRange(project, start, end);
+  if (pattern === 'melody' || pattern === 'countermelody'){
+    melodyPart(project, measures, chords, options, add);
+    return { notes, controllers };
+  }
   const voices = voiceChordProgression(chords, { voicing, registerMidi });
   for (const [i, chord] of chords.entries()){
     const { tick, duration, root, quality } = chord, stop = tick + duration;

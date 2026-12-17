@@ -425,7 +425,7 @@ test('MCP stdio composes, measures, revises, compares and exports an eight-bar m
   assert.deepEqual(await request('ping'), {});
   const { tools } = await request('tools/list');
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_auto_master', 'audio_auto_mix', 'audio_clip_write',
+    'arrangement_edit', 'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_auto_master', 'audio_auto_mix', 'audio_clip_write',
     'audio_compare_reference', 'audio_export', 'audio_slice', 'automation_write', 'browser_preview_sync',
     'bus_configure', 'catalog_search_sounds', 'clip_generate', 'clip_read', 'clip_transform', 'clip_write', 'harmony_analyze', 'master_set_chain', 'midi_import',
     'mixer_set_channel', 'project_batch_edit', 'project_get_overview', 'project_manage', 'sampler_configure', 'track_bounce', 'track_configure',

@@ -54,3 +54,24 @@ test('four generated parts follow 4/4, 5/4, 6/8 and modulation in one batch with
   store.session.undo();
   assert.deepEqual(store.session.getProject(), original);
 });
+
+test('seeded lead and response share a diatonic scale and avoid short ninths', async () => {
+  const store = new SessionStore(), call = createToolHandler(store, {});
+  await call('arrangement_set_structure', { totalBars: 4, initialKey: { root: 0, scale: 'major' } });
+  for (const trackId of ['lead', 'answer']) await call('track_configure', { action: 'add', trackId });
+  const generate = async seed => {
+    await call('clip_generate', { trackId: 'lead', startBar: 1, endBar: 4, pattern: 'melody', seed });
+    return store.session.getProject().tracks[0].clips.flatMap(c => c.notes);
+  };
+  const first = await generate(3);
+  assert.notDeepEqual(await generate(5), first);
+  assert.deepEqual(await generate(3), first);
+  const params = { trackId: 'answer', startBar: 1, endBar: 4, pattern: 'countermelody' };
+  await assert.rejects(call('clip_generate', params), /referenceTrackId/);
+  await call('clip_generate', { ...params, referenceTrackId: 'lead' });
+  const response = store.session.getProject().tracks[1].clips.flatMap(c => c.notes);
+  assert.ok(response.length && response.every(n => !first.some(a => a.tick === n.tick)));
+  const report = await call('harmony_analyze', {});
+  assert.ok(report.tracks.every(t => t.inScaleRatio === 1));
+  assert.ok(!report.findings.some(f => f.kind === 'avoid_b9'));
+});
