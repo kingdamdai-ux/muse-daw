@@ -1,3 +1,4 @@
+import { correctPitchBuffer, correctionSchedule } from './dsp/pitch-correct.js';
 import { V1_TO_V2_TICK_SCALE } from '../core/constants.js';
 import { warpAudioRegion } from './dsp/warp.js';
 import { secondsBetweenTicks, tempoAtTick } from '../core/timeline.js';
@@ -46,7 +47,7 @@ export async function prepareTimelineAudio(project, tracks, assetBase){
     mapped.set(tracks[i], await Promise.all(clips.map(async clip => {
       const id = clip.audioAssetId;
       if (!sources.has(id)) sources.set(id, load(id));
-      return { ...clip, buffer: await sources.get(id),
+      return { ...clip, ...(clip.pitchCorrection?.enabled && { keySchedule: correctionSchedule(project, clip) }), buffer: await sources.get(id),
         start: clip.startTick / V1_TO_V2_TICK_SCALE,
         end: (clip.startTick + clip.durationTicks) / V1_TO_V2_TICK_SCALE };
     })));
@@ -78,13 +79,17 @@ function reverseRegion(context, buffer, offset, duration){
 // Clip envelopes stay anchored to the original timeline, even when seeking into a fade.
 export function startTimelineAudio(context, destination, project, clips, firstTick, when, endTick){
   const playing = [];
-  for (const { buffer, start, end, warp, stretchRatio, sourceBpm, loop, pitchCents = 0, pan = 0, reverse, audioOffsetSec = 0, gainDb = 0, fadeShape, fadeInSec = 0, fadeOutSec = 0 } of clips){
+  for (const { buffer: raw, pitchCorrection, keySchedule, start, end, warp, stretchRatio, sourceBpm, loop, pitchCents = 0, pan = 0, reverse, audioOffsetSec = 0, gainDb = 0, fadeShape, fadeInSec = 0, fadeOutSec = 0 } of clips){
     const first = Math.max(firstTick, start);
     if (first >= Math.min(end, endTick)) continue;
     const span = secondsBetweenTicks(project, start, end);
     const warped = warp || stretchRatio !== undefined || sourceBpm !== undefined;
     const pitch = 2 ** (pitchCents / 1200);
     const rate = warped || loop ? 1 : pitch;
+    const buffer = pitchCorrection?.enabled && pitchCorrection.strengthPct > 0
+      ? correctPitchBuffer(context, raw, { ...pitchCorrection, keySchedule, offsetSec: audioOffsetSec,
+        durationSec: loop ? raw.duration-audioOffsetSec : span*(stretchRatio ?? (sourceBpm ?
+          tempoAtTick(project, project.transport ? start*V1_TO_V2_TICK_SCALE : start)/sourceBpm : rate)) }) : raw;
     let period;
     if (warped || loop){
       const localBpm = tempoAtTick(project, project.transport ? start * V1_TO_V2_TICK_SCALE : start);

@@ -269,6 +269,23 @@ export const projectV2Rules = {
     },
   },
   $defs: {
+    pitchCorrectionSpec: {
+      type: "object",
+      required: ["enabled", "strengthPct"],
+      additionalProperties: false,
+      properties: {
+        enabled: { type: "boolean" },
+        strengthPct: { type: "number", minimum: 0, maximum: 100 },
+        retuneSpeedMs: { type: "number", minimum: 0, maximum: 200 },
+        preserveVibratoPct: { type: "number", minimum: 0, maximum: 100 },
+        followProjectKey: { type: "boolean" },
+        root: { type: "integer", minimum: 0, maximum: 11 },
+        scale: {
+          type: "string",
+          enum: ["chromatic", "major", "minor", "dorian", "phrygian", "lydian", "mixolydian", "harmonic_minor", "pentatonic_major", "pentatonic_minor"]
+        }
+      }
+    },
     grooveSpec: {
       type: "object", required: ["enabled", "template", "amountPct"], additionalProperties: false,
       properties: {
@@ -500,6 +517,7 @@ export const projectV2Rules = {
         loop: { type: "boolean" },
         audioOffsetSec: { type: "number", minimum: 0 },
         gainDb: { type: "number", minimum: -60, maximum: 24 },
+        pitchCorrection: { $ref: "#/$defs/pitchCorrectionSpec" },
         fadeShape: { type: "string", enum: ["linear", "equal_power", "s_curve"] },
         fadeInSec: { type: "number", minimum: 0, maximum: 30 },
         fadeOutSec: { type: "number", minimum: 0, maximum: 30 },

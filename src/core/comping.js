@@ -52,6 +52,7 @@ function audioTake(project, { source, start, end, segment: s }, align, fadeShape
   if (asset?.kind !== 'audio') throw new Error('Missing audio asset');
   const take = { ...clip, startTick: start, durationTicks: end - start, audioAssetId: id,
     fadeInSec: 0.003, fadeOutSec: 0.003, fadeShape };
+  if (s.pitchCorrection) take.pitchCorrection = s.pitchCorrection;
   if (s.pitchCents !== undefined) take.pitchCents = s.pitchCents;
   if (s.gainDb !== undefined) take.gainDb = s.gainDb;
   const rate = take.stretchRatio ?? (take.sourceBpm ? tempoAtTick(project, clip.startTick) / take.sourceBpm :

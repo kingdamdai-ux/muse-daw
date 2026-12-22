@@ -71,7 +71,7 @@ export function browserRouteProject(project) {
   const buses = (project.folders ?? []).map(folder => ({ kind: 'group', id: folder.id, inserts: folder.inserts }));
   buses.push(...(source?.buses ?? []).filter(customAux));
   if (project.routeReverb && !customAux(project.routeReverb)) buses.push(project.routeReverb);
-  return { tracks, auxBuffers: project.auxBuffers, master: { inserts: project.masterInserts }, assets: source?.assets, buses };
+  return { tracks, transport: source?.transport, harmony: source?.harmony, auxBuffers: project.auxBuffers, master: { inserts: project.masterInserts }, assets: source?.assets, buses };
 }
 
 export function hasRouteAudio(project) {

@@ -138,14 +138,16 @@ export const toolSchemas = [
   ['track_comp', 'Assemble ordered audio or MIDI takes in one undoable edit.',
     object({ ...comp, crossfadeMs: { type: 'number', minimum: 0, maximum: 500 }, alignToTimeline: boolean,
       ...fields(defs.clip, 'fadeShape'), segments: compSegments(object({ ...compSegment, path: string, assetId: string,
-        ...fields(defs.clip, 'audioOffsetSec', 'gainDb', 'pitchCents') }, ['startBar', 'endBar'])) }, ['segments'])],
+        ...fields(defs.clip, 'pitchCorrection', 'audioOffsetSec', 'gainDb', 'pitchCents') }, ['startBar', 'endBar'])) }, ['segments'])],
   ['track_bounce', 'Resample one track or group into a timeline audio clip in one edit.',
     object({ sourceId: string, ...range, targetTrackId: string, targetStartBar: bar, mode: choice('post_fader', 'pre_fader', 'dry'),
       insertMode: choice('replace_range', 'merge'), muteSource: boolean, name: string }, ['sourceId'])],
+  ['audio_pitch_correct', 'Measure and correct monophonic timeline clips. Standalone audio requires dryRun.',
+    object({ ...defs.pitchCorrectionSpec.properties, trackId: string, clipId: string, ...range, path: string, assetId: string, dryRun: boolean })],
   ['audio_clip_write', 'Place a local WAV or FLAC on an audio track. The default duration is the remaining source length.',
     { ...object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
       durationBeats: positive, mode: choice('merge', 'replace_range'),
-      ...fields(defs.clip, 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec', 'fadeShape') }, ['trackId', 'startBar']), anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
+      ...fields(defs.clip, 'pitchCorrection', 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec', 'fadeShape') }, ['trackId', 'startBar']), anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
   ['midi_import', 'Import a local format 0 or 1 MIDI file at 960 PPQN.',
     object({ path: string, targetTrackId: string, startBar: bar, mode: choice('append_tracks', 'merge', 'replace_range'),
       importTransport: boolean, importHarmony: boolean, transposeSemitones: { type: 'integer' } }, ['path'])],
@@ -185,7 +187,7 @@ export const toolSchemas = [
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.filter(tool => !['audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => !['audio_pitch_correct', 'audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
     case 'track_comp':
       return { ...tool, description: 'Assemble MIDI takes.', inputSchema: object({ ...comp,

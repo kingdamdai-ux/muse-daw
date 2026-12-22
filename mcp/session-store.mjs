@@ -1,3 +1,4 @@
+import { correctAudioChannels, measurePitchDeviation, correctionSchedule } from '../src/audio/dsp/pitch-correct.js';
 import { generateChordProgression, inferHarmonyFromTracks } from '../src/core/harmony.js';
 import { detectAudioHarmony } from '../src/audio/analysis/chroma.js';
 import { transcribeDrumsToMidi } from '../src/audio/analysis/drums.js';
@@ -12,7 +13,7 @@ import { loadProject, saveProject, tempAssets } from './project-files.mjs';
 import { fileURLToPath } from 'node:url';
 import { decodeAudioFilePcm } from './reference-compare.mjs';
 import { detectAudioSlices } from '../src/audio/analysis/transients.js';
-import { clipRange, measureMap, tempoAtTick } from '../src/core/timeline.js';
+import { clipRange, measureMap, secondsBetweenTicks, tempoAtTick } from '../src/core/timeline.js';
 import { ProjectSession } from '../src/core/commands.js';
 import { createEmptyProjectV2 } from '../src/core/schema-v2.js';
 
@@ -49,6 +50,51 @@ export class SessionStore {
     const { asset, file, hash } = await inspectAudio(path);
     if (assetId && asset.uri !== uri) throw new Error('Audio asset changed');
     return { asset, file, hash, ...await decodeAudioFilePcm(file) };
+  }
+
+  async correctPitch({ trackId, clipId, startBar = 1, endBar, path, assetId, dryRun,
+    enabled = true, strengthPct = 85, retuneSpeedMs = 25, preserveVibratoPct = 35, followProjectKey = true, ...key }) {
+    const session = this.#session, doc = session.getProject();
+    const { start, end } = clipRange(measureMap(doc), startBar, endBar ?? doc.transport.totalBars);
+    const pitchCorrection = { enabled, strengthPct, retuneSpeedMs, preserveVibratoPct, followProjectKey, ...key };
+    const track = doc.tracks.find(t => t.id === trackId && t.kind === 'audio');
+    if (!trackId && !dryRun) throw new Error('Standalone audio requires dryRun');
+    const clips = trackId ? track?.clips.filter(c => c.audioAssetId && (clipId ? clipId === c.id :
+      c.startTick < end && c.startTick+c.durationTicks > start)) : [{ startTick: start, durationTicks: end-start, audioAssetId: assetId }];
+    if (!clips?.length) throw new Error('No matching audio clips');
+    const report = { trackId, clipCount: clips.length, voicedFrameCount: 0, noteCount: 0, pitchCorrection };
+    const sources = new Map();
+    for (const clip of clips) {
+      const id = clip.audioAssetId;
+      if (!sources.has(id)) sources.set(id, await this.#source(doc, trackId ? undefined : path, id));
+      const { channels, sampleRate } = sources.get(id);
+      const speed = clip.stretchRatio ?? (clip.sourceBpm ? tempoAtTick(doc,clip.startTick)/clip.sourceBpm :
+        clip.warp ? 1 : 2**((clip.pitchCents ?? 0)/1200));
+      const opts = { ...pitchCorrection, keySchedule: correctionSchedule(doc,clip,pitchCorrection),
+        offsetSec: clip.audioOffsetSec ?? 0, durationSec: track && !clip.loop ?
+          secondsBetweenTicks(doc,clip.startTick,clip.startTick+clip.durationTicks)*speed : undefined };
+      const corrected = correctAudioChannels(channels,sampleRate,opts);
+      for (const [suffix, audio] of [['Before',channels],['After',corrected]]) {
+        const m = measurePitchDeviation(audio,sampleRate,opts);
+        if (suffix === 'Before') {
+          report.voicedFrameCount += m.voicedFrameCount;
+          report.noteCount += m.noteCount;
+        }
+        const total = 'frames'+suffix, error = 'meanAbsCents'+suffix, outside = 'outOfScaleNotes'+suffix;
+        report[total] = (report[total] ?? 0)+m.voicedFrameCount;
+        report[error] = (report[error] ?? 0)+m.meanAbsCents*m.voicedFrameCount;
+        report[outside] = (report[outside] ?? 0)+m.outOfScaleNotes;
+      }
+    }
+    for (const suffix of ['Before','After']) {
+      report['meanAbsCents'+suffix] /= report['frames'+suffix] || 1;
+      delete report['frames'+suffix];
+    }
+    if (!dryRun) {
+      if (session !== this.#session || !isDeepStrictEqual(doc, session.getProject())) throw new Error('Project changed during correction');
+      session.setAudioPitchCorrection({ trackId, clipIds: clips.map(c => c.id), pitchCorrection });
+    }
+    return report;
   }
 
   async planHarmony(options) {

@@ -1567,3 +1567,39 @@ test('M14 custom groove, delay controls, key and fade badges survive UI edits', 
   assert.equal(saved.tracks[1].clips[0].fadeShape, 'equal_power');
   assert.deepEqual(errors, []);
 });
+
+test('timeline PSOLA follows the project modulation from F to F sharp', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const project = createEmptyProjectV2({ totalBars: 4 });
+  project.transport.initialBpm = 120;
+  project.harmony.initialKey = { root: 0, scale: 'major' };
+  project.harmony.modulations = [{ bar: 3, root: 7, scale: 'major' }];
+  const result = await page.evaluate(async project => {
+    const { encodeWav } = await import('../src/audio/render-engine.js');
+    const { transcribeAudioToMidi } = await import('../src/audio/analysis/pitch.js');
+    const { measurePitchDeviation, correctionSchedule } = await import('../src/audio/dsp/pitch-correct.js');
+    const x = Float32Array.from({ length: 384000 }, (_,i) => 0.3*Math.sin(i*2*Math.PI*440*2**(-3.9/12)/48000));
+    const wav = encodeWav({ length: x.length, numberOfChannels: 2, sampleRate: 48000, getChannelData: () => x });
+    const uri = await new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.readAsDataURL(wav);
+    });
+    project.assets = { f: { kind: 'audio', uri } };
+    const clip = { id: 'a', audioAssetId: 'f', startTick: 0, durationTicks: 15360,
+      pitchCorrection: { enabled: true, strengthPct: 100, followProjectKey: true } };
+    project.tracks.push({ id: 'f', name: 'F', kind: 'audio', instrument: { patchId: 'audio-sample' },
+      channel: { gainDb: 0, pan: 0, mute: false, solo: false }, clips: [clip] });
+    const { master } = await window.__MUSE_HEADLESS__.renderProject({ project });
+    const y = master.buffer.getChannelData(0);
+    return { pitches: [1,5].map(s => transcribeAudioToMidi([y.slice(s*48000,(s+1)*48000)],48000)[0].pitch),
+      outside: measurePitchDeviation([y],48000,{ keySchedule: correctionSchedule(project,clip) }).outOfScaleNotes };
+  }, project);
+  assert.deepEqual(result,{ pitches: [65,66], outside: 0 });
+});

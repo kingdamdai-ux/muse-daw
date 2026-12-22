@@ -5,7 +5,7 @@ import { createToolHandler } from '../mcp/tools/index.mjs';
 import { toolSchemas, clapToolSchemas } from '../mcp/tools/schemas.mjs';
 
 test('three MIDI takes crop sustained notes and restore and release pedals atomically', async () => {
-  assert.deepEqual([toolSchemas.length, clapToolSchemas.length], [31, 25]);
+  assert.deepEqual([toolSchemas.length, clapToolSchemas.length], [32, 25]);
   const store = new SessionStore(), s = store.session;
   s.setArrangementStructure({ totalBars: 3 });
   const segments = [1,2,3].map(bar => {

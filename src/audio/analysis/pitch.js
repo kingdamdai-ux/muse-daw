@@ -19,7 +19,7 @@ function median(values){
 }
 
 // Compare equal-length spans for all lags. Stop once the first clear trough is bracketed.
-function yin(x, rate, lo, hi, threshold, d){
+export function yin(x, rate, lo, hi, threshold, d){
   let sum = 0, best = lo;
   d[0] = 1;
   for (let lag = 1; lag <= hi + 1; lag++){
