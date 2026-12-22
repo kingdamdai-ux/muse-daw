@@ -672,3 +672,15 @@ test('shared aux supports external keys and Web FX, EQ and macro automation roun
   assert.deepEqual(room.automation, project.buses[0].automation);
   assert.equal(room.inserts[1].sidechainSourceId, restored.tracks[1].id);
 });
+
+test('CLAP discovery accepts legacy names and validates optional normalized information', async t => {
+  const { plugin, saveMap, backend } = await fixture(t);
+  const key = 'Filter/Cutoff';
+  plugin.synthParameters = [key];
+  const query = { patchId: 'basic-sine', paramQuery: 'filter CUT' };
+  await saveMap(plugin);
+  assert.deepEqual((await backend().patchResolver.search(query))[0].synthParameters, [{ param: 'synth:' + key }]);
+  plugin.synthParameterInfo = { [key]: { default: 2 } };
+  await saveMap(plugin);
+  await assert.rejects(backend().patchResolver.search(query), /Invalid|invalid/);
+});

@@ -77,6 +77,16 @@ test('MCP searches sixteen registered patches and round-trips only portable IDs'
   const { call } = startClient(t, { LOCALAPPDATA: dir, MUSE_AUDIO_BACKEND: 'clap' });
   const { sounds } = await call('catalog_search_sounds', {});
   assert.deepEqual(sounds, patches);
+  assert.ok(sounds.every(s => !s.synthParameters));
+  const result = await call('catalog_search_sounds', { patchId: 'synth-lead', paramQuery: 'filter cutoff', maxSynthParams: 10 });
+  assert.equal(result.sounds.length, 1);
+  const [lead] = result.sounds;
+  assert.ok(lead.totalSynthParams > 10 && lead.synthParameters.length > 0 && lead.synthParameters.length <= 10);
+  for (const p of lead.synthParameters) {
+    assert.match(p.param, /^synth:.*filter.*cutoff/i);
+    assert.ok(p.default >= 0 && p.default <= 1);
+  }
+  assert.doesNotMatch(JSON.stringify(result), /pluginId|sha256|\.clap|\.fxp/i);
   assert.equal(sounds.length, 16);
   const { parameters } = sounds.find(sound => sound.patchId === 'synth-pad');
   assert.equal(parameters.macro1.label, 'Cutoff');

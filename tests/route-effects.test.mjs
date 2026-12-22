@@ -1,3 +1,4 @@
+import { createStereoDelay } from '../src/audio/dsp/stereo-delay.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { amplitudeDb, compressorGainDb, createCompressor } from '../src/audio/dsp/dynamics.js';
@@ -262,4 +263,18 @@ test('Web keys reject cycles, invalid effects and dangling sources, removal clea
   s.configureTrack({ action: 'remove', trackId: 'a' });
   const doc = s.getProject();
   for (const strip of [doc.tracks[0].channel, doc.buses[0], doc.master]) assert.ok(!strip.inserts[0].sidechainSourceId);
+});
+
+test('stereo delay bypass and band-limited alternating echoes', () => {
+  const input = [new Float32Array(1600), new Float32Array(1600)];
+  input[0][0] = 1;
+  const output = input.map(x => new Float32Array(x.length));
+  for (const mixPct of [0, 100]){
+    const p = normalizeEffectParams('stereo-delay', { timeMs: 10, mixPct, modDepthMs: 0, highCutHz: 2000 });
+    createStereoDelay(48000, p)(input, output);
+    if (!mixPct) assert.deepEqual(output, input);
+  }
+  const [l, r] = output;
+  assert.ok(l[480] > 0 && !r[480] && r[960] > 0 && Math.abs(l[960]) < 1e-5);
+  assert.ok(r[960] < l[480] * 0.35 && l[1440] < r[960] * 0.35);
 });

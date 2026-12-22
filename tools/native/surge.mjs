@@ -47,7 +47,7 @@ export async function surgePatches(root = process.env.MUSE_SURGE_ROOT) {
     };
     if (!metadata.has(hash)) {
       const parameters = await parametersFor(patches[id]);
-      metadata.set(hash, { parameters, synthParameters: patches[id].synthParameters });
+      metadata.set(hash, { parameters, synthParameters: patches[id].synthParameters, synthParameterInfo: patches[id].synthParameterInfo });
     }
     Object.assign(patches[id], structuredClone(metadata.get(hash)));
   }

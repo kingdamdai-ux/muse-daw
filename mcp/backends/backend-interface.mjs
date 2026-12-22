@@ -1,10 +1,10 @@
 import { findRouteAPatch, routeAPatches } from '../../src/core/patch-catalog.js';
 
 export class PatchResolver {
-  search({ query = '', category, kind } = {}) {
+  search({ query = '', category, kind, patchId } = {}) {
     const terms = query.toLowerCase().trim().split(/\s+/);
     return structuredClone(routeAPatches.filter(entry =>
-      (!kind || entry.kind === kind) &&
+      (!patchId || entry.patchId === patchId) && (!kind || entry.kind === kind) &&
       (!category || entry.category.toLowerCase() === category.toLowerCase()) &&
       terms.every(term => `${entry.patchId} ${entry.name} ${entry.category}`.toLowerCase().includes(term))));
   }

@@ -33,12 +33,16 @@ export async function parametersFor(plugin, kind = plugin.kind) {
     }));
   }
   if (!info.compatible || !info.stereoOutput || !info.clapInput) throw new Error('Unsupported CLAP audio or note ports');
-  const names = new Map();
-  for (const { name, module } of info.params ?? []) {
+  const names = new Map(), metadata = new Map();
+  for (const { name, module, default: value, stepped } of info.params ?? []) {
     const group = module?.replace(/^\/+|\/+$/g, '');
-    for (const key of group ? [name, group + '/' + name] : [name]) names.set(key, (names.get(key) ?? 0) + 1);
+    for (const key of group ? [name, group + '/' + name] : [name]) {
+      names.set(key, (names.get(key) ?? 0) + 1);
+      metadata.set(key, { default: value, ...(stepped && { stepped: true }) });
+    }
   }
   plugin.synthParameters = [...names].filter(([key, count]) => key && count === 1).map(([key]) => key);
+  plugin.synthParameterInfo = Object.fromEntries(plugin.synthParameters.map(k => [k, metadata.get(k)]));
   return Object.fromEntries(info.macros.filter(m => m.assigned).map(m =>
     [m.key, { min: 0, max: 1, default: m.default, label: m.label }]));
 }

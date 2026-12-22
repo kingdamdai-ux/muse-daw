@@ -1,5 +1,5 @@
 import { customAux, fromAutomation } from '../core/migrate-v1.js';
-import { normalizeEffectParams } from '../core/effect-params.js';
+import { AUX_WEB_EFFECTS, FDN_ROOM, normalizeEffectParams } from '../core/effect-params.js';
 import { hasTimelineAudio, prepareTimelineAudio } from './timeline-audio.js';
 import { DRUM_PITCH } from '../core/constants.js';
 import { findRouteAPatch } from '../core/patch-catalog.js';
@@ -45,7 +45,9 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate, fold
     }
     const buffer = project.auxBuffers?.get(id);
     const last = buffer ? bus.inserts.findLastIndex(f => f.type === 'clap-fx' && f.enabled) : -1;
-    const effects = bus.inserts.slice(last + 1).filter(f => f.enabled && ['stereo-chorus', 'stereo-imager'].includes(f.type))
+    const effects = bus.inserts.slice(last + 1).filter(f => f.enabled)
+      .map(f => f.type === 'reverb' && f.preset === FDN_ROOM ? { ...f, type: FDN_ROOM } : f)
+      .filter(f => AUX_WEB_EFFECTS.includes(f.type) || f.type === FDN_ROOM)
       .map(f => ({ ...f, params: normalizeEffectParams(f.type, f.params) }));
     return { id, bus, sends, effects, buffer, lanes: fromAutomation(bus.automation, Infinity, ['vol', 'pan']) };
   });

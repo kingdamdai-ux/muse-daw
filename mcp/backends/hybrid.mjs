@@ -16,18 +16,18 @@ export class HybridPatchResolver extends PatchResolver {
     this.native = native;
   }
 
-  async registered() {
+  async registered(options) {
     try {
-      return await this.native.search();
+      return await this.native.search(options);
     } catch (error) {
       if (error.code === 'ENOENT') return [];
       throw error;
     }
   }
 
-  async search({ query = '', category, kind } = {}) {
-    const sounds = new Map(super.search().map(s => [s.patchId, { ...s, engine: 'web' }]));
-    for (const s of await this.registered()) sounds.set(s.patchId, { ...s, engine: 'clap' });
+  async search({ query = '', category, kind, ...options } = {}) {
+    const sounds = new Map(super.search(options).map(s => [s.patchId, { ...s, engine: 'web' }]));
+    for (const s of await this.registered(options)) sounds.set(s.patchId, { ...s, engine: 'clap' });
     const terms = query.trim().toLowerCase().split(/\s+/);
     return Array.from(sounds.values()).filter(s => (!kind || kind === s.kind) &&
       (!category || category.toLowerCase() === s.category.toLowerCase()) &&

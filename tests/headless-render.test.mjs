@@ -1418,3 +1418,33 @@ test('auto-unmask only attenuates accompaniment stems during lead notes', async 
   assert.ok(Math.abs(solo - await level(1)) < 1e-6);
   assert.ok(overlap < await level(3) - 0.1);
 });
+
+test('a keyed Aux VCA releases the stereo delay tail after the lead stops', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const { session } = new SessionStore();
+  session.setArrangementStructure({ initialBpm: 120 });
+  session.configureBus({ busId: 'echo', kind: 'aux' });
+  for (const trackId of ['send', 'lead']){
+    session.configureTrack({ action: 'add', trackId });
+    session.writeClipNotes({ trackId, startBar: 1, endBar: 1,
+      notes: [{ tick: 0, pitch: 69, duration: 1440, velocity: 127 }] });
+  }
+  session.setChannelStrip({ trackId: 'send', sends: [{ busId: 'echo', gainDb: 0 }] });
+  session.configureBus({ busId: 'echo', inserts: [
+    { id: 'delay', type: 'stereo-delay', enabled: true, params: { timeMs: 400, mixPct: 100, pingPongPct: 0 } },
+    { id: 'duck', type: 'vca-compressor', enabled: true, sidechainSourceId: 'lead',
+      params: { thresholdDb: -40, ratio: 10, releaseMs: 40 } },
+  ] });
+  const [during, after] = await page.evaluate(async project => {
+    const { stems } = await window.__MUSE_HEADLESS__.renderProject({ project, stems: true, includeReturns: true });
+    const x = stems.find(s => s.trackId === 'echo').buffer.getChannelData(0);
+    return [0.6, 1.05].map(t => Math.max(...x.slice(t * 48000, t * 48000 + 2400)));
+  }, session.getProject());
+  assert.ok(after > during * 2 && during > 0, JSON.stringify({ during, after }));
+});

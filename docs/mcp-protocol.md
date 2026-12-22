@@ -273,3 +273,9 @@ recording into absolute 960 PPQN notes from `startBar` using `sourceBpm` or the 
 `snapToKey`, `includeDetune` and `extractGroove` control pitch and timing. Set `dryRun` for read-only results.
 Use `mode: "groove_only"` to apply a 2–16 slot custom pattern to `applyGrooveTrackIds`, the target track or the transport.
 The audio file is never embedded. All edits undo together.
+
+### Synth parameter discovery
+
+Use `catalog_search_sounds` with exact `patchId` and `paramQuery` (case-insensitive AND terms), or set
+`includeSynthParams` to list names without filtering. `totalSynthParams` counts all registered keys.
+`maxSynthParams` defaults to 64 (1–256). Use the returned `synth:` names for normalized automation.

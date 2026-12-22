@@ -80,6 +80,14 @@ export class ClapPatchResolver extends PatchResolver {
         [name, category].every(value => typeof value === 'string' && value.trim() && !/[\\/:\x00-\x1f]/.test(value));
       if (entry.synthParameters !== undefined && (!Array.isArray(entry.synthParameters) ||
           !entry.synthParameters.every(name => typeof name === 'string' && name))) throw new Error('Invalid synth parameter map');
+      if (entry.synthParameterInfo !== undefined) {
+        const info = entry.synthParameterInfo, keys = new Set(entry.synthParameters);
+        if (!info || typeof info !== 'object' || Array.isArray(info) ||
+            Object.entries(info).some(([key, p]) => !keys.has(key) || !Number.isFinite(p?.default) ||
+              p.default < 0 || p.default > 1 || (p.stepped !== undefined && typeof p.stepped !== 'boolean'))) {
+          throw new Error('Invalid synth parameter info');
+        }
+      }
       if (!validKind || !validPatch || !validParameters(entry.parameters, kind) || !validFile(entry, '.clap') ||
           typeof pluginId !== 'string' || !pluginId.trim() || pluginId.includes('\0')) {
         throw new Error('Invalid CLAP patch map entry');
@@ -90,11 +98,13 @@ export class ClapPatchResolver extends PatchResolver {
     return result;
   }
 
-  async search({ query = '', category, kind } = {}) {
+  async search({ query = '', category, kind, patchId: exact, paramQuery = '', includeSynthParams, maxSynthParams = 64 } = {}) {
     const entries = await this.#entries();
     const terms = query.toLowerCase().trim().split(/\s+/);
+    const filter = paramQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const sounds = [];
-    for (const { patchId, name, category: group, parameters, kind: entryKind = 'instrument' } of entries.values()) {
+    for (const { patchId, name, category: group, parameters, synthParameters, synthParameterInfo, kind: entryKind = 'instrument' } of entries.values()) {
+      if (exact && patchId !== exact) continue;
       const item = patchId === referencePatch && entryKind !== 'effect'
         ? super.search({}).find(sound => sound.patchId === referencePatch)
         : { patchId, name, category: group, kind: entryKind };
@@ -102,6 +112,14 @@ export class ClapPatchResolver extends PatchResolver {
       else item.parameters = parameters;
       if ((!kind || kind === item.kind) && (!category || category.toLowerCase() === item.category.toLowerCase()) &&
           terms.every(term => `${item.patchId} ${item.name} ${item.category}`.toLowerCase().includes(term))) {
+        if (entryKind === 'instrument' && synthParameters && (includeSynthParams || filter.length)) {
+          item.totalSynthParams = synthParameters.length;
+          item.synthParameters = synthParameters.filter(key => filter.every(word => key.toLowerCase().includes(word)))
+            .slice(0, maxSynthParams).map(key => {
+              const info = synthParameterInfo?.[key];
+              return { param: 'synth:' + key, ...(info && { default: info.default, ...(info.stepped && { stepped: true }) }) };
+            });
+        }
         sounds.push(item);
       }
     }

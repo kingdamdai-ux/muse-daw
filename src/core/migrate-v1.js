@@ -1,3 +1,4 @@
+import { AUX_WEB_EFFECTS } from './effect-params.js';
 function timingFields(track, legacy = false){
   const { groove, swing } = track;
   const result = swing === undefined ? {} : { swing };
@@ -552,7 +553,7 @@ function fromTrack(track, index, doc, steps, folders, busIds, resolveAudioAsset)
 }
 
 export function customAux(bus){
-  return bus?.kind === 'aux' && bus.inserts?.some(f => f.enabled && ['stereo-chorus', 'stereo-imager', 'clap-fx'].includes(f.type));
+  return bus?.kind === 'aux' && bus.inserts?.some(f => f.enabled && (AUX_WEB_EFFECTS.includes(f.type) || f.type === 'clap-fx'));
 }
 
 export function findLegacyAuxBus(doc, type){

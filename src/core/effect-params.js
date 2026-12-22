@@ -1,6 +1,12 @@
+export const AUX_WEB_EFFECTS = ['stereo-chorus', 'stereo-imager', 'stereo-delay', 'saturator', 'vca-compressor', 'dynamic-eq', 'bus-limiter'];
 export const FDN_ROOM = 'fdn-room';
 
 const effects = {
+  'stereo-delay': {
+    timeMs: [375, 10, 2000], feedbackPct: [35, 0, 92], pingPongPct: [100, 0, 100],
+    lowCutHz: [140, 20, 2000], highCutHz: [6500, 1000, 20000], modRateHz: [0.6, 0.05, 5],
+    modDepthMs: [0.8, 0, 4], mixPct: [35, 0, 100],
+  },
   'stereo-imager': {
     crossoverHz: [160, 40, 800], lowWidthPct: [0, 0, 200], highWidthPct: [125, 0, 200], mixPct: [100, 0, 100],
   },
@@ -131,7 +137,7 @@ export function validateEffectSettings(project) {
     for (const effect of bus.inserts ?? []) {
       const path = `bus ${bus.id} insert ${effect.id}`;
       if (isTrackEffect(effect.type)) {
-        if (bus.kind !== 'group' && !['stereo-chorus', 'stereo-imager'].includes(effect.type)) throw new Error(`${path}: ${effect.type} requires a track or group`);
+        if (bus.kind !== 'group' && !AUX_WEB_EFFECTS.includes(effect.type)) throw new Error(`${path}: ${effect.type} requires a track or group`);
         normalizeEffectParams(effect.type, effect.params, path);
       }
       if (effect.type === 'clap-fx') {
