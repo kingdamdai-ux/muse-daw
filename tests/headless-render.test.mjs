@@ -1603,3 +1603,30 @@ test('timeline PSOLA follows the project modulation from F to F sharp', async t 
   }, project);
   assert.deepEqual(result,{ pitches: [65,66], outside: 0 });
 });
+
+test('Trance Gate closes with muted key and multiband mastering converges in one edit', async t => {
+  const store = new SessionStore(), backend = new WebHeadlessBackend();
+  t.after(() => backend.dispose());
+  const call = createToolHandler(store,backend);
+  for (const trackId of ['pad','key']){
+    await call('track_configure',{ action: 'add',trackId });
+    await call('clip_write',{ trackId,startBar: 1,endBar: 1,notes: trackId === 'pad'
+      ? [{ pitch: 62, tick: 0, duration: 3800, velocity: 115 }]
+      : Array.from({ length: 8 }, (_,i) => ({ pitch: 70, velocity: 110, tick: i*480, duration: 100 })) });
+  }
+  await call('mixer_set_channel',{ trackId: 'pad', inserts: [
+    { id: 'gate', type: 'gate-expander', enabled: true, sidechainSourceId: 'key', params: { releaseMs: 20 } }] });
+  const level = async () => (await call('audio_analyze_mix',{ includeStems: true })).stems[0].integratedLufs;
+  const open = await level();
+  await call('mixer_set_channel',{ trackId: 'key', mute: true });
+  assert.ok(await level() < open-30);
+  store.session.undo();
+  await call('audio_auto_mix',{ autoDeEss: true });
+  const before = store.session.getProject();
+  const { after, master } = await call('audio_auto_master',{ targetLufs: -13, ceilingDbtp: -1, glueMultiband: true, warmthPct: 25 });
+  assert.equal(master.multiband.bands.length,3);
+  assert.equal(master.quality.saturation.warmth,25);
+  assert.ok(Math.abs(after.integratedLufs+13)<=0.3 && after.truePeakDbtp<=-0.95);
+  store.session.undo();
+  assert.deepEqual(store.session.getProject(),before);
+});

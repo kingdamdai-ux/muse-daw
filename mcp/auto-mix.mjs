@@ -44,7 +44,7 @@ function unmaskPairs(parts, findings, limit) {
 }
 
 export async function autoMix(session, analyzeMix, {
-  targetHeadroomDbtp = -6, balanceRoles = true, autoHighpass = true, autoMonoBass = true, unmask = true, maxDynamicEqTracks = 4, ...range
+  targetHeadroomDbtp = -6, balanceRoles = true, autoHighpass = true, autoMonoBass = true, autoDeEss = false, unmask = true, maxDynamicEqTracks = 4, ...range
 }) {
   const project = session.getProject();
   const measure = project => analyzeMix({ project, ...range, includeStems: true, includeMasking: unmask });
@@ -71,6 +71,15 @@ export async function autoMix(session, analyzeMix, {
         if (existing) Object.assign(existing, imager);
         else inserts.push(imager);
       }
+    }
+    const bands = stem.bandRmsDbfs;
+    const highs = bands?.brilliance_6k_12k, mids = bands?.mid_400_2k ?? -60;
+    if (autoDeEss && Number.isFinite(highs) && highs > -28 &&
+        (highs-mids > -4 || (bands.presence_2k_6k ?? -60)-mids > 2)) {
+      const inserts = channel.inserts ??= [];
+      const index = inserts.findIndex(f => f.id === 'auto-deess');
+      inserts[index < 0 ? inserts.length : index] = { id: 'auto-deess', type: 'de-esser', enabled: true,
+        params: { frequencyHz: 6800, q: 1.6, thresholdDb: -26, maxReductionDb: 6, attackMs: 1.2, releaseMs: 45, mixPct: 100 } };
     }
     parts.set(id, { id, channel, priority: p.priority, level: level - p.offset, gain: channel.gainDb });
     if (autoHighpass && p.hp) highpass(channel, p.hp);

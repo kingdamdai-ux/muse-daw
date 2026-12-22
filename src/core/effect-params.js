@@ -1,7 +1,16 @@
-export const AUX_WEB_EFFECTS = ['stereo-chorus', 'stereo-imager', 'stereo-delay', 'saturator', 'vca-compressor', 'dynamic-eq', 'bus-limiter'];
+export const AUX_WEB_EFFECTS = ['gate-expander', 'de-esser', 'stereo-chorus', 'stereo-imager', 'stereo-delay', 'saturator', 'vca-compressor', 'dynamic-eq', 'bus-limiter'];
 export const FDN_ROOM = 'fdn-room';
 
 const effects = {
+  'gate-expander': {
+    thresholdDb: [-36,-80,0], rangeDb: [-40,-80,0], ratio: [4,1,20], hysteresisDb: [3,0,12],
+    attackMs: [1.5,0.1,50], holdMs: [40,0,500], releaseMs: [120,5,1000],
+    lowCutHz: [80,20,4000], highCutHz: [12000,500,20000], mixPct: [100,0,100],
+  },
+  'de-esser': {
+    frequencyHz: [6500,2000,16000], q: [1.6,0.3,8], thresholdDb: [-24,-60,0], maxReductionDb: [8,0,24],
+    attackMs: [1.2,0.1,30], releaseMs: [45,5,300], mixPct: [100,0,100],
+  },
   'stereo-delay': {
     timeMs: [375, 10, 2000], feedbackPct: [35, 0, 92], pingPongPct: [100, 0, 100],
     lowCutHz: [140, 20, 2000], highCutHz: [6500, 1000, 20000], modRateHz: [0.6, 0.05, 5],
@@ -62,6 +71,9 @@ export function effectParameterRanges(type) {
 
 export function normalizeEffectParams(type, params = {}, path = type) {
   const controls = effects[type];
+  if (type === 'gate-expander' && (params.lowCutHz ?? 80) >= (params.highCutHz ?? 12000)){
+    throw new Error(path + ': lowCutHz must be below highCutHz');
+  }
   for (const name of Object.keys(params)) {
     if (!Object.hasOwn(controls, name)) throw new Error(`${path}.params.${name}: unknown parameter`);
   }
@@ -74,7 +86,7 @@ export function normalizeEffectParams(type, params = {}, path = type) {
   }));
 }
 
-export const SIDECHAINABLE_EFFECTS = new Set(['clap-fx', 'dynamic-eq', 'vca-compressor']);
+export const SIDECHAINABLE_EFFECTS = new Set(['gate-expander', 'de-esser', 'clap-fx', 'dynamic-eq', 'vca-compressor']);
 
 export function validateEffectSettings(project) {
   const groups = (project.buses ?? []).filter(bus => bus.kind === 'group');

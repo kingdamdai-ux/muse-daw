@@ -24,7 +24,7 @@ function masterEq(eq, delta, strength, sideHz) {
 }
 
 export async function autoMaster(session, analyzeMix, {
-  targetLufs = -13, ceilingDbtp = -1, referencePath, toneMatchStrength = 0.5, sideHighpassHz, ...range
+  targetLufs = -13, ceilingDbtp = -1, referencePath, toneMatchStrength = 0.5, sideHighpassHz, glueMultiband = false, warmthPct, ...range
 }) {
   const project = session.getProject();
   const measure = master => analyzeMix({ ...range, project: { ...project, master }, includeStems: false });
@@ -32,6 +32,23 @@ export async function autoMaster(session, analyzeMix, {
   const before = initial.master;
   if (!Number.isFinite(before.integratedLufs)) throw new Error('Cannot master a silent mix');
   const master = structuredClone(project.master);
+  if (warmthPct !== undefined) {
+    const current = master.quality?.oversample ?? 'none';
+    master.quality = { ...master.quality, oversample: warmthPct && current === 'none' ? '2x' : current,
+      saturation: { enabled: warmthPct > 0, warmth: warmthPct } };
+  }
+  if (glueMultiband) {
+    const rms = before.rmsDbfs ?? before.integratedLufs;
+    const crest = clamp(before.crestFactorDb ?? 10, 3, 18);
+    const band = (key, ratio, attack, release) => {
+      const measured = before.bandRmsDbfs?.[key];
+      const level = Number.isFinite(measured) ? measured : rms-6;
+      return { threshold: clamp(Math.max(level, rms-14)+crest*0.4, -60, 0), ratio, attack, release, makeup: 0 };
+    };
+    master.multiband = { enabled: true, lowHz: 160, highHz: 3200, bands: [
+      band('bass_60_150',2.2,24,160), band('mid_400_2k',1.8,15,100), band('brilliance_6k_12k',2.5,4,65),
+    ] };
+  }
   if (referencePath || sideHighpassHz) {
     const comparison = referencePath && await compareMixToReference(() => initial, project, { referencePath });
     master.eq = masterEq(master.eq, comparison?.delta.normalizedBandDeltaDb, toneMatchStrength, sideHighpassHz);

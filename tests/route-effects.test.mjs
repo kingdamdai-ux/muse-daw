@@ -278,3 +278,25 @@ test('stereo delay bypass and band-limited alternating echoes', () => {
   assert.ok(l[480] > 0 && !r[480] && r[960] > 0 && Math.abs(l[960]) < 1e-5);
   assert.ok(r[960] < l[480] * 0.35 && l[1440] < r[960] * 0.35);
 });
+
+test('external gate holds through gaps, closes without key and rejects crossed filters', async () => {
+  const { createGateExpander } = await import('../src/audio/dsp/gate-expander.js');
+  assert.throws(() => normalizeEffectParams('gate-expander',{ lowCutHz: 2000, highCutHz: 1000 }),/lowCut/);
+  const gate = createGateExpander(48000, normalizeEffectParams('gate-expander',{ releaseMs: 5 }), { externalSidechain: true });
+  const dry = new Float32Array(9600).fill(1), out = dry.slice();
+  gate([dry],[out]);
+  assert.ok(Math.abs(out[0]-0.01)<1e-6);
+  gate([dry],[out],[dry.map((_,i) => i < 2000 ? Math.sin(i/8) : 0)]);
+  assert.ok(out[3000] > 0.99 && out.at(-1) < 0.011);
+});
+
+test('de-esser suppresses sibilance and preserves the 200 Hz fundamental', async () => {
+  const { createDeEsser } = await import('../src/audio/dsp/de-esser.js');
+  const tone = (i,f) => Math.sin(i*2*Math.PI*f/48000);
+  const dry = Float32Array.from({ length: 24000 }, (_,i) => 0.3*tone(i,200)+0.6*tone(i,7500));
+  const out = dry.slice();
+  createDeEsser(48000,normalizeEffectParams('de-esser',{ frequencyHz: 7500 }))([dry],[out]);
+  const level = (x,f) => x.subarray(12000).reduce((n,v,i) => n+v*tone(i,f),0);
+  const delta = f => 20*Math.log10(level(out,f)/level(dry,f));
+  assert.ok(Math.abs(delta(200)) < 0.2 && delta(7500) < -4);
+});

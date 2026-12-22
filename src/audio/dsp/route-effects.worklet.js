@@ -1,3 +1,5 @@
+import { createGateExpander } from './gate-expander.js';
+import { createDeEsser } from './de-esser.js';
 import { createStereoDelay } from './stereo-delay.js';
 import { createStereoImager } from './stereo-imager.js';
 import { createBusLimiter } from './bus-limiter.js';
@@ -12,6 +14,7 @@ import { createSaturator } from './saturator.js';
 import { effectParameterRanges } from '../../core/effect-params.js';
 
 const processors = {
+  'gate-expander': createGateExpander, 'de-esser': createDeEsser,
   'stereo-delay': createStereoDelay,
   'stereo-imager': createStereoImager, 'bus-limiter': createBusLimiter,
   'stereo-chorus': createChorus, saturator: createSaturator,

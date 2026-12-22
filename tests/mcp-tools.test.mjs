@@ -204,3 +204,19 @@ test('auto mix preserves existing processing, respects roles and commits only af
   assert.ok(store.session.redo());
   assert.deepEqual(store.session.getProject().tracks[1].channel, pad);
 });
+
+test('autoDeEss targets bright stems only when requested', async () => {
+  const store = new SessionStore();
+  const call = createToolHandler(store, { analyzeMix: async () => ({
+    master: { integratedLufs: -16, truePeakDbtp: -6 }, stems: [{ trackId: 'hat', integratedLufs: -20,
+      bandRmsDbfs: { brilliance_6k_12k: -25, mid_400_2k: -35 } }],
+  }) });
+  await call('track_configure',{ action: 'add', trackId: 'hat' });
+  const active = () => store.session.getProject().tracks[0].channel.inserts?.filter(f => f.id === 'auto-deess').length ?? 0;
+  await call('audio_auto_mix',{});
+  assert.equal(active(),0);
+  await call('audio_auto_mix',{ autoDeEss: true });
+  assert.equal(active(),1);
+  store.session.undo();
+  assert.equal(active(),0);
+});
