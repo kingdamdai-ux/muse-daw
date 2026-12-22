@@ -260,3 +260,156 @@ export function analyzeProjectHarmony(project, { startBar = 1, endBar = project.
   findings.sort((a, b) => a.kind.localeCompare(b.kind) || a.bar - b.bar || a.beat - b.beat);
   return { tracks, findings: findings.slice(0, 50) };
 }
+
+const qualities = ['major','minor','7','maj7','m7','dim','m7b5','sus4','sus2','aug','add9','m9','maj9'];
+const templates = qualities.flatMap(quality => Array.from({ length: 12 }, (_, root) => ({
+  root, quality, tones: parseChordIntervals(quality).map(i => pc(root + i)),
+})));
+const sum = a => a.reduce((n, v) => n + v, 0);
+const bins = () => Array(12).fill(0);
+const profiles = {
+  major: [6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88],
+  minor: [6.33,2.68,3.52,5.38,2.6,3.53,2.54,4.75,3.98,2.69,3.34,3.17],
+};
+
+function keyScores(windows){
+  const weights = bins().map((_, i) => sum(windows.map(w => w.chroma[i])));
+  const centered = weights.map(v => v - sum(weights) / 12);
+  const scores = [];
+  for (const scale of ['major','minor','lydian','dorian','mixolydian']){
+    const profile = [...(profiles[scale] ?? profiles[scale === 'dorian' ? 'minor' : 'major'])];
+    const swap = { lydian: [5,6], dorian: [8,9], mixolydian: [11,10] }[scale];
+    if (swap) profile[swap[1]] = profile.splice(swap[0], 1, 1.8)[0] + 0.7;
+    const curve = profile.map(v => v - sum(profile) / 12);
+    const norm = Math.sqrt(sum(centered.map(v => v*v)) * sum(curve.map(v => v*v))) || 1;
+    for (let root = 0; root < 12; root++){
+      const r = sum(centered.map((v, i) => v * curve[pc(i-root)])) / norm;
+      scores.push({ root, scale, confidence: Math.max(0, r - (swap ? 0.08 : 0)) });
+    }
+  }
+  return scores.sort((a,b) => b.confidence - a.confidence);
+}
+
+// A uniform change penalty lets Viterbi compare staying with the best previous state in O(states).
+export function inferChroma(windows, fallback = { root: 0, scale: 'major' }){
+  if (!windows.some(w => sum(w.chroma))) throw new Error('No pitched notes in range');
+  let scores = templates.map(t => t.root === fallback.root && t.quality ===
+    (SCALES[fallback.scale]?.includes(3) ? 'minor' : 'major') ? 0.001 : 0);
+  const history = [];
+  for (const { chroma, bassChroma } of windows){
+    const total = sum(chroma), peak = Math.max(...chroma), bassPeak = Math.max(...bassChroma);
+    const best = scores.indexOf(Math.max(...scores));
+    const row = templates.map(({ tones, root }, i) => {
+      const prev = total && scores[best] - 0.09 > scores[i] ? best : i;
+      const inside = sum(tones.map(k => chroma[k]));
+      const completeness = sum(tones.map(k => Math.min(1, chroma[k] / (peak * 0.28 || 1)))) / tones.length;
+      const confidence = total ? inside / total * completeness : 0;
+      const score = total ? (2 * inside - total - chroma[pc(root+1)] * 0.3) / total +
+        1.3 * completeness + 0.18 * bassChroma[root] / (bassPeak || 1) - 0.025 * tones.length : 0;
+      return { prev, confidence, value: scores[prev] + score - (prev === i ? 0 : 0.09) };
+    });
+    history.push(row);
+    scores = row.map(r => r.value);
+  }
+  let state = scores.indexOf(Math.max(...scores));
+  const chords = [];
+  for (let i = windows.length-1; i >= 0; i--){
+    const { chroma, bassChroma, bar, ...time } = windows[i];
+    const { root, quality, tones } = templates[state];
+    const bass = bassChroma.indexOf(Math.max(...bassChroma));
+    const { confidence, prev } = history[i][state];
+    chords.push({ ...time, root, quality, ...(bass !== root && tones.includes(bass) &&
+      bassChroma[bass] > 1.5 * bassChroma[root] && { bass }), confidence });
+    state = prev;
+  }
+  chords.reverse();
+  const detectedKey = keyScores(windows)[0], modulations = [];
+  let current;
+  for (let bar = windows[0].bar; bar + 3 <= windows.at(-1).bar; bar += 4){
+    const block = keyScores(windows.filter(w => w.bar >= bar && w.bar < bar + 4));
+    const { root, scale, confidence } = block[0];
+    if (!current) current = block[0];
+    else if (confidence > 0.5 && confidence > block.find(k => k.root === current.root && k.scale === current.scale).confidence + 0.18){
+      modulations.push({ bar, root, scale });
+      current = block[0];
+    }
+  }
+  return { chords, detectedKey, modulations, meanConfidence: sum(chords.map(c => c.confidence)) / chords.length };
+}
+
+export function inferHarmonyFromTracks(project, { startBar = 1, endBar = project.transport.totalBars, trackIds, harmonicRhythmBeats } = {}){
+  const map = measureMap(project), windows = [];
+  clipRange(map, startBar, endBar);
+  const notes = project.tracks.filter(t => t.kind === 'instrument' && findRouteAPatch(t.instrument.patchId)?.kind !== 'drum' &&
+    (trackIds ? trackIds.includes(t.id) : !t.channel.mute)).flatMap(t => t.clips.flatMap(c =>
+      (c.notes ?? []).map(n => ({ ...n, tick: n.tick + c.startTick }))));
+  for (let bar = startBar; bar <= endBar; bar++){
+    const m = map[bar-1], step = Math.round((harmonicRhythmBeats ?? m.beats) * m.beatTicks);
+    if (!(step > 0)) throw new Error('Invalid harmonic rhythm');
+    for (let tick = m.tick; tick < map[bar].tick; tick += step){
+      const duration = Math.min(step, map[bar].tick - tick), chroma = bins(), bassChroma = bins();
+      const active = notes.filter(n => n.tick < tick + duration && n.tick + n.duration > tick);
+      const lowest = active.reduce((p,n) => Math.min(p,n.pitch), Infinity);
+      for (const n of active){
+        const overlap = Math.min(n.tick+n.duration, tick+duration) - Math.max(n.tick,tick);
+        const weight = overlap / duration * (0.4 + 0.6 * n.velocity / 127);
+        chroma[pc(n.pitch)] += weight;
+        if (n.pitch < 55 || n.pitch === lowest) bassChroma[pc(n.pitch)] += weight;
+      }
+      windows.push({ tick, duration, bar, chroma, bassChroma });
+    }
+  }
+  return inferChroma(windows, keyAtBar(project, startBar));
+}
+
+export function generateChordProgression(project, { startBar = 1, endBar = project.transport.totalBars, style = 'pop',
+  extensionLevel = 'sevenths', harmonicRhythmBars = 1, secondaryDominants, tritoneSub, modalInterchange,
+  cadence = 'authentic', seed = 1 } = {}){
+  const map = measureMap(project), chords = [], romanNumerals = [];
+  clipRange(map, startBar, endBar);
+  if (![0.5,1,2].includes(harmonicRhythmBars)) throw new Error('Invalid harmonic rhythm');
+  const degree = {
+    I:[0,'maj7'], i:[0,'m7'], ii:[2,'m7'], 'iiø':[2,'m7b5'], iii:[4,'m7'], III:[3,'maj7'],
+    IV:[5,'maj7'], iv:[5,'m7'], V:[7,'7'], vi:[9,'m7'], bVI:[8,'maj7'], bVII:[10,'maj7'], III7:[4,'7'],
+  };
+  const frames = [];
+  for (let bar = startBar; bar <= endBar; bar += Math.max(1,harmonicRhythmBars)){
+    const tick = map[bar-1].tick, end = map[Math.min(endBar,bar+Math.max(1,harmonicRhythmBars)-1)].tick;
+    frames.push({ bar, tick });
+    if (harmonicRhythmBars === 0.5) frames.push({ bar, tick: (tick+end)/2 });
+  }
+  function append(tick, end, root, quality, label){
+    chords.push({ tick, duration: end-tick, root: pc(root), quality });
+    romanNumerals.push(label);
+  }
+  for (const [i, { bar, tick }] of frames.entries()){
+    const end = frames[i+1]?.tick ?? map[endBar].tick;
+    const { root, scale } = keyAtBar(project, bar), minor = SCALES[scale]?.includes(3);
+    const styles = {
+      pop: minor ? (seed % 2 ? 'i bVII bVI V' : 'i bVI III bVII') : 'I V vi IV',
+      royal_road: 'IV V iii vi', jazz_ii_v_i: minor ? 'iiø V i iv' : 'ii V I vi',
+      neo_soul: 'iv bVII I vi', cinematic: minor ? 'i bVI III bVII' : 'I bVI bVII I',
+      andalusian: 'i bVII bVI V', city_pop: 'IV III7 vi ii',
+    };
+    const pattern = styles[style].split(' ');
+    let label = pattern[i%4];
+    if (modalInterchange && i%4 >= 2 && !minor) label = i%2 ? 'iv' : 'bVI';
+    const left = frames.length-i;
+    if (left === 1) label = cadence === 'half' ? 'V' : cadence === 'deceptive' ? 'vi' : minor ? 'i' : 'I';
+    if (left === 2 && cadence !== 'half') label = cadence === 'plagal' ? (minor ? 'iv' : 'IV') : 'V';
+    const [offset, seventh] = degree[label];
+    let quality = seventh;
+    if (extensionLevel === 'triads') quality = ({ maj7:'major', m7:'minor', m7b5:'dim', 7:'major' })[seventh];
+    if (extensionLevel === 'extended') quality = ({ maj7:'maj9', m7:'m9', m7b5:'m7b5', 7:minor ? '7b9' : '9' })[seventh];
+    if (label === 'bVII' && style === 'neo_soul') quality = '13';
+    if (label === 'V' && left <= 2) quality = '7';
+    const next = pattern[(i+1)%4];
+    const split = secondaryDominants && left > 2 && ['ii','iii','iv','V','vi'].includes(next);
+    const middle = split ? Math.floor((tick+end)/2) : end;
+    if (tritoneSub && label === 'V' && left > 1 && cadence !== 'deceptive'){
+      append(tick, middle, root + (left === 2 ? 0 : degree[next][0]) + 1, '7', 'subV');
+    } else append(tick, middle, root+offset, quality, label);
+    if (split) append(middle, end, root+degree[next][0]+(tritoneSub ? 1 : 7), '7', (tritoneSub ? 'subV/' : 'V/')+next);
+  }
+  return { chords, romanNumerals };
+}

@@ -1,3 +1,6 @@
+import { generateChordProgression, inferHarmonyFromTracks } from '../src/core/harmony.js';
+import { detectAudioHarmony } from '../src/audio/analysis/chroma.js';
+import { transcribeDrumsToMidi } from '../src/audio/analysis/drums.js';
 import { keyAtBar, scalePitchClasses } from '../src/core/harmony.js';
 import { transcribeAudioToMidi, extractGrooveFromOnsets } from '../src/audio/analysis/pitch.js';
 import { inspectAudio } from './audio-files.mjs';
@@ -48,7 +51,44 @@ export class SessionStore {
     return { asset, file, hash, ...await decodeAudioFilePcm(file) };
   }
 
-  async transcribe({ path, assetId, mode = 'melodic', targetTrackId, patchId = 'basic-sine', name,
+  async planHarmony(options) {
+    const session = this.#session, doc = session.getProject();
+    const { mode, startBar = 1, endBar = doc.transport.totalBars, path, assetId, sourceBpm,
+      applyKey, replaceMode, dryRun, harmonicRhythmBeats } = options;
+    const { start, end } = clipRange(measureMap(doc), startBar, endBar);
+    let plan;
+    if (mode === 'generate') plan = generateChordProgression(doc, options);
+    else if (mode === 'infer_midi') plan = inferHarmonyFromTracks(doc, options);
+    else {
+      const { channels, sampleRate } = await this.#source(doc, path, assetId);
+      const bpm = sourceBpm ?? tempoAtTick(doc, start);
+      plan = detectAudioHarmony(channels, sampleRate, { bpm, harmonicRhythmBeats });
+      const at = s => Math.min(end, start + Math.round(s * bpm * 16));
+      plan.chords = plan.chords.map(({ startSec, endSec, ...c }) =>
+        ({ ...c, tick: at(startSec), duration: at(endSec)-at(startSec) })).filter(c => c.duration > 0);
+    }
+    const report = { mode, startBar, endBar, ...plan };
+    if (dryRun) return report;
+    if (session !== this.#session || !isDeepStrictEqual(doc, session.getProject())) throw new Error('Project changed during inference');
+    const chords = plan.chords.map(({ confidence, ...c }) => c);
+    if (replaceMode !== 'replace_all') for (const c of doc.harmony.chords ?? []) {
+      const until = c.tick + c.duration;
+      if (c.tick < start) chords.push({ ...c, duration: Math.min(until,start)-c.tick });
+      if (until > end) chords.push({ ...c, tick: Math.max(end,c.tick), duration: until-Math.max(end,c.tick) });
+    }
+    const edit = { chords: chords.sort((a,b) => a.tick-b.tick) };
+    if (applyKey && plan.detectedKey) {
+      const { root, scale } = plan.detectedKey;
+      const mods = (doc.harmony.modulations ?? []).filter(m => m.bar < startBar || m.bar > endBar);
+      if (startBar === 1) edit.initialKey = { root, scale };
+      else mods.push({ bar: startBar, root, scale });
+      edit.modulations = mods.concat(plan.modulations ?? []).sort((a,b) => a.bar-b.bar);
+    }
+    session.setArrangementStructure(edit);
+    return report;
+  }
+
+  async transcribe({ path, assetId, mode = 'melodic', targetTrackId, patchId = mode === 'drums' ? 'sfz-acoustic-kit' : 'basic-sine', name,
     startBar = 1, sourceBpm, snapToKey, extractGroove, grooveSteps, applyGrooveTrackIds,
     insertMode = 'replace_range', dryRun, ...options }) {
     const session = this.#session, doc = session.getProject();
@@ -58,19 +98,21 @@ export class SessionStore {
     const { channels, sampleRate, frames } = await this.#source(doc, path, assetId);
     const notes = [], edits = [], onsets = [];
     let groove, trackId = targetTrackId;
-    if (mode === 'melodic') {
+    const drums = mode === 'drums' && transcribeDrumsToMidi(channels, sampleRate, options);
+    if (mode !== 'groove_only') {
       const key = keyAtBar(doc, startBar);
       const allowedPitchClasses = snapToKey ? scalePitchClasses(key.root, key.scale) : null;
       const tickAt = sec => start + Math.round(sec * bpm * doc.transport.ppqn / 60);
-      for (const { startSec, endSec, durationSec, ...event } of transcribeAudioToMidi(channels, sampleRate, { ...options, allowedPitchClasses })) {
-        const tick = tickAt(startSec), duration = Math.min(end, tickAt(endSec)) - tick;
+      const events = drums ? drums.hits : transcribeAudioToMidi(channels, sampleRate, { ...options, allowedPitchClasses });
+      for (const { startSec, endSec, durationSec, confidence, piece, ...event } of events) {
+        const tick = tickAt(startSec), duration = Math.min(end, drums ? tick+240 : tickAt(endSec)) - tick;
         if (duration > 0) { notes.push({ ...event, tick, duration }); onsets.push(startSec); }
       }
       if (!notes.length) throw new Error('No voiced notes in arrangement');
       if (trackId && doc.tracks.find(t => t.id === trackId)?.kind === 'audio') throw new Error('Expected MIDI target');
       if (!trackId) {
         trackId = 'midi-' + randomUUID();
-        edits.push({ command: 'configureTrack', params: { action: 'add', trackId, name, instrument: { patchId } } });
+        edits.push({ command: 'configureTrack', params: { action: 'add', trackId, name, instrument: { patchId }, ...(drums && { role: 'rhythm_drums' }) } });
       }
       const last = notes.at(-1);
       const endBar = measures.findIndex(m => m.tick >= last.tick + last.duration);
@@ -84,7 +126,7 @@ export class SessionStore {
       for (const id of ids) edits.push({ command: 'configureTrack', params: { action: 'update', trackId: id, groove } });
       if (!ids.length && mode === 'groove_only') edits.push({ command: 'setArrangementStructure', params: { groove } });
     }
-    const report = { sampleRate, durationSec: frames / sampleRate, notes, noteCount: notes.length, ...(groove && { groove }) };
+    const report = { sampleRate, durationSec: frames / sampleRate, notes, noteCount: notes.length, ...(drums && { pieceCounts: drums.pieceCounts }), ...(groove && { groove }) };
     if (dryRun) return report;
     if (session !== this.#session || !isDeepStrictEqual(doc, session.getProject())) throw new Error('Project changed during transcription');
     session.applyBatch(edits);

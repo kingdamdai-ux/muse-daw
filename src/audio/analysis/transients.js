@@ -5,7 +5,7 @@ export function detectAudioSlices(channels, sampleRate, {
   const length = channels[0]?.length ?? 0;
   if (!length) return [];
   if (!(sampleRate > 0 && bpm > 0 && sliceBeats > 0 && sensitivity >= 0 && sensitivity <= 1 &&
-      minSliceMs >= 20 && minSliceMs <= 2000 && Number.isInteger(maxSlices) && maxSlices >= 1 && maxSlices <= 64) ||
+      minSliceMs >= 20 && minSliceMs <= 2000 && Number.isInteger(maxSlices) && maxSlices >= 1 && maxSlices <= 256) ||
       !['grid', 'transients'].includes(mode) || channels.some(c => c.length !== length)) throw new RangeError('Invalid slicing options');
   const floor = 10 ** (-55 / 20);
   const starts = [];

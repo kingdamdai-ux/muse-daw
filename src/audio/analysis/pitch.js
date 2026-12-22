@@ -6,7 +6,7 @@ function energy(x){
   return sum;
 }
 
-function mono([left, right]){
+export function mono([left, right]){
   if (!right) return left;
   const mix = left.map((v, i) => (v + right[i]) / 2);
   const a = energy(left), b = energy(right);
