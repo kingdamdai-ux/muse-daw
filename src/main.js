@@ -4,7 +4,7 @@ import { loadExternalStems, toLegacyProject } from './audio/project-render.js';
 import { isProjectV2 } from './core/migrate-v1.js';
 import { projectV2Rules } from './core/schema-v2-rules.js';
 import { linearToDb, validateProjectV2, validateSchema } from './core/schema-v2.js';
-import { readMusepack, exportBrowserProjectV2, keepBrowserRouteSettings, projectV2Projection } from './ui/project-v2.js';
+import { readMusepack, writeMusepack, exportBrowserProjectV2, keepBrowserRouteSettings, projectV2Projection } from './ui/project-v2.js';
 import { connectBrowserPreview } from './ui/live-sync.js';
 import { browserRouteProject, hasRouteAudio, prepareProjectRouteAudio } from './audio/route-project.js';
 import { loadRouteEffects } from './audio/dsp/route-effects.js';
@@ -8090,7 +8090,9 @@ function validGrooveTemplates(templates){
 function validGrooveSettings(settings, templates){
   return settings === undefined || (settings && typeof settings.enabled === 'boolean' &&
     Number.isInteger(settings.amount) && inRange(settings.amount, 0, 100) &&
-    !!findGrooveTemplate(templates, settings.template));
+    (settings.template === 'custom' ? Array.isArray(settings.steps) && settings.steps.length >= 2 &&
+      settings.steps.length <= 16 && settings.steps.every(v => inRange(v, -0.5, 0.5)) :
+      !!findGrooveTemplate(templates, settings.template)));
 }
 
 function validNoteLengths(track){
@@ -8521,7 +8523,27 @@ function exportProjectV2(){
 }
 
 function downloadProjectJson(project, extension){
-  var url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }));
+  downloadProjectFile(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }), extension);
+}
+
+async function exportProjectMusepack(){
+  finishTakeRecording();
+  const button = $('btnProjectExportMusepack');
+  button.disabled = true;
+  try {
+    const doc = exportBrowserProjectV2(serializeProject(), $('projectName').value.trim());
+    const bytes = await writeMusepack(doc, { packAssets });
+    downloadProjectFile(new Blob([bytes], { type: 'application/zip' }), '.musepack.zip');
+    $('projectFileStatus').textContent = 'Musepackをエクスポートしました。';
+  } catch (error){
+    $('projectFileStatus').textContent = 'Musepackをエクスポートできませんでした。' + error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function downloadProjectFile(blob, extension){
+  var url = URL.createObjectURL(blob);
   var link = document.createElement('a');
   var name = ($('projectName').value.trim() || 'muse-daw-project').replace(/[\\/:*?"<>|]/g, '_');
   link.href = url;
@@ -10991,6 +11013,9 @@ function renderMasterEqControls(){
     const items = formatRouteInsertBadges(state.masterInserts);
     if (hasDspLanes(state.masterAutomation)) items.push({ kind: 'automation', text: 'EQ / FX Auto' });
     for (const aux of state.routeProject?.source.buses ?? []){
+      if (aux.kind === 'aux' && aux.inserts?.some(i => i.sidechainSourceId)){
+        items.push({ kind: 'sidechain', text: 'Ext Sidechain · ' + aux.name });
+      }
       if (aux.kind === 'aux' && aux.inserts?.some(i => i.enabled && i.type === 'clap-fx')){
         items.push({ kind: 'clap-fx', text: 'Aux CLAP FX · ' + aux.name });
       }
@@ -11230,6 +11255,7 @@ function syncGrooveTemplateControls(){
   }), ...state.grooveTemplates.map(function(template, index){
     return new Option(template.name + '（抽出）', 'user:' + index);
   }));
+  if (settings.template === 'custom') select.add(new Option('カスタムグルーヴ', 'custom'));
   select.value = settings.template;
   $('grooveAmount').value = settings.amount;
   $('grooveAmountVal').textContent = settings.amount + '%';
@@ -12214,6 +12240,7 @@ function mountBassRoutePresets(track, controls){
 const ROUTE_EFFECT_LABELS = [
   ['stereo-chorus', 'ステレオコーラス'],
   ['saturator', 'サチュレーター'],
+  ['stereo-delay', 'ステレオディレイ'],
   ['stereo-imager', 'ステレオイメージャー'],
   ['bus-limiter', 'バスリミッター'],
   ['vca-compressor', 'VCA コンプレッサー'],
@@ -12223,7 +12250,7 @@ const ROUTE_EFFECT_LABELS = [
 
 function formatRouteInsertBadges(inserts = []){
   const names = new Map(ROUTE_EFFECT_LABELS);
-  return inserts.filter(insert => insert?.enabled).map(insert => {
+  const items = inserts.filter(insert => insert?.enabled).map(insert => {
     if (insert.type === 'vca-compressor' && Number.isFinite(insert.params?.mixPct) && insert.params.mixPct < 100){
       return { kind: insert.type, text: 'VCA コンプレッサー (Mix ' + Math.round(insert.params.mixPct) + '%)' };
     }
@@ -12232,6 +12259,8 @@ function formatRouteInsertBadges(inserts = []){
     }
     return { kind: insert.type, text: names.get(insert.type) ?? insert.type };
   });
+  if (inserts.some(i => i.sidechainSourceId)) items.push({ kind: 'sidechain', text: 'Ext Sidechain' });
+  return items;
 }
 
 function renderBadgeRow(container, items){
@@ -12271,7 +12300,7 @@ function mountRouteTrackEffects(track, editor, field = 'routeEffects', onChange 
     bindRouteParameters(parameters, effectParameterRanges(type), { ...existing()?.params }, (name, value) => {
       update({ params: { ...existing()?.params, [name]: value } });
     });
-    if (['saturator', 'stereo-chorus', 'stereo-imager', 'bus-limiter'].includes(type)){
+    if (['saturator', 'stereo-chorus', 'stereo-delay', 'stereo-imager', 'bus-limiter'].includes(type)){
       for (const numeric of parameters.querySelectorAll('input')){
         const slider = document.createElement('input');
         slider.type = 'range';
@@ -13168,6 +13197,11 @@ function hasDspLanes(lanes){
 function mountTimelineRouteBadges(track, section){
   const sourceTrack = track.routeId && state.routeProject?.source?.tracks?.find(item => item.id === track.routeId);
   const items = [];
+  if ((track.groove ?? state.groove)?.template === 'custom') items.push({ kind: 'groove', text: 'Custom Groove' });
+  if (track.routeEffects?.some(i => i.sidechainSourceId) || sourceTrack?.channel.inserts?.some(i => i.sidechainSourceId)){
+    items.push({ kind: 'sidechain', text: 'Ext Sidechain' });
+  }
+  if (sourceTrack?.clips.some(c => c.fadeShape && c.fadeShape !== 'linear')) items.push({ kind: 'fade', text: 'Equal-Power Fade' });
   if ((track.groove ?? state.groove)?.enabled) items.push({ kind: 'groove', text: 'Groove' });
   if (Object.keys(track.noteExpressions ?? {}).length || sourceTrack?.clips.some(c => c.notes?.some(n =>
     ['glideCents', 'pan', 'brightness', 'pressure'].some(k => n[k] !== undefined)))){
@@ -14502,6 +14536,7 @@ function bind(){
     refreshLoopControls();
   });
   $('btnProjectExport').onclick = exportProject;
+  $('btnProjectExportMusepack').onclick = exportProjectMusepack;
   $('btnProjectExportV2').onclick = exportProjectV2;
   $('btnProjectImport').onclick = function(){ $('projectFile').click(); };
   $('projectFile').onchange = function(){

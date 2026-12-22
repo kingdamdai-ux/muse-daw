@@ -1296,6 +1296,23 @@ test('browser opens a standalone Musepack, plays both audio sources and preserve
   assert.deepEqual(saved.buses.find(b => b.id === 'room'), doc.buses[0]);
   assert.ok(saved.master.inserts.some(i => i.type === 'saturator' && i.enabled));
   assert.doesNotMatch(JSON.stringify(saved), /blob:|base64|file:/i);
+  const [bundle] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.click('#btnProjectExportMusepack')]);
+  assert.match(bundle.suggestedFilename(), /\.musepack\.zip$/);
+  const dir = await fs.mkdtemp(join(tmpdir(), 'muse-browser-'));
+  const fresh = new SessionStore();
+  t.after(async () => { await fresh.dispose(); await fs.rm(dir, { recursive: true, force: true }); });
+  const path = join(dir, 'browser.musepack.zip');
+  await bundle.saveAs(path);
+  await fresh.manage({ action: 'load', path });
+  const restored = fresh.session.getProject();
+  assert.deepEqual(restored, saved);
+  const [assetFile] = fresh.audioPaths(restored).values();
+  assert.deepEqual(await fs.readFile(assetFile), Buffer.from(bytes));
+  await page.setInputFiles('#projectFile', path);
+  await page.waitForFunction(() => !document.getElementById('btnProjectImport').disabled);
+  await page.evaluate(() => { window.hits = 0; });
+  await page.click('#btnPlay');
+  await page.waitForFunction(() => window.hits >= 2, null, { timeout: 5000 });
   assert.deepEqual(errors, []);
 });
 
@@ -1488,4 +1505,65 @@ test('equal-power comp has continuous quadrature audio and constant RMS at the s
     return { db, jump };
   }, project);
   assert.ok(db.every(n => Math.abs(n) <= 0.35) && jump < 0.15, JSON.stringify({ db, jump }));
+});
+
+test('browser promotes embedded audio, verifies hashes and preserves decoded samples', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  await page.evaluate(async doc => {
+    const { writeMusepack, readMusepack } = await import('../src/ui/project-v2.js');
+    const { encodeWav } = await import('../src/audio/render-engine.js');
+    const data = Float32Array.from({ length: 4800 }, (_, i) => 0.2 * Math.sin(i / 10));
+    const wav = await encodeWav({ length: data.length, numberOfChannels: 2, sampleRate: 48000, getChannelData: () => data }).arrayBuffer();
+    doc.assets = { sample: { kind: 'audio', uri: 'data:audio/wav;base64,' + btoa(String.fromCharCode(...new Uint8Array(wav))) } };
+    const { project, assets } = await readMusepack(new Blob([await writeMusepack(doc)]));
+    const { uri, sha256 } = project.assets.sample;
+    if (uri !== 'muse-asset://' + sha256 + '.wav' || !doc.assets.sample.uri.startsWith('data:')) throw Error('Promotion failed');
+    const context = new OfflineAudioContext(2, data.length, 48000);
+    const [a, b] = await Promise.all([wav, assets.get(uri).slice(0)].map(bytes => context.decodeAudioData(bytes)));
+    if (a.getChannelData(0).some((v, i) => v !== b.getChannelData(0)[i])) throw Error('PCM mismatch');
+    for (const raw of [null, new Uint8Array(4)]){
+      try { await writeMusepack(project, { fetchAsset: () => raw }); }
+      catch (e) { if (/Missing|mismatch/.test(e.message)) continue; throw e; }
+      throw Error('Missing or corrupt audio accepted');
+    }
+  }, createEmptyProjectV2());
+});
+
+test('M14 custom groove, delay controls, key and fade badges survive UI edits', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.goto('http://127.0.0.1:' + server.address().port + '/index.html');
+  const { session } = new SessionStore();
+  const groove = { enabled: true, template: 'custom', steps: [0, 0.15], amountPct: 100 };
+  session.configureTrack({ action: 'add', trackId: 'lead', groove });
+  session.configureTrack({ action: 'add', trackId: 'take', kind: 'audio' });
+  session.writeAudioClip({ trackId: 'take', startBar: 1, assetId: 'tone', durationTicks: 960, fadeShape: 'equal_power',
+    asset: { kind: 'audio', uri: 'assets/tone.wav', durationSec: 2 } });
+  session.setChannelStrip({ trackId: 'take', inserts: [{ id: 'duck', type: 'dynamic-eq', enabled: true, sidechainSourceId: 'lead' }] });
+  await page.setInputFiles('#projectFile', { name: 'm14.muse.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(session.getProject())) });
+  await page.waitForFunction(() => !document.getElementById('btnProjectImport').disabled);
+  const badges = (await page.locator('.route-badge').allTextContents()).join(' ');
+  for (const label of ['Custom Groove', 'Ext Sidechain', 'Equal-Power Fade']) assert.ok(badges.includes(label), badges);
+  const delay = page.locator('#masterRouteEditor [data-route-effect="stereo-delay"]');
+  assert.equal(await delay.locator('input[type="range"]').count(), 8);
+  await delay.locator('input[type="checkbox"]').evaluate(el => el.click());
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.click('#btnProjectExportV2')]);
+  const saved = validateProjectV2(JSON.parse(await fs.readFile(await download.path(), 'utf8')));
+  assert.equal(saved.master.inserts[0].type, 'stereo-delay');
+  assert.equal(saved.tracks[1].channel.inserts[0].sidechainSourceId, 'lead');
+  assert.deepEqual(saved.tracks[0].groove, groove);
+  assert.equal(saved.tracks[1].clips[0].fadeShape, 'equal_power');
+  assert.deepEqual(errors, []);
 });

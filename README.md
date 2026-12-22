@@ -276,3 +276,29 @@ Windows x64 の Release ホストと Surge XT 1.3.4（Effects を含む）を準
 CLAP v9 のノート別パン、グライド、明るさ、プレッシャーと `synth:Global Volume` のオートメーションを使います。ブラウザーでは `stereo-imager` と `bus-limiter` をライブ調整できます。ネイティブ音源を含む完成音は Hybrid または書き出した WAV で確認してください。
 
 `audio_analyze_mix` は includeBarMetrics で小節別の音量と相関を返し、逆相が続く区間を phase-cancellation として報告します。`audio_auto_mix` の autoMonoBass は既定で低域のステレオ幅を抑えます。[MCP の引数と出力仕様](docs/mcp-protocol.md)
+
+## M14 — Aurora Continuum
+
+Web／Hybrid は 30 件、CLAP は下記の共通 24 件を公開します。
+
+| 用途 | 共通ツール |
+| --- | --- |
+| プロジェクト | `project_manage`, `project_get_overview`, `project_batch_edit`, `browser_preview_sync` |
+| 曲構成と音源検索 | `arrangement_set_structure`, `arrangement_edit`, `catalog_search_sounds`, `harmony_analyze` |
+| トラックとテイク | `track_configure`, `track_comp`, `midi_import`, `audio_to_midi` |
+| クリップ | `clip_read`, `clip_write`, `clip_generate`, `clip_transform` |
+| ミキシング | `automation_write`, `bus_configure`, `mixer_set_channel`, `master_set_chain` |
+| 解析と書き出し | `audio_analyze_mix`, `audio_ab_compare`, `audio_compare_reference`, `audio_export` |
+
+Web／Hybrid の追加 6 件は `sampler_configure`、`audio_slice`、`track_bounce`、`audio_clip_write`、`audio_auto_mix`、`audio_auto_master` です。
+CLAP の `audio_to_midi` はファイル指定、`track_comp` は MIDI テイクのみに対応します。
+
+`catalog_search_sounds` に `patchId` と `paramQuery` を渡すと、登録済みの `synth:*` 名を検索できます。
+`audio_to_midi` は単音採譜とカスタムグルーヴ抽出、`track_comp` は複数テイクの接合に使います。
+音声の `fadeShape` は linear、equal_power、s_curve の 3 種類です。
+`dynamic-eq` と `vca-compressor` に `sidechainSourceId` を指定すると、別トラックまたはグループの音で減衰を制御できます。
+カスタム Aux では `stereo-delay`、`saturator`、外部キーの VCA を順に通し、リードの休符で残響を聞かせられます。
+
+ブラウザーの「Musepackをエクスポート」で録音を含むプロジェクトを保存し、MCP の `project_manage` で読み込めます。
+Surge XT 1.3.4 と Release ホストを準備して `npm run demo:aurora -- .tmp/Aurora-Continuum` を実行すると、
+29〜36 小節に 5/4 拍子を含む 44 小節の曲を新規フォルダーへ書き出します。再実行時は別の出力先を指定してください。

@@ -356,3 +356,5 @@
 .route-badge[data-kind="groove"], .route-badge[data-kind="expression"], .route-badge[data-kind="synth-auto"] {
   background: #172f39; border-color: #439894; color: #bcfff4;
 }
+
+.route-badge[data-kind="fade"], .route-badge[data-kind="sidechain"] { border-color: currentColor; }

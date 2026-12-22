@@ -1,4 +1,4 @@
-import { unpackZipBytes } from '../core/zip.js';
+import { packZipEntries, unpackZipBytes } from '../core/zip.js';
 import { DEFAULT_STEPS, MAX_STEPS } from '../core/constants.js';
 import { findLegacyAuxBus, migrateV1ToV2 } from '../core/migrate-v1.js';
 import { validateProjectV2 } from '../core/schema-v2.js';
@@ -166,12 +166,57 @@ export async function readMusepack(file){
     const name = uri.slice('muse-asset://'.length);
     const bytes = entries.get('assets/' + name);
     if (!bytes) throw new Error('Missing audio: ' + name);
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    if (name.split('.')[0] !== Array.from(digest, n => n.toString(16).padStart(2, '0')).join('')){
+    if (name.split('.')[0] !== await audioHash(bytes)){
       throw new Error('Audio SHA-256 mismatch');
     }
     assets.set(uri, bytes.slice().buffer);
   }
   if (entries.size !== assets.size + 1) throw new Error('Unexpected Musepack entries');
   return { project, assets };
+}
+
+async function audioHash(bytes){
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, n => n.toString(16).padStart(2, '0')).join('');
+}
+
+async function fetchSyncedAsset(uri){
+  const response = await fetch('/__muse_sync/assets/' + uri.slice('muse-asset://'.length), { redirect: 'error' });
+  if (!response.ok) throw new Error('Missing Musepack audio: ' + uri);
+  return response.arrayBuffer();
+}
+
+export async function writeMusepack(project, { packAssets = new Map(), fetchAsset = fetchSyncedAsset } = {}){
+  const doc = validateProjectV2(structuredClone(project));
+  const limit = 512 * 1024 ** 2, files = new Map();
+  let size = 22;
+  function add(name, bytes){
+    size += bytes.length + 76 + 2 * name.length;
+    if (size > limit || files.size >= 256) throw new Error('Musepack exceeds 512 MiB or 256 entries');
+    files.set(name, bytes);
+  }
+  for (const asset of Object.values(doc.assets ?? {})){
+    if (!asset.uri.startsWith('data:')) continue;
+    const match = /^data:audio\/(wav|x-wav|flac);base64,/i.exec(asset.uri);
+    if (!match) throw new Error('Expected WAV or FLAC audio');
+    if (asset.uri.length > limit * 4 / 3 + 64) throw new Error('Musepack exceeds 512 MiB');
+    const bytes = Uint8Array.from(atob(asset.uri.slice(match[0].length)), ch => ch.charCodeAt(0));
+    asset.sha256 = await audioHash(bytes);
+    const name = asset.sha256 + (match[1].toLowerCase() === 'flac' ? '.flac' : '.wav');
+    asset.uri = 'muse-asset://' + name;
+    if (!files.has('assets/' + name)) add('assets/' + name, bytes);
+  }
+  for (const { uri, sha256 } of Object.values(doc.assets ?? {})){
+    if (!uri.startsWith('muse-asset://')) continue;
+    const name = uri.slice('muse-asset://'.length), key = 'assets/' + name;
+    if (sha256 && sha256 !== name.split('.')[0]) throw new Error('Audio SHA-256 mismatch');
+    if (files.has(key)) continue;
+    const raw = packAssets.get(uri) ?? await fetchAsset?.(uri);
+    if (!raw) throw new Error('Missing Musepack audio: ' + name);
+    const bytes = new Uint8Array(raw);
+    if (await audioHash(bytes) !== name.split('.')[0]) throw new Error('Audio SHA-256 mismatch');
+    add(key, bytes);
+  }
+  add('project.muse.json', new TextEncoder().encode(JSON.stringify(validateProjectV2(doc))));
+  return packZipEntries(Array.from(files, ([name, bytes]) => ({ name, bytes })));
 }
