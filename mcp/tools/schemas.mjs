@@ -16,6 +16,9 @@ const boolean = { type: 'boolean' };
 const position = { bar, beat: { type: 'number', minimum: 1 } };
 const range = { startBar: bar, endBar: bar };
 const clip = { trackId: string, ...range };
+const compSegment = { ...range, beat: position.beat, endBeat: position.beat, sourceTrackId: string };
+const comp = { targetTrackId: string, name: string, patchId: string, muteSources: boolean, mode: choice('replace_range', 'merge') };
+const compSegments = items => ({ ...array(items), minItems: 1, maxItems: 128 });
 const analysis = { ...range, includeSections: boolean, includeBarMetrics: boolean, includeStems: boolean, includeMasking: boolean };
 const action = choice('create', 'load', 'save', 'snapshot', 'restore');
 const note = object(
@@ -131,13 +134,17 @@ export const toolSchemas = [
       startBar: bar, rootStartPitch: { ...integer, maximum: 115 }, oneShot: boolean, writeMidiPattern: boolean,
       insertMode: choice('replace_range', 'merge'), dryRun: boolean }),
       anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
+  ['track_comp', 'Assemble ordered audio or MIDI takes in one undoable edit.',
+    object({ ...comp, crossfadeMs: { type: 'number', minimum: 0, maximum: 500 }, alignToTimeline: boolean,
+      ...fields(defs.clip, 'fadeShape'), segments: compSegments(object({ ...compSegment, path: string, assetId: string,
+        ...fields(defs.clip, 'audioOffsetSec', 'gainDb', 'pitchCents') }, ['startBar', 'endBar'])) }, ['segments'])],
   ['track_bounce', 'Resample one track or group into a timeline audio clip in one edit.',
     object({ sourceId: string, ...range, targetTrackId: string, targetStartBar: bar, mode: choice('post_fader', 'pre_fader', 'dry'),
       insertMode: choice('replace_range', 'merge'), muteSource: boolean, name: string }, ['sourceId'])],
   ['audio_clip_write', 'Place a local WAV or FLAC on an audio track. The default duration is the remaining source length.',
     { ...object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
       durationBeats: positive, mode: choice('merge', 'replace_range'),
-      ...fields(defs.clip, 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec') }, ['trackId', 'startBar']), anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
+      ...fields(defs.clip, 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec', 'fadeShape') }, ['trackId', 'startBar']), anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
   ['midi_import', 'Import a local format 0 or 1 MIDI file at 960 PPQN.',
     object({ path: string, targetTrackId: string, startBar: bar, mode: choice('append_tracks', 'merge', 'replace_range'),
       importTransport: boolean, importHarmony: boolean, transposeSemitones: { type: 'integer' } }, ['path'])],
@@ -172,6 +179,9 @@ export const toolSchemas = [
 // Keep tool names stable while advertising the limits of the offline reference host.
 export const clapToolSchemas = toolSchemas.filter(tool => !['audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
+    case 'track_comp':
+      return { ...tool, description: 'Assemble MIDI takes.', inputSchema: object({ ...comp,
+        segments: compSegments(object(compSegment, ['startBar', 'endBar', 'sourceTrackId'])) }, ['segments']) };
     case 'audio_to_midi': {
       const { assetId, ...properties } = tool.inputSchema.properties;
       return { ...tool, inputSchema: object(properties, ['path']) };

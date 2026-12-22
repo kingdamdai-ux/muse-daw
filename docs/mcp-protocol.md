@@ -279,3 +279,11 @@ The audio file is never embedded. All edits undo together.
 Use `catalog_search_sounds` with exact `patchId` and `paramQuery` (case-insensitive AND terms), or set
 `includeSynthParams` to list names without filtering. `totalSynthParams` counts all registered keys.
 `maxSynthParams` defaults to 64 (1–256). Use the returned `synth:` names for normalized automation.
+
+### track_comp
+
+Provide ordered non-overlapping `segments` with inclusive `startBar` and `endBar`, optional `beat` and exclusive
+`endBeat`. Select one `sourceTrackId` per MIDI take. Web and Hybrid also accept audio tracks or `path` / `assetId`
+segments. Use `alignToTimeline` for full takes, or specify `audioOffsetSec`. Adjacent audio takes share a 20 ms
+equal-power overlap when both have handles. Adjust `crossfadeMs` and `fadeShape` (linear, equal_power, s_curve).
+`muteSources` and target edits share one undo. `audio_clip_write` defaults to linear fades.

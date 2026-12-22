@@ -72,6 +72,7 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
     sampler_configure: args => store.configureSampler(args),
     audio_to_midi: args => store.transcribe(args),
     audio_slice: args => store.slice(args),
+    track_comp: args => store.comp(args),
     track_bounce: args => store.bounce(backend, args),
     audio_clip_write: args => store.writeAudioClip(args),
     project_manage: args => store.manage(args),

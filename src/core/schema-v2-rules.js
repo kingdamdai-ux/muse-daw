@@ -500,6 +500,7 @@ export const projectV2Rules = {
         loop: { type: "boolean" },
         audioOffsetSec: { type: "number", minimum: 0 },
         gainDb: { type: "number", minimum: -60, maximum: 24 },
+        fadeShape: { type: "string", enum: ["linear", "equal_power", "s_curve"] },
         fadeInSec: { type: "number", minimum: 0, maximum: 30 },
         fadeOutSec: { type: "number", minimum: 0, maximum: 30 },
         controllers: {

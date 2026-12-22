@@ -1448,3 +1448,44 @@ test('a keyed Aux VCA releases the stereo delay tail after the lead stops', asyn
   }, session.getProject());
   assert.ok(after > during * 2 && during > 0, JSON.stringify({ during, after }));
 });
+
+test('equal-power comp has continuous quadrature audio and constant RMS at the seam', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const { session } = new SessionStore();
+  session.setArrangementStructure({ totalBars: 2, initialBpm: 120 });
+  session.compTrack({ alignToTimeline: true, crossfadeMs: 40, segments: [1,2].map(bar => ({
+    startBar: bar, endBar: bar, assetId: 'a' + bar, asset: { kind: 'audio', uri: 'assets/take' + bar + '.wav', durationSec: 4 },
+  })) });
+  const project = session.getProject();
+  assert.equal(project.tracks[0].clips[1].audioOffsetSec, 2 - 38 / 1920);
+  const { db, jump } = await page.evaluate(async project => {
+    const { startTimelineAudio } = await import('../src/audio/timeline-audio.js');
+    const ctx = new OfflineAudioContext(1, 192000, 48000);
+    const clips = project.tracks[0].clips.map((c, i) => {
+      const buffer = ctx.createBuffer(1, 192000, 48000);
+      const data = buffer.getChannelData(0);
+      for (let n = 0; n < data.length; n++) data[n] = Math.sin(n * Math.PI / 24 + i * Math.PI / 2);
+      return { ...c, buffer, start: c.startTick, end: c.startTick + c.durationTicks };
+    });
+    startTimelineAudio(ctx, ctx.destination, project, clips, 0, 0, 7680);
+    const data = (await ctx.startRendering()).getChannelData(0);
+    const db = [];
+    let jump = 0;
+    for (let start = 94800; start < 97200; start += 240){
+      let sum = 0;
+      for (let i = start; i < start + 240; i++){
+        sum += data[i] ** 2;
+        jump = Math.max(jump, Math.abs(data[i] - data[i - 1]));
+      }
+      db.push(10 * Math.log10(sum / 120));
+    }
+    return { db, jump };
+  }, project);
+  assert.ok(db.every(n => Math.abs(n) <= 0.35) && jump < 0.15, JSON.stringify({ db, jump }));
+});

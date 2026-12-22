@@ -1,3 +1,4 @@
+import { compTrack } from './comping.js';
 import { editArrangement } from './arrangement.js';
 import { createEmptyProjectV2, validateProjectV2 } from './schema-v2.js';
 import { midiTimelinePoint, secondsBetweenTicks, tempoAtTick } from './timeline.js';
@@ -168,7 +169,7 @@ function checkRangeTick(tick, range){
 
 export function writeAudioClip(project, {
   trackId, assetId, asset, startBar, beat = 1, durationBeats, durationTicks: ticks,
-  warp, stretchRatio, sourceBpm, loop, pitchCents, reverse, pan, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0, mode = 'replace_range',
+  warp, stretchRatio, sourceBpm, loop, pitchCents, reverse, pan, audioOffsetSec = 0, gainDb = 0, fadeShape, fadeInSec = 0, fadeOutSec = 0, mode = 'replace_range',
 }){
   const track = findTrack(project, trackId);
   if (track.kind !== 'audio') throw new Error('Audio clips require an audio track');
@@ -206,7 +207,7 @@ export function writeAudioClip(project, {
   const id = nextId(trackId + '-clip', new Set(track.clips.map(c => c.id)));
   if (mode === 'replace_range') track.clips = track.clips.filter(c => !overlaps(c.startTick, c.durationTicks, range));
   (project.assets ??= {})[assetId] = asset;
-  track.clips.push({ id, startTick, durationTicks: ticks, audioAssetId: assetId, audioOffsetSec, gainDb, fadeInSec, fadeOutSec,
+  track.clips.push({ id, startTick, durationTicks: ticks, audioAssetId: assetId, audioOffsetSec, gainDb, fadeInSec, fadeOutSec, ...(fadeShape && { fadeShape }),
     ...definedFields({ warp, stretchRatio, sourceBpm, loop }),
     ...(pitchCents !== undefined && { pitchCents }), ...(reverse && { reverse }), ...(pan !== undefined && { pan }) });
   track.clips.sort((a, b) => a.startTick - b.startTick);
@@ -480,7 +481,7 @@ const editors = {
   editArrangement,
   configureSampler,
   importMidiData, transformClips,
-  setArrangementStructure, configureTrack, configureBus, setChannelStrip, setMasterChain,
+  compTrack, setArrangementStructure, configureTrack, configureBus, setChannelStrip, setMasterChain,
   generateClipPattern, writeClipNotes, writeAudioClip, writeAutomation,
 };
 
@@ -520,6 +521,7 @@ export class ProjectSession {
   editArrangement(params){ return this.#edit('editArrangement', params); }
   setArrangementStructure(params){ return this.#edit('setArrangementStructure', params); }
   configureSampler(params){ return this.#edit('configureSampler', params); }
+  compTrack(params){ return this.#edit('compTrack', params); }
   configureTrack(params){ return this.#edit('configureTrack', params); }
   configureBus(params){ return this.#edit('configureBus', params); }
   setChannelStrip(params){ return this.#edit('setChannelStrip', params); }

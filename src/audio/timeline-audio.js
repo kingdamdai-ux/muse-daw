@@ -78,7 +78,7 @@ function reverseRegion(context, buffer, offset, duration){
 // Clip envelopes stay anchored to the original timeline, even when seeking into a fade.
 export function startTimelineAudio(context, destination, project, clips, firstTick, when, endTick){
   const playing = [];
-  for (const { buffer, start, end, warp, stretchRatio, sourceBpm, loop, pitchCents = 0, pan = 0, reverse, audioOffsetSec = 0, gainDb = 0, fadeInSec = 0, fadeOutSec = 0 } of clips){
+  for (const { buffer, start, end, warp, stretchRatio, sourceBpm, loop, pitchCents = 0, pan = 0, reverse, audioOffsetSec = 0, gainDb = 0, fadeShape, fadeInSec = 0, fadeOutSec = 0 } of clips){
     const first = Math.max(firstTick, start);
     if (first >= Math.min(end, endTick)) continue;
     const span = secondsBetweenTicks(project, start, end);
@@ -113,9 +113,17 @@ export function startTimelineAudio(context, destination, project, clips, firstTi
     source.connect(gain);
     const scale = Math.max(1, (fadeInSec + fadeOutSec) / length);
     const rise = fadeInSec / scale, fall = fadeOutSec / scale;
-    const level = t => 10 ** (gainDb / 20) * Math.min(1, rise ? t / rise : 1, fall ? (length - t) / fall : 1);
+    const curved = fadeShape === 'equal_power' || fadeShape === 's_curve';
+    const shape = u => fadeShape === 'equal_power' ? Math.sin(Math.PI / 2 * u) : u * u * (3 - 2 * u);
+    const level = curved ? t => 10 ** (gainDb / 20) * shape(Math.max(0, Math.min(1,
+      rise ? t / rise : 1, fall ? (length - t) / fall : 1))) : t => 10 ** (gainDb / 20) * Math.min(1, rise ? t / rise : 1, fall ? (length - t) / fall : 1);
     gain.gain.setValueAtTime(level(elapsed), time);
-    for (const t of new Set([rise, length - fall, last])){
+    const points = new Set([rise, length - fall, last]);
+    if (curved) for (let i = 1; i <= 32; i++){
+      points.add(rise * i / 32);
+      points.add(length - fall * i / 32);
+    }
+    for (const t of [...points].sort((a, b) => a - b)){
       if (t > elapsed && t <= last) gain.gain.linearRampToValueAtTime(level(t), time + (t - elapsed));
     }
     const offset = period ? Math.round(elapsed * period.sampleRate) % period.length / period.sampleRate

@@ -18,6 +18,25 @@ export class SessionStore {
   #assetPaths = new Map();
   #session = new ProjectSession();
 
+  async comp({ segments, ...options }) {
+    const session = this.#session, original = session.getProject(), paths = new Map();
+    const resolved = [];
+    for (const { path, ...segment } of segments) {
+      if (path) {
+        if (segment.assetId || segment.sourceTrackId) throw new Error('Specify one take source');
+        const { file, asset, hash } = await inspectAudio(path);
+        segment.assetId = 'audio-' + hash.slice(0, 12);
+        segment.asset = asset;
+        if (asset.uri.startsWith('muse-asset://')) paths.set(asset.uri, file);
+      }
+      resolved.push(segment);
+    }
+    if (session !== this.#session || !isDeepStrictEqual(original, session.getProject())) throw new Error('Project changed during comp');
+    const result = session.compTrack({ ...options, segments: resolved });
+    for (const [uri, file] of paths) this.#assetPaths.set(uri, file);
+    return result;
+  }
+
   async #source(doc, path, assetId) {
     if (Boolean(path) === Boolean(assetId)) throw new Error('Specify either path or assetId');
     const uri = doc.assets?.[assetId]?.uri;
