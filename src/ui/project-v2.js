@@ -140,6 +140,15 @@ export function exportBrowserProjectV2(snapshot, title) {
   if (Object.keys(assets).length || original.assets) doc.assets = assets;
   if (doc.buses.length === 0 && !original.buses) delete doc.buses;
   if (doc.sections === undefined) delete doc.sections;
+  const sources = new Set([...currentIds, ...doc.buses?.filter(b => b.kind === 'group').map(b => b.id) ?? []]);
+  for (const strip of [...doc.tracks, ...doc.buses ?? [], doc.master]) {
+    const channel = strip.channel ?? strip;
+    if (channel.inserts) channel.inserts = channel.inserts.map(fx => {
+      if (!fx.sidechainSourceId || sources.has(fx.sidechainSourceId)) return fx;
+      const { sidechainSourceId, ...rest } = fx;
+      return rest;
+    });
+  }
   return validateProjectV2(doc);
 }
 

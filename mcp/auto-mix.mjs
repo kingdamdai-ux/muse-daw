@@ -29,13 +29,15 @@ function unmaskPairs(parts, findings, limit) {
     if (used.size >= limit) break;
     const [a, b] = f.tracks.map(t => parts.get(t.trackId));
     if (!a || !b) continue;
-    const { channel } = a.priority < b.priority ? a : b;
+    const [dominant, subordinate] = a.priority > b.priority || (a.priority === b.priority && a.level >= b.level)
+      ? [a, b] : [b, a];
+    const { channel } = subordinate;
     if (used.has(channel)) continue;
     const inserts = channel.inserts ??= [];
     const old = inserts.findIndex(i => i.id === 'auto-unmask');
     if (old >= 0 && inserts[old].type !== 'dynamic-eq') continue;
     const frequencyHz = clamp(Math.round(Math.sqrt(f.lowHz * f.highHz)), 20, 18000);
-    inserts[old < 0 ? inserts.length : old] = { id: 'auto-unmask', type: 'dynamic-eq', enabled: true,
+    inserts[old < 0 ? inserts.length : old] = { id: 'auto-unmask', sidechainSourceId: dominant.id, type: 'dynamic-eq', enabled: true,
       params: { frequencyHz, q: 1.8, thresholdDb: -26, maxCutDb: 3.5, attackMs: 10, releaseMs: 120 } };
     used.add(channel);
   }
@@ -70,7 +72,7 @@ export async function autoMix(session, analyzeMix, {
         else inserts.push(imager);
       }
     }
-    parts.set(id, { channel, priority: p.priority, level: level - p.offset, gain: channel.gainDb });
+    parts.set(id, { id, channel, priority: p.priority, level: level - p.offset, gain: channel.gainDb });
     if (autoHighpass && p.hp) highpass(channel, p.hp);
   }
   if (!parts.size || !Number.isFinite(before.master.integratedLufs)) throw new Error('Cannot mix silence');

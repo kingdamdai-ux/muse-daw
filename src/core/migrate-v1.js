@@ -257,6 +257,7 @@ export function migrateV1ToV2(project, { preserveV1Extras = false } = {}){
   for (const target of [...doc.tracks, ...doc.buses, doc.master]){
     for (const fx of (target.channel ?? target).inserts ?? []){
       if (fx.sidechainSourceId && ids.has(fx.sidechainSourceId)) fx.sidechainSourceId = ids.get(fx.sidechainSourceId);
+      else if (fx.sidechainSourceId && ![...ids.values()].includes(fx.sidechainSourceId)) delete fx.sidechainSourceId;
     }
   }
   doc.master.gainDb = linearToDb(project.master ?? 0.8);

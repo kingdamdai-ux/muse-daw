@@ -37,10 +37,12 @@ export function loadRouteEffects(context) {
 }
 
 export function createRouteEffectNode(context, effect, onError) {
+  const externalSidechain = Boolean(effect.sidechainSourceId);
   const node = new AudioWorkletNode(context, 'muse-route-effect', {
+    numberOfInputs: externalSidechain ? 2 : 1,
     channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2],
     parameterData: Object.fromEntries(Object.entries(effect.params).map(([k, v]) => [effect.type + '.' + k, v])),
-    processorOptions: { type: effect.type, params: effect.params },
+    processorOptions: { type: effect.type, params: effect.params, externalSidechain },
   });
   node.onprocessorerror = () => onError(new Error(`Audio effect ${effect.id} (${effect.type}) stopped`));
   return node;

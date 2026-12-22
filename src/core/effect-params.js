@@ -68,6 +68,8 @@ export function normalizeEffectParams(type, params = {}, path = type) {
   }));
 }
 
+export const SIDECHAINABLE_EFFECTS = new Set(['clap-fx', 'dynamic-eq', 'vca-compressor']);
+
 export function validateEffectSettings(project) {
   const groups = (project.buses ?? []).filter(bus => bus.kind === 'group');
   const sources = new Set([...project.tracks, ...groups].map(t => t.id));
@@ -76,10 +78,16 @@ export function validateEffectSettings(project) {
     const keys = [];
     for (const fx of (target.channel ?? target).inserts ?? []) {
       if (fx.sidechainSourceId === undefined) continue;
-      if (fx.type !== 'clap-fx' || !sources.has(fx.sidechainSourceId)) throw new Error('Invalid CLAP FX sidechain source');
+      if (!SIDECHAINABLE_EFFECTS.has(fx.type) || !sources.has(fx.sidechainSourceId)) throw new Error('Invalid FX sidechain source or effect type');
       keys.push(fx.sidechainSourceId);
     }
     if (target.kind === 'group') keys.push(...project.tracks.filter(t => t.outputBusId === target.id).map(t => t.id));
+    if (target.kind === 'aux') {
+      for (const t of project.tracks) {
+        if (t.channel.sends?.some(s => s.busId === target.id) ||
+            t.automation?.['send:' + target.id] || t.automation?.[target.id + 'Send']) keys.push(t.id);
+      }
+    }
     dependencies.set(target.id ?? 'master', keys);
   }
   const visiting = new Set();

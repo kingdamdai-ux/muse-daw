@@ -23,21 +23,21 @@ class RouteEffectProcessor extends AudioWorkletProcessor {
       ({ name: type + '.' + name, automationRate: 'k-rate', defaultValue: initial, minValue: min, maxValue: max })));
   }
 
-  constructor({ processorOptions: { type, params } }) {
+  constructor({ processorOptions: { type, params, externalSidechain } }) {
     super();
     this.controls = Object.keys(params).map(name => [name, type + '.' + name]);
     this.params = params;
-    this.processBlock = processors[type](sampleRate, params);
+    this.processBlock = processors[type](sampleRate, params, { externalSidechain });
   }
 
-  process([input], [output], parameters) {
+  process(inputs, [output], parameters) {
     for (const [key, id] of this.controls){
       const value = parameters[id]?.[0];
       if (value !== undefined && value !== Math.fround(this.params[key])){
         this.params[key] += (value - this.params[key]) * 0.4;
       }
     }
-    this.processBlock(input, output);
+    this.processBlock(inputs[0] ?? [], output, inputs[1]);
     return true;
   }
 }

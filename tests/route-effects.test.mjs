@@ -231,3 +231,35 @@ test('linked bus limiter bounds +6 dB bursts across quantum boundaries', async (
   assert.ok(Math.max(...out[0]) <= 10 ** (-2.95 / 20) && Math.max(...out[0]) > 0.6);
   assert.ok(Math.max(...out[1]) < 0.2);
 });
+
+test('externally keyed EQ and VCA never self-detect and respond to a separate tone', () => {
+  const signal = Float32Array.from({ length: 48000 }, (_, i) => 0.5 * Math.sin(i * Math.PI / 24));
+  for (const [type, create] of [['dynamic-eq', createDynamicEq], ['vca-compressor', createCompressor]]){
+    const params = normalizeEffectParams(type, { thresholdDb: -35, ...(type === 'dynamic-eq' && { frequencyHz: 1000, maxCutDb: 12 }) });
+    const apply = create(48000, params, { externalSidechain: true });
+    const output = [new Float32Array(signal.length)];
+    for (const key of [undefined, [], [new Float32Array(signal.length)]]){
+      apply([signal], output, key);
+      assert.deepEqual(output[0], signal);
+    }
+    apply([signal], output, [signal]);
+    assert.ok(Math.max(...output[0].subarray(24000)) < 0.25);
+  }
+});
+
+test('Web keys reject cycles, invalid effects and dangling sources, removal cleans all strips', () => {
+  const s = new ProjectSession();
+  for (const trackId of ['a', 'b']) s.configureTrack({ action: 'add', trackId });
+  const inserts = [{ id: 'duck', type: 'dynamic-eq', enabled: true, sidechainSourceId: 'a' }];
+  assert.throws(() => s.setChannelStrip({ trackId: 'a', inserts }), /Circular/);
+  s.setChannelStrip({ trackId: 'b', inserts });
+  assert.throws(() => s.setChannelStrip({ trackId: 'a', inserts: [{ ...inserts[0], sidechainSourceId: 'b' }] }), /Circular/);
+  assert.throws(() => s.setChannelStrip({ trackId: 'b', inserts: [{ ...inserts[0], type: 'saturator' }] }), /sidechain/);
+  s.configureBus({ busId: 'bus', name: 'Group', kind: 'group', inserts });
+  s.configureTrack({ action: 'update', trackId: 'a', outputBusId: 'bus' });
+  assert.throws(() => s.setChannelStrip({ trackId: 'a', inserts: [{ ...inserts[0], sidechainSourceId: 'bus' }] }), /Circular/);
+  s.setMasterChain({ inserts });
+  s.configureTrack({ action: 'remove', trackId: 'a' });
+  const doc = s.getProject();
+  for (const strip of [doc.tracks[0].channel, doc.buses[0], doc.master]) assert.ok(!strip.inserts[0].sidechainSourceId);
+});

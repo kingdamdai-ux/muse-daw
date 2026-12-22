@@ -193,6 +193,7 @@ test('auto mix preserves existing processing, respects roles and commits only af
   assert.equal(bass.inserts[0].params.lowWidthPct, 0);
   assert.deepEqual(pad.inserts.map(f => f.id), ['glue', 'auto-unmask']);
   assert.equal(pad.inserts[1].params.frequencyHz, 400);
+  assert.equal(pad.inserts[1].sidechainSourceId, original.tracks[0].id);
   assert.ok(store.session.undo());
   assert.deepEqual(store.session.getProject(), original);
   fail = true;

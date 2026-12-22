@@ -19,9 +19,9 @@ export function compressorGainDb(inputDb, thresholdDb, ratio, kneeDb) {
   return slope * (excess + halfKnee) ** 2 / (2 * kneeDb);
 }
 
-export function createCompressor(sampleRate, params) {
+export function createCompressor(sampleRate, params, { externalSidechain = false } = {}) {
   let gainDb = 0;
-  return (input, output) => {
+  return (input, output, sidechain) => {
     const { thresholdDb, ratio, kneeDb, attackMs, releaseMs, makeupDb, driveDb, mixPct = 100 } = params;
     const attack = timeCoefficient(attackMs, sampleRate);
     const release = timeCoefficient(releaseMs, sampleRate);
@@ -31,7 +31,8 @@ export function createCompressor(sampleRate, params) {
     const mix = mixPct / 100;
     const dryMix = 1 - mix;
     for (let frame = 0; frame < output[0].length; frame++) {
-      const target = compressorGainDb(amplitudeDb(linkedPeak(input, frame)), thresholdDb, ratio, kneeDb);
+      const peak = externalSidechain ? (sidechain?.[0]?.length ? linkedPeak(sidechain, frame) : 0) : linkedPeak(input, frame);
+      const target = compressorGainDb(amplitudeDb(peak), thresholdDb, ratio, kneeDb);
       const coefficient = target < gainDb ? attack : release;
       gainDb = target + coefficient * (gainDb - target);
       const gain = 10 ** ((gainDb + makeupDb) / 20);

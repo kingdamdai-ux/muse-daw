@@ -1394,3 +1394,27 @@ test('browser preserves M13 timing, sliced zones, synth automation and expressio
   assert.deepEqual(saved.master.inserts.map(f => f.type), ['stereo-imager', 'bus-limiter']);
   assert.deepEqual(errors, []);
 });
+
+test('auto-unmask only attenuates accompaniment stems during lead notes', async t => {
+  const store = new SessionStore(), backend = new WebHeadlessBackend();
+  const call = createToolHandler(store, backend);
+  t.after(() => backend.dispose());
+  store.session.setArrangementStructure({ totalBars: 4 });
+  for (const role of ['pad', 'lead']){
+    store.session.configureTrack({ action: 'add', role, trackId: role });
+    store.session.writeClipNotes({ trackId: role, startBar: 1, endBar: 4, notes:
+      (role === 'pad' ? [1,2,3,4] : [3,4]).map(bar => ({ bar, beat: 1, durationBeats: 3, pitch: 84, velocity: 120 })) });
+  }
+  await call('audio_auto_mix', { startBar: 1, endBar: 4 });
+  const project = store.session.getProject();
+  const fx = project.tracks[0].channel.inserts.find(f => f.id === 'auto-unmask');
+  assert.equal(fx.sidechainSourceId, 'lead');
+  async function level(startBar){
+    const result = await backend.analyzeMix({ project, startBar, endBar: startBar + 1, includeStems: true });
+    return result.stems[0].integratedLufs;
+  }
+  const solo = await level(1), overlap = await level(3);
+  fx.enabled = false;
+  assert.ok(Math.abs(solo - await level(1)) < 1e-6);
+  assert.ok(overlap < await level(3) - 0.1);
+});

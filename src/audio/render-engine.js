@@ -239,6 +239,13 @@ function hasPartSolo(track){
 
 /** @param {{ folderId?: number }} track
  *  @param {{ folders?: TrackFolder[] }} project */
+const stripId = strip => strip.routeId ?? strip.sourceId;
+function webKeyIds(route){
+  const effects = [...route.trackEffects?.values() ?? [], ...route.busEffects?.values() ?? [],
+    route.masterEffects ?? [], ...(route.auxRoutes ?? []).map(a => a.effects)];
+  return new Set(effects.flat().map(f => f.sidechainSourceId).filter(Boolean));
+}
+
 function trackFolder(track, project){
   return track.folderId === undefined ? undefined : project.folders?.find(folder => folder.id === track.folderId);
 }
@@ -880,8 +887,33 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     const points = lanes?.[key];
     if (points?.length && param) automated.set(points, { param, convert });
   }
+  const keyNodes = new Map();
+  const isolatedGroups = new Map();
+  function connectKeys(){
+    for (const [node, id] of keyNodes){
+      const source = project.tracks.find(t => stripId(t) === id);
+      if (source){
+        const channel = channels.get(source);
+        if (channel && !trackMuted(source, project)) (channel.trim ?? channel.eqInput).connect(node, 0, 1);
+        continue;
+      }
+      const group = (project.keyFolders ?? project.folders)?.find(f => stripId(f) === id);
+      if (!group || group.mute) continue;
+      let tap = folderBuses.get(group)?.dry.preFader ?? isolatedGroups.get(group);
+      if (!tap){
+        // Individual stems do not route through the mix bus. Sum the group into a silent detector tap.
+        tap = c.createGain();
+        isolatedGroups.set(group, tap);
+        for (const [child, channel] of channels){
+          if (child.folderId === group.id && !child.mute) channel.output.connect(tap);
+        }
+      }
+      tap.connect(node, 0, 1);
+    }
+  }
   function effectNode(effect, lanes){
     const node = createRouteEffectNode(c, effect, reportRouteEffectError);
+    if (effect.sidechainSourceId) keyNodes.set(node, effect.sidechainSourceId);
     for (const name of Object.keys(effect.params)){
       registerParam(lanes, 'fx:' + effect.id + ':' + name, node.parameters.get(effect.type + '.' + name));
     }
@@ -1204,7 +1236,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     var quality = createQualityChain(c);
     var dynamics = c.createGain();
     var duck = duckControl(dynamics);
-    const postFader = track.auxPreFader || track.reverbPreFader || track.delayPreFader ? trackInput(track, null, false) : null;
+    const postFader = webKeyIds(routeAudio).has(stripId(track)) || track.auxPreFader || track.reverbPreFader || track.delayPreFader ? trackInput(track, null, false) : null;
     if (postFader) duck.gain.connect(postFader.gain);
     var output = postFader?.output ?? duck.gain;
     if (!folderRouting && !project.keyOnly?.has(track)) output.connect(mix);
@@ -1481,6 +1513,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     if (!withMeters || routeAudio !== project) syncDuckers();
     syncFolderMix();
     syncAux();
+    connectKeys();
   }
 
   function applyFx(){
@@ -1563,6 +1596,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       finalStage = last;
     }
 
+    connectKeys();
     limiter.setStrength(processing.limiter.strength);
     limiter.setOversample(project.quality.oversample);
 
@@ -1666,6 +1700,7 @@ function restoreProjectTracks(p, steps){
     var track = createTrack(saved.type);
     track.name = saved.name ?? track.name;
     track.folderId = saved.folderId;
+    if (saved.sourceId) track.sourceId = saved.sourceId;
     track.mute = !!saved.mute;
     track.solo = !!saved.solo;
     track.eq = normalizeEq(saved.eq);
@@ -3047,6 +3082,26 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
       const source = project.tracks[sc.trigger];
       if (source && !trackMuted(source, project) && !tracks.includes(source)) keyOnly.add(source);
     }
+    const visited = new Set();
+    const folders = project.keyFolders ?? project.folders ?? [];
+    function requireKeys(effects){
+      for (const fx of effects ?? []){
+        const id = fx.sidechainSourceId;
+        if (!id || visited.has(id)) continue;
+        visited.add(id);
+        const group = folders.find(f => stripId(f) === id);
+        if (group?.mute) continue;
+        for (const t of project.tracks){
+          if (group ? t.folderId !== group.id : stripId(t) !== id) continue;
+          if (t.mute || folders.find(f => f.id === t.folderId)?.mute) continue;
+          if (!tracks.includes(t)) keyOnly.add(t);
+          requireKeys(project.trackEffects?.get(t));
+        }
+        if (group) requireKeys(project.busEffects?.get(group));
+      }
+    }
+    for (const track of tracks) requireKeys(project.trackEffects?.get(track));
+    if (routing === 'bus') for (const folder of project.folders ?? []) requireKeys(project.busEffects?.get(folder));
     if (keyOnly.size) tracks = [...tracks, ...keyOnly];
   }
   var audioProject = separateTrack || useMaximizer ? {

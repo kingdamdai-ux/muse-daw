@@ -2,13 +2,14 @@ import { timeCoefficient } from './dynamics.js';
 
 const CONTROL_FRAMES = 16;
 
-export function createDynamicEq(sampleRate, params) {
+export function createDynamicEq(sampleRate, params, { externalSidechain = false } = {}) {
   const detectorZ1 = new Float64Array(2), detectorZ2 = new Float64Array(2);
   const filterZ1 = new Float64Array(2), filterZ2 = new Float64Array(2);
   let envelope = 0, counter = 0, previousCut, previousAlpha, previousCosine;
   let b0 = 1, b2 = 0, a1 = 0, a2 = 0;
 
-  return (input, output) => {
+  return (input, output, sidechain) => {
+    const detector = externalSidechain ? sidechain : input;
     const { frequencyHz, q, thresholdDb, maxCutDb, attackMs, releaseMs } = params;
     const angle = 2 * Math.PI * Math.min(frequencyHz, sampleRate * 0.45) / sampleRate;
     const cosine = Math.cos(angle);
@@ -21,7 +22,7 @@ export function createDynamicEq(sampleRate, params) {
     for (let frame = 0; frame < output[0].length; frame++) {
       let power = 0;
       for (let channel = 0; channel < output.length; channel++) {
-        const sample = input[channel]?.[frame] ?? 0;
+        const sample = detector?.[channel]?.[frame] ?? 0;
         const band = bandGain * sample + detectorZ1[channel];
         detectorZ1[channel] = detectorZ2[channel] - bandA1 * band;
         detectorZ2[channel] = -bandGain * sample - bandA2 * band;
@@ -47,6 +48,11 @@ export function createDynamicEq(sampleRate, params) {
 
       for (let channel = 0; channel < output.length; channel++) {
         const sample = input[channel]?.[frame] ?? 0;
+        if (externalSidechain && !previousCut) {
+          filterZ1[channel] = filterZ2[channel] = 0;
+          output[channel][frame] = sample;
+          continue;
+        }
         const filtered = b0 * sample + filterZ1[channel];
         filterZ1[channel] = a1 * (sample - filtered) + filterZ2[channel];
         filterZ2[channel] = b2 * sample - a2 * filtered;

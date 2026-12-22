@@ -85,6 +85,11 @@ function configureTrack(project, { action, trackId, name, kind, role, outputBusI
     Object.assign(track, settings);
   } else if (action === 'remove'){
     project.tracks.splice(project.tracks.indexOf(track), 1);
+    for (const strip of [...project.tracks, ...project.buses ?? [], project.master]){
+      for (const fx of (strip.channel ?? strip).inserts ?? []){
+        if (fx.sidechainSourceId === trackId) delete fx.sidechainSourceId;
+      }
+    }
     for (const { channel } of project.tracks){
       if (channel.sidechain?.sourceTrackId === trackId) delete channel.sidechain.sourceTrackId;
     }

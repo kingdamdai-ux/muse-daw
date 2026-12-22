@@ -124,6 +124,7 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
     Object.assign(audioProject, await prepareProjectRouteAudio({ ...project, master,
       auxBuffers: new Map(aux.map(t => [t.id, t.externalStemBuffer])), buses: [...groups, ...(project.buses ?? []).filter(b => b.kind !== 'group')] }, audioProject.tracks, sampleRate, audioProject.folders, '/__muse_assets/'));
   }
+  audioProject.keyFolders = audioProject.folders;
   await prepareProjectAudio(audioProject);
   const firstStep = measures ? stepAt(startBar - 1) : (startBar - 1) * DEFAULT_STEPS;
   const endStep = measures ? stepAt(endBar) : Math.min(endBar * DEFAULT_STEPS, stepCount);
