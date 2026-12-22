@@ -43,13 +43,24 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate, fold
         points: lane?.points.map(p => ({ tick: p.tick / 80, value: p.value, interpolation: p.interp ?? 'step' })),
       });
     }
+    const groupSends = new Map();
+    for (const [i, group] of project.buses.filter(b => b.kind === 'group').entries()){
+      const send = group.sends?.find(s => s.busId === bus.id);
+      const legacy = bus.inserts?.find(i => ['reverb','delay'].includes(i.type));
+      const lane = group.automation?.['send:' + bus.id] ?? group.automation?.[key] ??
+        (legacy && group.automation?.[legacy.type + 'Send']);
+      if (send?.gainDb > -120 || lane?.points.length) groupSends.set(folders[i], {
+        gain: send ? 10 ** (send.gainDb / 20) : 0, pre: send?.preFader,
+        points: lane?.points.map(p => ({ tick: p.tick / 80, value: p.value, interpolation: p.interp ?? 'step' })),
+      });
+    }
     const buffer = project.auxBuffers?.get(id);
     const last = buffer ? bus.inserts.findLastIndex(f => f.type === 'clap-fx' && f.enabled) : -1;
     const effects = bus.inserts.slice(last + 1).filter(f => f.enabled)
       .map(f => f.type === 'reverb' && f.preset === FDN_ROOM ? { ...f, type: FDN_ROOM } : f)
       .filter(f => AUX_WEB_EFFECTS.includes(f.type) || f.type === FDN_ROOM)
       .map(f => ({ ...f, params: normalizeEffectParams(f.type, f.params) }));
-    return { id, bus, sends, effects, buffer, lanes: fromAutomation(bus.automation, Infinity, ['vol', 'pan']) };
+    return { id, bus, sends, groupSends, effects, buffer, lanes: fromAutomation(bus.automation, Infinity, ['vol', 'pan']) };
   });
   return { auxRoutes, masterEffects: prepareMasterEffects(project), timelineAudio, instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
 }
@@ -68,7 +79,8 @@ export function browserRouteProject(project) {
       depthPct: track.sidechain.depth, releaseMs: track.sidechain.release,
     } : original.get(track.routeId)?.channel.sidechain },
   }));
-  const buses = (project.folders ?? []).map(folder => ({ kind: 'group', id: folder.id, inserts: folder.inserts }));
+  const buses = (project.folders ?? []).map(folder => ({ ...source?.buses?.find(b => b.id === folder.routeId), kind: 'group', id: folder.routeId ?? folder.id,
+    sends: folder.routeSends, inserts: folder.inserts }));
   buses.push(...(source?.buses ?? []).filter(customAux));
   if (project.routeReverb && !customAux(project.routeReverb)) buses.push(project.routeReverb);
   return { tracks, transport: source?.transport, harmony: source?.harmony, auxBuffers: project.auxBuffers, master: { inserts: project.masterInserts }, assets: source?.assets, buses };

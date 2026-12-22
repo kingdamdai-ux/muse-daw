@@ -684,3 +684,15 @@ test('CLAP discovery accepts legacy names and validates optional normalized info
   await saveMap(plugin);
   await assert.rejects(backend().patchResolver.search(query), /Invalid|invalid/);
 });
+
+test('MCP batch writes an exponential synth control and beat overrides', async () => {
+  const store = new SessionStore(), call = createToolHandler(store, {}, clapToolSchemas);
+  const { trackId } = await call('track_configure', { action:'add' });
+  await call('project_batch_edit',{ operations: [{ tool:'automation_write',arguments: {
+    targetId:trackId,param:'synth:Volume', generator: { startBar:1,endBar:1,shape:'exp_rise',minValue:0,maxValue:1 },
+    points:[{bar:1,beat:2,value:0.1}] } }] });
+  const points = store.session.getProject().tracks[0].automation['synth:Volume'].points;
+  assert.equal(points.at(-1).value,1);
+  assert.equal(points.find(p => p.tick === 960).value,0.1);
+  assert.equal(points.find(p => p.tick === 1920).value,0.125);
+});

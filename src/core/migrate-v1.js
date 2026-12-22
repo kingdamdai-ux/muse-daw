@@ -156,6 +156,8 @@ function toBuses(project, tracks, scale){
     .map(([key, points]) => [key, toLane(points, scale)]));
   const buses = (project.folders ?? []).map(folder => ({
     id: groupId(folder.id), kind: 'group', name: folder.name,
+    ...(folder.parentFolderId && project.folders.some(f => f.id === folder.parentFolderId) && { outputBusId: groupId(folder.parentFolderId) }),
+    ...(folder.routeSends && { sends: structuredClone(folder.routeSends) }),
     ...(folder.eq && { eq: structuredClone(folder.eq) }),
     ...(folder.inserts && { inserts: structuredClone(folder.inserts) }),
     ...(folder.automation && { automation: convert(folder.automation) }),
@@ -387,7 +389,7 @@ function fromControllers(clips, lastTick){
 export function fromAutomation(automation, lastTick, allowed = ['vol', 'pan', ...Object.keys(SENDS)]){
   const lanes = new Map();
   collectPoints(automation, 0, lanes, lastTick, (tick, point, key) => {
-    if (/^(?:fx:|eq:|macro[1-8]$)/.test(key)){
+    if (/^(?:send:|fx:|eq:|macro[1-8]$)/.test(key)){
       return { tick: v2TickToV1(tick), value: point.value, interpolation: point.interp ?? 'step' };
     }
     if (!allowed.includes(key)) return;
@@ -618,8 +620,20 @@ function decode(doc, steps, resolveAudioAsset){
   const tracks = doc.tracks.map((track, index) => fromTrack(track, index, doc, steps, ids, busIds, resolveAudioAsset));
   if (hasKeys) tracks.forEach((t, i) => { t.sourceId = doc.tracks[i].id; });
   const decodedFolders = folders.map((bus, index) => {
-    const lanes = bus.automation ? fromAutomation(bus.automation, lastTick, ['vol', 'pan']) : null;
+    const lanes = bus.automation ? fromAutomation(bus.automation, lastTick, ['vol', 'pan', ...Object.keys(SENDS)]) : null;
+    const sends = legacyChannel(bus,busIds);
+    for (const [key,type] of Object.entries(SENDS)){
+      const id = busIds[type];
+      if (!id || !lanes?.['send:'+id]) continue;
+      lanes[key] = lanes['send:'+id];
+      delete lanes['send:'+id];
+    }
     return {
+      ...(ids.has(bus.outputBusId) && { parentFolderId: ids.get(bus.outputBusId) }),
+      ...(bus.sends && { routeSends: bus.sends.map(s => ({
+        ...s, busId: Object.keys(busIds).find(type => busIds[type] === s.busId) ?? s.busId })), sends: {
+        reverbSend: sends.reverbSend, delaySend: sends.delaySend,
+        reverbPreFader: !!sends.reverbPreFader, delayPreFader: !!sends.delayPreFader } }),
       ...(hasKeys && { sourceId: bus.id }),
       id: index + 1, name: bus.name.slice(0, 80).trim() || 'Group', collapsed: false, vol: gain(bus.gainDb),
       pan: bus.pan, mute: bus.mute ?? false, solo: bus.solo ?? false,

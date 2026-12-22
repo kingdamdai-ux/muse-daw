@@ -1,3 +1,4 @@
+import { generateAutomationPoints } from './automation.js';
 import { compTrack } from './comping.js';
 import { editArrangement } from './arrangement.js';
 import { createEmptyProjectV2, validateProjectV2 } from './schema-v2.js';
@@ -104,8 +105,8 @@ function definedFields(fields){
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 }
 
-function configureBus(project, { busId, kind, name, gainDb, pan, mute, solo, eq, inserts }){
-  const settings = definedFields({ kind, name, gainDb, pan, mute, solo, eq, inserts });
+function configureBus(project, { busId, kind, name, gainDb, pan, mute, solo, eq, inserts, outputBusId, sends }){
+  const settings = definedFields({ kind, name, gainDb, pan, mute, solo, eq, inserts, outputBusId, sends });
   const buses = project.buses ??= [];
   const bus = buses.find(({ id }) => id === busId);
   if (bus){
@@ -283,7 +284,7 @@ function writeClipNotes(project, {
   }
 }
 
-function writeAutomation(project, { targetId, param, points, clearRange }){
+function writeAutomation(project, { targetId, param, points = [], generator, clearRange }){
   const target = targetId === 'master' ? project.master :
     project.tracks.find(({ id }) => id === targetId) ?? project.buses?.find(({ id }) => id === targetId);
   if (!target) throw new Error(`Unknown automation target: ${targetId}`);
@@ -296,6 +297,15 @@ function writeAutomation(project, { targetId, param, points, clearRange }){
       throw new RangeError('clearRange requires ascending nonnegative startTick and endTick');
     }
     previous = previous.filter(point => !inRange(point.tick, { start, end }));
+  }
+  const measures = measureMap(project);
+  points = points.map(p => rangePoint(p, measures));
+  if (generator){
+    const { start,end } = clipRange(measures,generator.startBar,generator.endBar);
+    previous = previous.filter(p => p.tick < start || p.tick > end);
+    const merged = new Map(generateAutomationPoints(project,generator).map(p => [p.tick,p]));
+    for (const p of points) merged.set(p.tick,p);
+    points = [...merged.values()];
   }
   // A new point replaces the previous point at the same tick.
   const incomingTicks = new Set(points.map(({ tick }) => tick));

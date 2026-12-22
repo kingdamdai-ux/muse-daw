@@ -1630,3 +1630,33 @@ test('Trance Gate closes with muted key and multiband mastering converges in one
   store.session.undo();
   assert.deepEqual(store.session.getProject(),before);
 });
+
+test('nested bus bounce sums two branches and exports one parent and its Aux return', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:' + server.address().port + '/tests/headless-runner.html');
+  const { session: s } = new SessionStore();
+  s.configureBus({ busId: 'room', kind: 'aux', inserts: [{ id: 'echo', type: 'stereo-delay', enabled: true }] });
+  s.configureBus({ busId: 'drums', sends: [{ busId: 'room', gainDb: -6 }],
+    inserts: [{ id: 'limit', type: 'bus-limiter', enabled: true }] });
+  for (const [i,busId] of ['core','top'].entries()){
+    s.configureBus({ busId, outputBusId: 'drums' });
+    const trackId = s.configureTrack({ action: 'add', outputBusId: busId });
+    s.writeClipNotes({ trackId, startBar: 1, endBar: 1, notes: [{ tick: i*1920, pitch: 60+i, duration: 960, velocity: 110 }] });
+  }
+  const result = await page.evaluate(async project => {
+    const { renderProject } = window.__MUSE_HEADLESS__;
+    const { stems } = await renderProject({ project, stems:true, stemMode:'buses', includeReturns:true });
+    const { master } = await renderProject({ project, bounce: { sourceId:'drums',start:0,end:3840 } });
+    project.buses[1].mute = true;
+    const silent = await renderProject({ project });
+    return { ids: stems.map(s => s.trackId), active: stems.every(s => s.buffer.getChannelData(0).some(Boolean)),
+      pulses: [0,48000].map(i => master.buffer.getChannelData(0).slice(i,i+20000).some(Boolean)),
+      muted: !silent.master.buffer.getChannelData(0).some(Boolean) };
+  },s.getProject());
+  assert.deepEqual(result,{ ids:['drums','room'],active:true,pulses:[true,true],muted:true });
+});

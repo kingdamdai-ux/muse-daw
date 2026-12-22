@@ -119,11 +119,21 @@ export class HybridBackend extends AudioBackendAdapter {
     const fxTracks = project.tracks.filter(t => !t.channel.mute &&
       t.channel.inserts?.some(insert => insert.enabled && insert.type === 'clap-fx'));
     const activeFx = effect => effect.enabled && effect.type === 'clap-fx';
-    const groups = (project.buses ?? []).filter(bus => bus.kind === 'group' && !bus.mute &&
-      bus.inserts?.some(activeFx) && project.tracks.some(t => !t.channel.mute && t.outputBusId === bus.id));
+    const parents = new Map((project.buses ?? []).filter(b => b.kind === 'group').map(b => [b.id,b]));
+    const path = t => {
+      const chain = [];
+      for (let p = parents.get(t.outputBusId); p; p = parents.get(p.outputBusId)){
+        if (chain.includes(p)) throw new Error('Circular bus routing');
+        chain.push(p);
+      }
+      return chain;
+    };
+    const audible = project.tracks.filter(t => !t.channel.mute && !path(t).some(b => b.mute));
+    const routed = [...parents.values()].filter(b => audible.some(t => path(t).includes(b)));
+    const groups = routed.filter(b => b.inserts?.some(activeFx)).sort((a,b) => path(b).length-path(a).length);
     const auxes = (project.buses ?? []).filter(b => b.kind === 'aux' && !b.mute && b.inserts?.some(activeFx) &&
-      project.tracks.some(t => !t.channel.mute && (t.channel.sends?.some(s => s.busId === b.id && s.gainDb > -120) ||
-        t.automation?.[b.id + 'Send']?.points.length || t.automation?.['send:' + b.id]?.points.length)));
+      [...audible,...routed].some(t => (t.channel ?? t).sends?.some(s => s.busId === b.id && s.gainDb > -120) ||
+        t.automation?.[b.id + 'Send']?.points.length || t.automation?.['send:' + b.id]?.points.length));
     const masterFx = project.master.inserts?.some(activeFx);
     if (!clapTracks.length && !fxTracks.length && !groups.length && !auxes.length && !masterFx) return consume([]);
     if (clapTracks.length > 32 || new Set(clapTracks.map(t => t.id)).size !== clapTracks.length) {
@@ -154,7 +164,8 @@ export class HybridBackend extends AudioBackendAdapter {
           if (track) return getDry(track);
           const bus = project.buses?.find(b => b.kind === 'group' && b.id === id);
           if (!bus) throw new Error('Unknown sidechain source: ' + id);
-          for (const child of fxTracks.filter(t => t.outputBusId === id)) await processTrack(child);
+          for (const child of fxTracks.filter(t => path(t).includes(bus))) await processTrack(child);
+          for (const child of groups.filter(g => path(g).includes(bus))) await processGroup(child);
           if (groups.includes(bus)) await processGroup(bus);
           const stage = { ...bus, gainDb: 0, pan: 0, automation: undefined };
           const pre = { ...project, master: { gainDb: 0 }, buses: project.buses.map(b => b === bus ? stage : b) };

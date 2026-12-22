@@ -250,19 +250,32 @@ function trackFolder(track, project){
   return track.folderId === undefined ? undefined : project.folders?.find(folder => folder.id === track.folderId);
 }
 
+function ancestors(folder, folders){
+  const path = [];
+  while (folder && !path.includes(folder)){
+    path.push(folder);
+    folder = folder.parentFolderId && folders?.find(f => f.id === folder.parentFolderId);
+  }
+  return path;
+}
+
+function folderFlag(track,project,key){
+  return ancestors(trackFolder(track, project),project.folders).some(f => f[key]);
+}
+
 function anySolo(project){
   return project.tracks.some(function(track){
-    return track.solo || hasPartSolo(track) || trackFolder(track, project)?.solo;
+    return track.solo || hasPartSolo(track) || folderFlag(track,project,'solo');
   });
 }
 
 function trackMuted(track, project){
-  return track.mute || trackFolder(track, project)?.mute === true;
+  return track.mute || folderFlag(track,project,'mute') === true;
 }
 
 function trackAudible(track, soloActive, project){
   return !trackMuted(track, project) &&
-    (!soloActive || track.solo || hasPartSolo(track) || trackFolder(track, project)?.solo === true);
+    (!soloActive || track.solo || hasPartSolo(track) || folderFlag(track,project,'solo') === true);
 }
 
 function partAudible(part, partSolo){
@@ -790,7 +803,8 @@ function usesMasterBus(project, routing){
   return (routing === 'mix' && !project.returnType) || (routing === 'stem' && project.mastering?.applyToStems === true);
 }
 
-function needsSend(tracks, key){
+function needsSend({ tracks, folders }, key){
+  if (folders?.some(f => f.sends?.[key] > 0 || f.automation?.[key]?.length)) return true;
   return tracks.some(track => track[key] > 0 || track.automation?.[key]?.some(point =>
     point.value > 0 || point.handles?.some(handle => handle.value > 0)));
 }
@@ -898,14 +912,16 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
         continue;
       }
       const group = (project.keyFolders ?? project.folders)?.find(f => stripId(f) === id);
-      if (!group || group.mute) continue;
+      if (!group || ancestors(group,project.keyFolders ?? project.folders).some(f => f.mute)) continue;
       let tap = folderBuses.get(group)?.dry.preFader ?? isolatedGroups.get(group);
       if (!tap){
         // Individual stems do not route through the mix bus. Sum the group into a silent detector tap.
         tap = c.createGain();
         isolatedGroups.set(group, tap);
         for (const [child, channel] of channels){
-          if (child.folderId === group.id && !child.mute) channel.output.connect(tap);
+          const folders = project.keyFolders ?? project.folders;
+          const path = ancestors(folders.find(f => f.id === child.folderId),folders);
+          if (path.includes(group) && !path.some(f => f.mute) && !child.mute) channel.output.connect(tap);
         }
       }
       tap.connect(node, 0, 1);
@@ -950,7 +966,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
   damp.Q.value = -3.0103;
   var delayWet = c.createGain();
   var legacyDelayWet = c.createGain();
-  if (withMeters || (!masking && needsSend(project.tracks, 'delaySend'))){
+  if (withMeters || (!masking && needsSend(project, 'delaySend'))){
     if (project.delayPingPong){
       // Web Audio's speakers downmix produces 0.5 * (L + R).
       const mono = c.createGain();
@@ -977,7 +993,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     }
   }
 
-  const useVerb = withMeters || (!masking && needsSend(project.tracks, 'reverbSend'));
+  const useVerb = withMeters || (!masking && needsSend(project, 'reverbSend'));
   var verb = useVerb && project.fdnReverb
     ? createRouteEffectNode(c, project.fdnReverb, reportRouteEffectError)
     : c.createConvolver();
@@ -1031,12 +1047,28 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
 
   const auxOutputs = [], auxPreviews = [];
   let activeAux;
+  function groupSend(folder, send, dest){
+    const dry = folderBuses.get(folder)?.dry;
+    if (!dry || ancestors(folder,project.folders).some(f => f.mute)) return;
+    const tap = c.createGain();
+    tap.gain.value = send.gain;
+    if (send.points?.length) automated.set(send.points,{ param: tap.gain, convert: v => v });
+    (send.pre ? dry.postInsertTap : dry.output).connect(tap).connect(dest);
+    auxOutputs.push(tap);
+  }
   function syncAux(){
     if (routing !== 'mix' || activeAux === routeAudio.auxRoutes) return;
     activeAux = routeAudio.auxRoutes;
     for (const node of auxOutputs) node.disconnect();
     auxOutputs.length = auxPreviews.length = 0;
-    for (const { id, bus, sends, lanes, effects, buffer } of activeAux ?? []){
+    if (routing === 'mix' && (!bounce || bounce === '@master')) for (const folder of project.folders ?? []){
+      for (const key of SEND_KEYS){
+        const points = folder.automation?.[key];
+        const gain = folder.sends?.[key] ?? 0;
+        if (gain || points?.length) groupSend(folder,{ gain, points, pre: folder.sends?.[key.replace('Send','PreFader')] },outputDestinations[key]);
+      }
+    }
+    for (const { id, bus, sends, groupSends, lanes, effects, buffer } of activeAux ?? []){
       if (bounce && bounce !== id && bounce !== '@master') continue;
       const strip = trackInput({ vol: 10 ** (bus.gainDb / 20), pan: bus.pan }, null, false);
       registerParam(lanes, 'vol', strip.gain.gain);
@@ -1057,6 +1089,7 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       } else {
         if (bus.inserts.some(f => f.type === 'clap-fx' && f.enabled) && bounce !== id) continue;
         dest = busInput(dest, bus.eq, lanes);
+        for (const [folder, send] of groupSends ?? []) groupSend(folder,send,dest);
         for (const [track, send] of sends){
           const channel = channels.get(track);
           if (!channel || project.keyOnly?.has(track)) continue;
@@ -1078,12 +1111,14 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
       var buses = folderBuses.get(folder);
       if (!buses){
         buses = Object.fromEntries(Object.entries(outputDestinations).map(function([key, destination]){
-          return [key, trackInput(folder, destination, false)];
+          return [key, trackInput(folder, null, false)];
         }));
         folderBuses.set(folder, buses);
       }
       const dry = buses.dry;
-      dry.preFader ??= busInput(dry.gain, folder.bounce ? null : folder.eq, folder.automation);
+      dry.postInsertTap ??= c.createGain();
+      dry.postInsertTap.connect(dry.gain);
+      dry.preFader ??= busInput(dry.postInsertTap, folder.bounce ? null : folder.eq, folder.automation);
       const effects = routeAudio.busEffects?.get(folder);
       if (JSON.stringify(effects) !== JSON.stringify(dry.effects)){
         dry.nodes?.forEach(node => node.disconnect());
@@ -1109,6 +1144,18 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
           if (bus.pan) bus.pan.pan.value = folder.pan;
         }
       });
+    }
+    for (const folder of active){
+      const parent = project.folders.find(f => f.id === folder.parentFolderId);
+      const upstream = folderBuses.get(parent);
+      for (const [key,bus] of Object.entries(folderBuses.get(folder))){
+        const next = upstream?.[key];
+        const dest = next?.injected ? null : next?.nodes?.[0] ?? next?.preFader ?? next?.gain ?? outputDestinations[key];
+        if (bus.destination === dest) continue;
+        if (bus.destination) bus.output.disconnect(bus.destination);
+        if (dest) bus.output.connect(dest);
+        bus.destination = dest;
+      }
     }
     channels.forEach(function(channel, track){
       if (project.keyOnly?.has(track)) return;
@@ -3090,10 +3137,12 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
         if (!id || visited.has(id)) continue;
         visited.add(id);
         const group = folders.find(f => stripId(f) === id);
-        if (group?.mute) continue;
+        if (ancestors(group,folders).some(f => f.mute)) continue;
         for (const t of project.tracks){
-          if (group ? t.folderId !== group.id : stripId(t) !== id) continue;
-          if (t.mute || folders.find(f => f.id === t.folderId)?.mute) continue;
+          const path = ancestors(folders.find(f => f.id === t.folderId),folders);
+          if (group ? !path.includes(group) : stripId(t) !== id) continue;
+          if (t.mute || path.some(f => f.mute)) continue;
+          if (group) for (const f of path) requireKeys(project.busEffects?.get(f));
           if (!tracks.includes(t)) keyOnly.add(t);
           requireKeys(project.trackEffects?.get(t));
         }
@@ -3117,7 +3166,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
     audioProject.tracks.some(track => {
     const sc = project.routeSidechains?.get(track) ?? track.sidechain;
     return sc?.enabled && (sc.mode === 'audio' || sc.maxFreqHz);
-  }) || ((routing === 'mix' || routing === 'bus') && audioProject.busEffects?.size > 0) || (routing !== 'masking' && audioProject.fdnReverb && needsSend(audioProject.tracks, 'reverbSend')) ||
+  }) || ((routing === 'mix' || routing === 'bus') && audioProject.busEffects?.size > 0) || (routing !== 'masking' && audioProject.fdnReverb && needsSend(audioProject, 'reverbSend')) ||
     audioProject.tracks.some(track => audioProject.trackEffects?.has(track) && !track.frozen);
   if (routeEffectsReady) await loadRouteEffects(off);
   for (const track of audioProject.tracks) {
@@ -3168,7 +3217,7 @@ async function renderWav(project, tracks, totalSec, routing = 'mix', loop = null
 }
 
 function stemTracks(project){
-  var folderSolo = project.tracks.some(track => trackFolder(track, project)?.solo);
+  var folderSolo = project.tracks.some(track => folderFlag(track,project,'solo'));
   // フォルダをソロにしたときは、ミックスと同じトラックを個別に書き出す。
   return folderSolo ? audibleTracks(project) : project.tracks.filter(track => !trackMuted(track, project));
 }

@@ -91,6 +91,28 @@ export const SIDECHAINABLE_EFFECTS = new Set(['gate-expander', 'de-esser', 'clap
 export function validateEffectSettings(project) {
   const groups = (project.buses ?? []).filter(bus => bus.kind === 'group');
   const sources = new Set([...project.tracks, ...groups].map(t => t.id));
+  const buses = new Map((project.buses ?? []).map(b => [b.id,b]));
+  for (const bus of buses.values()){
+    if (bus.kind === 'aux' && (bus.sends?.length || (bus.outputBusId && bus.outputBusId !== 'master')))
+      throw new Error('Aux must route directly to master');
+    const path = new Set();
+    for (let b = bus; b; b = buses.get(b.outputBusId)){
+      if (path.has(b.id)) throw new Error('Circular bus routing');
+      path.add(b.id);
+      if (path.size > 8) throw new Error('Bus routing exceeds 8 levels');
+      if (!b.outputBusId || b.outputBusId === 'master') break;
+      if (buses.get(b.outputBusId)?.kind !== 'group') throw new Error('Invalid parent group');
+    }
+    const sent = new Set();
+    for (const { busId } of bus.sends ?? []){
+      if (buses.get(busId)?.kind !== 'aux' || sent.has(busId)) throw new Error('Invalid or duplicate group send');
+      sent.add(busId);
+    }
+    for (const key of Object.keys(bus.automation ?? {})){
+      if (key.startsWith('send:') && (bus.kind !== 'group' || buses.get(key.slice(5))?.kind !== 'aux'))
+        throw new Error('Invalid automated group send');
+    }
+  }
   const dependencies = new Map();
   for (const target of [...project.tracks, ...project.buses ?? [], project.master ?? {}]) {
     const keys = [];
@@ -99,10 +121,10 @@ export function validateEffectSettings(project) {
       if (!SIDECHAINABLE_EFFECTS.has(fx.type) || !sources.has(fx.sidechainSourceId)) throw new Error('Invalid FX sidechain source or effect type');
       keys.push(fx.sidechainSourceId);
     }
-    if (target.kind === 'group') keys.push(...project.tracks.filter(t => t.outputBusId === target.id).map(t => t.id));
+    if (target.kind === 'group') keys.push(...[...project.tracks, ...groups].filter(t => t.outputBusId === target.id).map(t => t.id));
     if (target.kind === 'aux') {
-      for (const t of project.tracks) {
-        if (t.channel.sends?.some(s => s.busId === target.id) ||
+      for (const t of [...project.tracks, ...groups]) {
+        if ((t.channel ?? t).sends?.some(s => s.busId === target.id) ||
             t.automation?.['send:' + target.id] || t.automation?.[target.id + 'Send']) keys.push(t.id);
       }
     }

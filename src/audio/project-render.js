@@ -131,18 +131,28 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
   const range = firstStep === 0 && endStep === stepCount ? null : { start: firstStep, end: endStep - 1 };
   const arrangementSeconds = secondsBetweenTicks(audioProject, firstStep * TICKS_PER_STEP, endStep * TICKS_PER_STEP);
   const tracks = audibleTracks(audioProject);
+  function subtree(root){
+    const folders = [root];
+    for (const folder of folders){
+      for (const child of audioProject.folders){
+        if (child.parentFolderId === folder.id && !child.mute && !folders.includes(child)) folders.push(child);
+      }
+    }
+    return folders;
+  }
   if (bounce?.sourceId){
     // Render just the requested pre-master strip. Bus mode suppresses wet
     // returns and retains sidechain inputs without feeding them to the mix.
     const index = project.tracks.findIndex(t => t.id === bounce.sourceId);
     const group = (project.buses ?? []).filter(b => b.kind === 'group').findIndex(b => b.id === bounce.sourceId);
     const folder = group < 0 ? null : audioProject.folders[group];
+    const branch = folder ? subtree(folder) : [];
     const selected = index >= 0 ? [audioProject.tracks[index]] :
-      audioProject.tracks.filter(t => folder && !t.mute && t.folderId === folder.id);
+      audioProject.tracks.filter(t => !t.mute && branch.some(f => f.id === t.folderId));
     if (!selected.length) throw new Error('No bounce sources');
     const first = bounce.start / V1_TO_V2_TICK_SCALE, last = bounce.end / V1_TO_V2_TICK_SCALE;
     const duration = secondsBetweenTicks(audioProject, first, last);
-    const buffer = await renderWav({ ...audioProject, folders: folder ? [folder] : [] }, selected,
+    const buffer = await renderWav({ ...audioProject, folders: branch }, selected,
       duration, 'bus', { start: first / TICKS_PER_STEP, end: last / TICKS_PER_STEP - 1 }, audioProject.tracks);
     return { buffer, startBar, endBar, arrangementSeconds: duration, reused: false };
   }
@@ -157,9 +167,11 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
     if (buses){
       const groups = (project.buses ?? []).filter(b => b.kind === 'group');
       for (const [i, folder] of folders.entries()){
-        const children = selected.filter(t => t.folderId === folder.id);
+        if (folder.parentFolderId) continue;
+        const branch = subtree(folder);
+        const children = selected.filter(t => branch.some(f => f.id === t.folderId));
         if (!children.length || folder.mute) continue;
-        const rendered = await renderWav({ ...audioProject, folders: [folder] }, children, duration, 'bus', range, selected);
+        const rendered = await renderWav({ ...audioProject, folders: branch }, children, duration, 'bus', range, selected);
         onStem({ trackId: groups[i]?.id ?? 'group-' + folder.id, name: folder.name, role: 'group', buffer: rendered });
       }
     }
@@ -177,8 +189,8 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
       });
     }
     if (includeReturns){
-      for (const { id, bus, sends } of audioProject.auxRoutes ?? []){
-        if (!tracks.some(t => sends.has(t))) continue;
+      for (const { id, bus, sends, groupSends } of audioProject.auxRoutes ?? []){
+        if (!tracks.some(t => sends.has(t)) && ![...groupSends.keys()].some(f => !f.mute && tracks.some(t => subtree(f).some(g => g.id === t.folderId)))) continue;
         const rendered = await renderWav({ ...audioProject, returnType: id, masterFx: null }, tracks, duration, 'mix', range);
         onStem({ trackId: bus.id, name: bus.name, role: 'aux', buffer: rendered });
       }
@@ -186,7 +198,7 @@ async function renderRange({ project, bounce, stemMode, includeReturns, external
         const bus = findLegacyAuxBus(project, type);
         const key = type + 'Send';
         if (!bus || customAux(bus) || bus.mute || !audioProject[type + 'Enabled'] ||
-            !tracks.some(t => t[key] > 0 || t.automation?.[key]?.some(p => p.value > 0))) continue;
+            !folders.some(f => !f.mute && (f.sends?.[key] || f.automation?.[key]?.length)) && !tracks.some(t => t[key] > 0 || t.automation?.[key]?.some(p => p.value > 0))) continue;
         const rendered = await renderWav({ ...audioProject, returnType: type, masterFx: null },
           tracks, duration, 'mix', range);
         onStem({ trackId: bus.id, name: bus.name, role: 'aux', buffer: rendered });

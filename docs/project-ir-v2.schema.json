@@ -166,6 +166,8 @@
           "id": { "type": "string", "minLength": 1 },
           "eq": { "$ref": "#/$defs/channelStrip/properties/eq" },
           "kind": { "type": "string", "enum": ["group", "aux"] },
+          "outputBusId": { "type": "string", "minLength": 1 },
+          "sends": { "$ref": "#/$defs/channelStrip/properties/sends" },
           "name": { "type": "string", "maxLength": 80 },
           "gainDb": { "type": "number", "minimum": -120, "maximum": 24 },
           "pan": { "type": "number", "minimum": -1, "maximum": 1 },
