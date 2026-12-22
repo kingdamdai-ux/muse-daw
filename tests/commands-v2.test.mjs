@@ -272,7 +272,9 @@ test('Route A and CLAP agree on groove inheritance, overrides and off-grid notes
   const session = makeSession();
   session.setArrangementStructure({ initialBpm: 120, swing: 0.1, groove: { enabled: true, template: 'swing-54', amountPct: 60 } });
   session.writeClipNotes({ trackId, startBar: 1, endBar: 1, notes: [240, 640, 720].map(tick => ({ ...note, tick, duration: 48 })) });
-  for (const template of ['swing-54', 'shuffle']){
+  for (const template of ['swing-54', 'shuffle', 'custom']){
+    if (template === 'custom') session.configureTrack({ action: 'update', trackId,
+      groove: { enabled: true, template, amountPct: 75, steps: [0, 0.12, -0.05, 0.18] } });
     if (template === 'shuffle') session.configureTrack({ action: 'update', trackId, swing: 0, groove: { enabled: true, template, amountPct: 80 } });
     const project = session.getProject();
     const v1 = migrateV2ToV1(project);

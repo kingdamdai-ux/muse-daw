@@ -265,3 +265,11 @@ Web / Hybrid の `audio_slice` は WAV / FLAC の path または登録済み ass
 ### M13-5 — Celestial Clockwork
 
 Surge XT 1.3.4 の Windows x64 環境で MUSE_SURGE_ROOT を設定し、Release ホストで `npm run demo:clockwork -- .tmp/Celestial-Clockwork` を実行します。未作成の出力先に、40小節のプロジェクトと素材、Musepack、24-bit WAV、ディザー付き16-bit WAV、FLAC、MIDI、2種類のステム ZIP、小節指標を含む解析 JSON を生成します。
+
+### audio_to_midi
+
+Supply a local `path` or session `assetId` (CLAP accepts path only). The default melodic mode transcribes a monophonic
+recording into absolute 960 PPQN notes from `startBar` using `sourceBpm` or the starting tempo. Optional
+`snapToKey`, `includeDetune` and `extractGroove` control pitch and timing. Set `dryRun` for read-only results.
+Use `mode: "groove_only"` to apply a 2–16 slot custom pattern to `applyGrooveTrackIds`, the target track or the transport.
+The audio file is never embedded. All edits undo together.

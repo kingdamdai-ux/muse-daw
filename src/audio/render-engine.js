@@ -1832,7 +1832,7 @@ function groovePosition(project, track, key, position, firstTick, endTick, tempo
   // 16分音符の裏拍に適用し、3連符の位置は維持する。
   var offset = applyGrooveOffsetTicks(position, { swing: grooveSwing(project, track), ppqn: TICKS_PER_STEP * 4 });
   var groove = grooveSettings(project, track);
-  var templateOffset = Object.hasOwn(GROOVE_PRESETS, groove.template)
+  var templateOffset = groove.template === 'custom' || Object.hasOwn(GROOVE_PRESETS, groove.template)
     ? applyGrooveOffsetTicks(position, { groove, ppqn: TICKS_PER_STEP * 4 })
     : grooveTemplateOffset(project, track, position);
   var humanize = grooveHumanize(project, track);

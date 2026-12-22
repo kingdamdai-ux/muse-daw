@@ -114,6 +114,14 @@ export const toolSchemas = [
   ['sampler_configure', 'Play local WAV or FLAC samples across pitch and velocity zones.',
     object({ trackId: string, zones: { ...defs.instrumentSpec.properties.zones,
       items: object({ path: string, ...defs.samplerZone.properties }, ['path']) } }, ['trackId', 'zones'])],
+  ['audio_to_midi', 'Transcribe monophonic audio or extract a sixteenth-note groove. Use dryRun to preview.',
+    { ...object({ path: string, assetId: string, mode: choice('melodic', 'groove_only'), targetTrackId: string,
+      patchId: string, name: string, startBar: bar, sourceBpm: { type: 'number', minimum: 20, maximum: 400 },
+      minFreqHz: { type: 'number', minimum: 20, maximum: 2000 }, maxFreqHz: { type: 'number', minimum: 80, maximum: 4200 },
+      clarityThreshold: { type: 'number', minimum: 0.5, maximum: 0.99 }, minNoteMs: { type: 'number', minimum: 20, maximum: 1000 },
+      includeDetune: boolean, snapToKey: boolean, extractGroove: boolean, grooveSteps: { ...integer, minimum: 2, maximum: 16 },
+      applyGrooveTrackIds: array(string), insertMode: choice('replace_range', 'merge'), dryRun: boolean }),
+      anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
   ['audio_slice', 'Detect attacks or grid cuts and create shared sample zones or timeline clips.',
     { ...object({ path: string, assetId: string, trackId: string, target: choice('sampler', 'timeline'),
       mode: choice('transients', 'grid'), sensitivity: { type: 'number', minimum: 0, maximum: 1 },
@@ -163,6 +171,10 @@ export const toolSchemas = [
 // Keep tool names stable while advertising the limits of the offline reference host.
 export const clapToolSchemas = toolSchemas.filter(tool => !['audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
+    case 'audio_to_midi': {
+      const { assetId, ...properties } = tool.inputSchema.properties;
+      return { ...tool, inputSchema: object(properties, ['path']) };
+    }
     case 'catalog_search_sounds':
       return { ...tool, description: 'Search locally registered CLAP instruments by patch ID, name or category.' };
     case 'audio_analyze_mix':

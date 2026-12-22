@@ -1,8 +1,8 @@
 function timingFields(track, legacy = false){
   const { groove, swing } = track;
   const result = swing === undefined ? {} : { swing };
-  if (groove && ['swing-54', 'swing-62', 'shuffle'].includes(groove.template)){
-    result.groove = { enabled: groove.enabled, template: groove.template,
+  if (groove && ['swing-54', 'swing-62', 'shuffle', 'custom'].includes(groove.template)){
+    result.groove = { enabled: groove.enabled, template: groove.template, ...(groove.steps && { steps: [...groove.steps] }),
       [legacy ? 'amount' : 'amountPct']: groove.amountPct ?? groove.amount ?? 100 };
   }
   return result;

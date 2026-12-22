@@ -293,9 +293,13 @@
       "type": "object", "required": ["enabled", "template", "amountPct"], "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
-        "template": { "type": "string", "enum": ["swing-54", "swing-62", "shuffle"] },
-        "amountPct": { "type": "number", "minimum": 0, "maximum": 100 }
-      }
+        "template": { "type": "string", "enum": ["swing-54", "swing-62", "shuffle", "custom"] },
+        "amountPct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "steps": { "type": "array", "minItems": 2, "maxItems": 16,
+          "items": { "type": "number", "minimum": -0.5, "maximum": 0.5 } }
+      },
+      "if": { "properties": { "template": { "const": "custom" } }, "required": ["template"] },
+      "then": { "required": ["steps"] }
     },
     "eqBand": {
       "type": "object",

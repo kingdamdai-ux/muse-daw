@@ -1,3 +1,5 @@
+import { keyAtBar, scalePitchClasses } from '../src/core/harmony.js';
+import { transcribeAudioToMidi, extractGrooveFromOnsets } from '../src/audio/analysis/pitch.js';
 import { inspectAudio } from './audio-files.mjs';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -16,9 +18,7 @@ export class SessionStore {
   #assetPaths = new Map();
   #session = new ProjectSession();
 
-  async slice({ path, assetId, trackId, target = 'sampler', sourceBpm, startBar = 1, rootStartPitch = 36,
-    oneShot = true, writeMidiPattern = true, insertMode = 'replace_range', dryRun = false, ...options }) {
-    const session = this.#session, doc = session.getProject();
+  async #source(doc, path, assetId) {
     if (Boolean(path) === Boolean(assetId)) throw new Error('Specify either path or assetId');
     const uri = doc.assets?.[assetId]?.uri;
     if (!path && /^assets\/(?!.*\.\.)[\w./ -]+$/.test(uri)) path = fileURLToPath(new URL('../' + uri, import.meta.url));
@@ -26,11 +26,60 @@ export class SessionStore {
     if (!path) throw new Error('Unknown audio asset');
     const { asset, file, hash } = await inspectAudio(path);
     if (assetId && asset.uri !== uri) throw new Error('Audio asset changed');
+    return { asset, file, hash, ...await decodeAudioFilePcm(file) };
+  }
+
+  async transcribe({ path, assetId, mode = 'melodic', targetTrackId, patchId = 'basic-sine', name,
+    startBar = 1, sourceBpm, snapToKey, extractGroove, grooveSteps, applyGrooveTrackIds,
+    insertMode = 'replace_range', dryRun, ...options }) {
+    const session = this.#session, doc = session.getProject();
+    const measures = measureMap(doc);
+    const { start, end } = clipRange(measures, startBar, doc.transport.totalBars);
+    const bpm = sourceBpm ?? tempoAtTick(doc, start);
+    const { channels, sampleRate, frames } = await this.#source(doc, path, assetId);
+    const notes = [], edits = [], onsets = [];
+    let groove, trackId = targetTrackId;
+    if (mode === 'melodic') {
+      const key = keyAtBar(doc, startBar);
+      const allowedPitchClasses = snapToKey ? scalePitchClasses(key.root, key.scale) : null;
+      const tickAt = sec => start + Math.round(sec * bpm * doc.transport.ppqn / 60);
+      for (const { startSec, endSec, durationSec, ...event } of transcribeAudioToMidi(channels, sampleRate, { ...options, allowedPitchClasses })) {
+        const tick = tickAt(startSec), duration = Math.min(end, tickAt(endSec)) - tick;
+        if (duration > 0) { notes.push({ ...event, tick, duration }); onsets.push(startSec); }
+      }
+      if (!notes.length) throw new Error('No voiced notes in arrangement');
+      if (trackId && doc.tracks.find(t => t.id === trackId)?.kind === 'audio') throw new Error('Expected MIDI target');
+      if (!trackId) {
+        trackId = 'midi-' + randomUUID();
+        edits.push({ command: 'configureTrack', params: { action: 'add', trackId, name, instrument: { patchId } } });
+      }
+      const last = notes.at(-1);
+      const endBar = measures.findIndex(m => m.tick >= last.tick + last.duration);
+      edits.push({ command: 'writeClipNotes', params: { trackId, startBar, endBar, notes, mode: insertMode } });
+    }
+    if (extractGroove || mode === 'groove_only') {
+      const times = notes.length >= 2 ? onsets
+        : detectAudioSlices(channels, sampleRate, { maxSlices: 64 }).map(s => s.startSec);
+      groove = extractGrooveFromOnsets(times, { bpm, stepCount: grooveSteps });
+      const ids = applyGrooveTrackIds?.length ? applyGrooveTrackIds : mode === 'groove_only' && targetTrackId ? [targetTrackId] : [];
+      for (const id of ids) edits.push({ command: 'configureTrack', params: { action: 'update', trackId: id, groove } });
+      if (!ids.length && mode === 'groove_only') edits.push({ command: 'setArrangementStructure', params: { groove } });
+    }
+    const report = { sampleRate, durationSec: frames / sampleRate, notes, noteCount: notes.length, ...(groove && { groove }) };
+    if (dryRun) return report;
+    if (session !== this.#session || !isDeepStrictEqual(doc, session.getProject())) throw new Error('Project changed during transcription');
+    session.applyBatch(edits);
+    return { ...report, ...(trackId && { trackId }) };
+  }
+
+  async slice({ path, assetId, trackId, target = 'sampler', sourceBpm, startBar = 1, rootStartPitch = 36,
+    oneShot = true, writeMidiPattern = true, insertMode = 'replace_range', dryRun = false, ...options }) {
+    const session = this.#session, doc = session.getProject();
+    const { asset, file, hash, channels, sampleRate, frames } = await this.#source(doc, path, assetId);
     assetId ??= 'audio-' + hash.slice(0, 12);
     const measures = measureMap(doc);
     const { start, end } = clipRange(measures, startBar, doc.transport.totalBars);
     const bpm = sourceBpm ?? tempoAtTick(doc, start);
-    const { channels, sampleRate, frames } = await decodeAudioFilePcm(file);
     const slices = detectAudioSlices(channels, sampleRate, { ...options, bpm });
     if (!slices.length) throw new Error('No audio slices detected');
     const report = { sampleRate, durationSec: frames / sampleRate, sliceCount: slices.length, slices };
