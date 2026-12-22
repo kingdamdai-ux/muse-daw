@@ -98,6 +98,15 @@ export function exportBrowserProjectV2(snapshot, title) {
   for (const bus of source?.buses ?? []) {
     if (bus.kind !== 'group' && !doc.buses.some(item => item.id === bus.id)) doc.buses.push(bus);
   }
+  const liveGroups = new Set(doc.buses.filter(b => b.kind === 'group').map(b => b.id));
+  for (const bus of doc.buses){
+    if (bus.kind !== 'group') continue;
+    if (bus.outputBusId && bus.outputBusId !== 'master'){
+      if (!liveGroups.has(bus.outputBusId)) bus.outputBusId = busIds.get(bus.outputBusId);
+      if (!liveGroups.has(bus.outputBusId)) delete bus.outputBusId;
+    }
+    if (bus.sends) bus.sends = bus.sends.map(s => ({ ...s, busId: busIds.get(s.busId) ?? s.busId }));
+  }
   const originalTracks = new Map((source?.tracks ?? []).map(track => [track.id, track]));
   const baselineTracks = new Map((baseline?.tracks ?? []).map(track => [track.id, track]));
   const currentIds = new Set(current.tracks.map(track => track.id));
@@ -114,6 +123,7 @@ export function exportBrowserProjectV2(snapshot, title) {
     if (settings.routeRole !== undefined) result.role = settings.routeRole;
     if (settings.routeKind !== undefined) result.kind = settings.routeKind;
     const originalClips = from && before && same(before.clips, track.clips);
+    if (originalClips && from.kind === 'audio') result.clips = structuredClone(from.clips);
     if (!originalClips) {
       for (const clip of track.clips) {
         if (clip.audioAssetId) assets[clip.audioAssetId] = current.assets[clip.audioAssetId];

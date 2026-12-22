@@ -91,7 +91,8 @@ export class WebHeadlessBackend extends AudioBackendAdapter {
       const [{ reused, ...metadata }, download] = await Promise.all([
         page.evaluate(args => window.__MUSE_HEADLESS__.downloadRender(args),
           { ...options, project: this.#resolveProject(project) }),
-        page.waitForEvent('download', { timeout: 120000 }),
+        // A stem archive renders each bus and return before the first download event.
+        page.waitForEvent('download', { timeout: options.stems ? 600000 : 120000 }),
       ]);
       if (reused) this.masterReuseCount++;
       await download.saveAs(temporaryPath);

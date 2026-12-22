@@ -149,3 +149,24 @@ test('Web autoMonoBass reduces wide low notes and leaves manual inserts intact',
   store.session.undo();
   assert.deepEqual(store.session.getProject(), original);
 });
+
+test('M15 browser archive reopens with tuned clips and nested group sends in a fresh MCP session', async t => {
+  const { writeMusepack, readMusepack } = await import('../src/ui/project-v2.js');
+  const dir = await mkdtemp(join(tmpdir(), 'muse-odyssey-'));
+  const source = new SessionStore(), fresh = new SessionStore();
+  t.after(async () => { await source.dispose(); await fresh.dispose(); await rm(dir,{ recursive:true,force:true }); });
+  const s = source.session;
+  s.configureBus({ busId:'tape', kind:'aux', inserts:[{id:'delay',type:'stereo-delay',enabled:true}] });
+  s.configureBus({ busId:'ensemble', sends:[{busId:'tape',gainDb:-9}] });
+  s.configureBus({ busId:'strings', outputBusId:'ensemble' });
+  const trackId = s.configureTrack({ action:'add',kind:'audio',outputBusId:'strings' });
+  s.writeAudioClip({ trackId, startBar:1, assetId:'a', asset:{kind:'audio',uri:'assets/sample.wav',durationSec:1},
+    pitchCorrection:{enabled:true,strengthPct:90,followProjectKey:true} });
+  const bytes = await writeMusepack(s.getProject());
+  const path = join(dir,'check.musepack.zip');
+  await writeFile(path,bytes);
+  const { project } = await readMusepack(new Blob([bytes]));
+  await fresh.manage({ action:'load',path });
+  assert.deepEqual(fresh.session.getProject(),project);
+  assert.deepEqual(project,s.getProject());
+});

@@ -8045,7 +8045,7 @@ function validMidiAutomation(track){
 function validAutomation(curves, keys = AUTOMATION_KEYS){
   return curves && typeof curves === 'object' && !Array.isArray(curves) &&
     Object.entries(curves).every(function([key, points]){
-      if (/^(?:fx:|eq:|macro[1-8]$)/.test(key)){
+      if (/^(?:send:|fx:|eq:|macro[1-8]$)/.test(key)){
         return Array.isArray(points) && points.every(p => Number.isFinite(p.tick) && p.tick >= 0 &&
           Number.isFinite(p.value) && ['step', 'linear', 'bezier'].includes(p.interpolation));
       }
@@ -8193,7 +8193,7 @@ function validateTrackFolders(project){
         typeof folder.name !== 'string' || !folder.name.trim() || folder.name.length > MAX_TRACK_NAME ||
         typeof folder.collapsed !== 'boolean' || typeof folder.mute !== 'boolean' || typeof folder.solo !== 'boolean' ||
         !inRange(folder.vol, 0, 1) || !inRange(folder.pan, -1, 1) ||
-        (folder.automation !== undefined && !validAutomation(folder.automation, ['vol', 'pan']))) return false;
+        (folder.automation !== undefined && !validAutomation(folder.automation, ['vol', 'pan', 'reverbSend', 'delaySend']))) return false;
     ids.add(folder.id);
     return true;
   })) throw new Error('トラックフォルダの設定が不正です。');
@@ -11013,6 +11013,7 @@ function renderMasterEqControls(){
     const items = formatRouteInsertBadges(state.masterInserts);
     if (hasDspLanes(state.masterAutomation)) items.push({ kind: 'automation', text: 'EQ / FX Auto' });
     for (const aux of state.routeProject?.source.buses ?? []){
+      if (aux.kind === 'aux') items.push(...dynamicsBadges(aux.inserts));
       if (aux.kind === 'aux' && aux.inserts?.some(i => i.sidechainSourceId)){
         items.push({ kind: 'sidechain', text: 'Ext Sidechain · ' + aux.name });
       }
@@ -12246,11 +12247,23 @@ const ROUTE_EFFECT_LABELS = [
   ['vca-compressor', 'VCA コンプレッサー'],
   ['transient-shaper', 'トランジェントシェイパー'],
   ['dynamic-eq', 'ダイナミックEQ'],
+  ['gate-expander', 'ゲート / エキスパンダー'],
+  ['de-esser', 'ディエッサー'],
 ];
+
+function dynamicsBadges(inserts = []){
+  const items = [];
+  for (const fx of inserts){
+    if (!fx.enabled) continue;
+    if (fx.type === 'gate-expander') items.push({ kind: fx.type, text: fx.sidechainSourceId ? 'Trance Gate' : 'Gate' });
+    if (fx.type === 'de-esser') items.push({ kind: fx.type, text: 'De-Esser' });
+  }
+  return items;
+}
 
 function formatRouteInsertBadges(inserts = []){
   const names = new Map(ROUTE_EFFECT_LABELS);
-  const items = inserts.filter(insert => insert?.enabled).map(insert => {
+  const items = inserts.filter(insert => insert?.enabled && !['gate-expander','de-esser'].includes(insert.type)).map(insert => {
     if (insert.type === 'vca-compressor' && Number.isFinite(insert.params?.mixPct) && insert.params.mixPct < 100){
       return { kind: insert.type, text: 'VCA コンプレッサー (Mix ' + Math.round(insert.params.mixPct) + '%)' };
     }
@@ -12259,6 +12272,7 @@ function formatRouteInsertBadges(inserts = []){
     }
     return { kind: insert.type, text: names.get(insert.type) ?? insert.type };
   });
+  items.push(...dynamicsBadges(inserts));
   if (inserts.some(i => i.sidechainSourceId)) items.push({ kind: 'sidechain', text: 'Ext Sidechain' });
   return items;
 }
@@ -12300,7 +12314,7 @@ function mountRouteTrackEffects(track, editor, field = 'routeEffects', onChange 
     bindRouteParameters(parameters, effectParameterRanges(type), { ...existing()?.params }, (name, value) => {
       update({ params: { ...existing()?.params, [name]: value } });
     });
-    if (['saturator', 'stereo-chorus', 'stereo-delay', 'stereo-imager', 'bus-limiter'].includes(type)){
+    if (['gate-expander', 'de-esser', 'saturator', 'stereo-chorus', 'stereo-delay', 'stereo-imager', 'bus-limiter'].includes(type)){
       for (const numeric of parameters.querySelectorAll('input')){
         const slider = document.createElement('input');
         slider.type = 'range';
@@ -13196,7 +13210,8 @@ function hasDspLanes(lanes){
 
 function mountTimelineRouteBadges(track, section){
   const sourceTrack = track.routeId && state.routeProject?.source?.tracks?.find(item => item.id === track.routeId);
-  const items = [];
+  const items = dynamicsBadges(track.routeEffects ?? sourceTrack?.channel.inserts);
+  if (sourceTrack?.clips.some(c => c.pitchCorrection?.enabled)) items.push({ kind:'pitch',text:'Pitch Corrected' });
   if ((track.groove ?? state.groove)?.template === 'custom') items.push({ kind: 'groove', text: 'Custom Groove' });
   if (track.routeEffects?.some(i => i.sidechainSourceId) || sourceTrack?.channel.inserts?.some(i => i.sidechainSourceId)){
     items.push({ kind: 'sidechain', text: 'Ext Sidechain' });
@@ -13460,6 +13475,8 @@ function mountTrackFolder(folder){
   badgeRow.className = 'route-badges folder-insert-badges';
   function syncFolderInserts(){
     const items = formatRouteInsertBadges(folder.inserts);
+    if (folder.parentFolderId) items.push({ kind:'subgroup', text:'Subgroup' });
+    if (folder.routeSends?.length) items.push({ kind:'group-send', text:'Group Send' });
     if (hasDspLanes(folder.automation)) items.push({ kind: 'automation', text: 'EQ / FX Auto' });
     if (folder.eq?.enabled) items.push({ kind: 'bus-eq', text: 'Bus EQ' });
     summary.textContent = 'グループバスのエフェクト' + (items.length ? ' · ' + items.map(i => i.text).join(' / ') : '');

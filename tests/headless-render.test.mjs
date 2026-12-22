@@ -1660,3 +1660,45 @@ test('nested bus bounce sums two branches and exports one parent and its Aux ret
   },s.getProject());
   assert.deepEqual(result,{ ids:['drums','room'],active:true,pulses:[true,true],muted:true });
 });
+
+test('M15 console badges and live dynamics survive a browser Musepack download', async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage(), errors = [];
+  page.on('pageerror',e => errors.push(e.message));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/index.html');
+  const { session:s } = new SessionStore();
+  s.configureBus({ busId:'room', kind:'aux', inserts:[{ id:'echo',type:'stereo-delay',enabled:true }] });
+  s.configureBus({ busId:'band', sends:[{busId:'room',gainDb:-10}] });
+  s.configureBus({ busId:'voices', outputBusId:'band' });
+  s.writeAutomation({ targetId:'band',param:'send:room',generator:{ startBar:1,endBar:1,shape:'sine',minValue:0,maxValue:1 } });
+  s.configureTrack({ action:'add',trackId:'pulse' });
+  s.configureTrack({ action:'add',trackId:'vocal',kind:'audio', outputBusId:'voices' });
+  s.setChannelStrip({ trackId:'vocal',inserts:[
+    {id:'gate',type:'gate-expander',enabled:true,sidechainSourceId:'pulse'},
+    {id:'deess',type:'de-esser',enabled:true}] });
+  s.writeAudioClip({ trackId:'vocal',startBar:1,assetId:'a',asset:{kind:'audio',uri:'assets/vocal.wav',durationSec:1},
+    pitchCorrection:{enabled:true,strengthPct:90,followProjectKey:true} });
+  const doc = s.getProject();
+  await page.setInputFiles('#projectFile',{ name:'console.muse.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(doc)) });
+  await page.waitForFunction(() => !document.getElementById('btnProjectImport').disabled);
+  assert.match(await page.locator('#projectFileStatus').textContent(),/インポートしました/);
+  const labels = (await page.locator('.route-badge').allTextContents()).join(' ');
+  for (const badge of ['Pitch Corrected','Trance Gate','De-Esser','Subgroup','Group Send']) assert.ok(labels.includes(badge),labels);
+  for (const [fx,count] of [['gate-expander',10],['de-esser',7]]){
+    const editor = page.locator('#masterRouteEditor [data-route-effect="'+fx+'"]');
+    assert.equal(await editor.locator('input[type="range"]').count(),count);
+    await editor.locator('input[type="checkbox"]').evaluate(el => el.click());
+  }
+  const [download] = await Promise.all([page.waitForEvent('download',{timeout:5000}),page.click('#btnProjectExportMusepack')]);
+  const { readMusepack } = await import('../src/ui/project-v2.js');
+  const { project } = await readMusepack(new Blob([await fs.readFile(await download.path())]));
+  assert.deepEqual(project.buses.find(b => b.id === 'band'),doc.buses[1]);
+  assert.equal(project.buses.find(b => b.id === 'voices').outputBusId,'band');
+  assert.deepEqual(project.tracks[1].clips,doc.tracks[1].clips);
+  assert.deepEqual(project.master.inserts.map(i => i.type),['gate-expander','de-esser']);
+  assert.deepEqual(errors,[]);
+});

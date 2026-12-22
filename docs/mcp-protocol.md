@@ -34,7 +34,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 
 ---
 
-## 2. MCP ツールセット（Web / Hybrid 30件、CLAP 24件）
+## 2. MCP ツールセット（Web / Hybrid 32件、CLAP 25件）
 
 ### 2.1 プロジェクト・楽曲構成（Project & Arrangement）
 
@@ -290,18 +290,18 @@ equal-power overlap when both have handles. Adjust `crossfadeMs` and `fadeShape`
 
 ### M14 — Aurora Continuum
 
-Web／Hybrid は 30 件、CLAP は下記の共通 24 件を公開します。
+Web／Hybrid は 32 件、CLAP は下記の共通 25 件を公開します。
 
 | 用途 | 共通ツール |
 | --- | --- |
 | プロジェクト | `project_manage`, `project_get_overview`, `project_batch_edit`, `browser_preview_sync` |
-| 曲構成と音源検索 | `arrangement_set_structure`, `arrangement_edit`, `catalog_search_sounds`, `harmony_analyze` |
+| 曲構成と音源検索 | `arrangement_set_structure`, `arrangement_edit`, `catalog_search_sounds`, `harmony_analyze`, `harmony_plan` |
 | トラックとテイク | `track_configure`, `track_comp`, `midi_import`, `audio_to_midi` |
 | クリップ | `clip_read`, `clip_write`, `clip_generate`, `clip_transform` |
 | ミキシング | `automation_write`, `bus_configure`, `mixer_set_channel`, `master_set_chain` |
 | 解析と書き出し | `audio_analyze_mix`, `audio_ab_compare`, `audio_compare_reference`, `audio_export` |
 
-Web／Hybrid の追加 6 件は `sampler_configure`、`audio_slice`、`track_bounce`、`audio_clip_write`、`audio_auto_mix`、`audio_auto_master` です。
+Web／Hybrid の追加 7 件は `audio_pitch_correct`、`sampler_configure`、`audio_slice`、`track_bounce`、`audio_clip_write`、`audio_auto_mix`、`audio_auto_master` です。
 CLAP の `audio_to_midi` はファイル指定、`track_comp` は MIDI テイクのみに対応します。
 
 `catalog_search_sounds` に `patchId` と `paramQuery` を渡すと、登録済みの `synth:*` 名を検索できます。
@@ -313,3 +313,16 @@ CLAP の `audio_to_midi` はファイル指定、`track_comp` は MIDI テイク
 ブラウザーの「Musepackをエクスポート」で録音を含むプロジェクトを保存し、MCP の `project_manage` で読み込めます。
 Surge XT 1.3.4 と Release ホストを準備して `npm run demo:aurora -- .tmp/Aurora-Continuum` を実行すると、
 29〜36 小節に 5/4 拍子を含む 44 小節の曲を新規フォルダーへ書き出します。再実行時は別の出力先を指定してください。
+
+### M15 — Prismatic Odyssey
+
+- `harmony_plan` は `generate`（7 スタイルの機能和声）、`infer_midi`（MIDI トラック）、`detect_audio`（和音 WAV／FLAC）に対応します。`applyKey` で推定キーと転調を反映できます。CLAP の音声指定は `path` のみです。
+- `audio_to_midi` の `mode: "drums"` で GM ドラムノートとパーツ別件数を取得できます。`extractGroove` は打点からグルーヴを抽出します。
+- `audio_pitch_correct` はモノフォニックな音声テイクの有声部分を PSOLA で補正します。既定ではプロジェクトの転調に追従します。`strengthPct`、`retuneSpeedMs`、`preserveVibratoPct` で補正量、追従時間、ビブラートを設定できます。上記 3 ツールは `dryRun: true` で Undo 履歴を変えずにプレビューできます。
+- `gate-expander` と `de-esser` は外部キーとライブ調整に対応します。`audio_auto_mix` の `autoDeEss`、`audio_auto_master` の 3 バンド `glueMultiband` は明示時だけ有効です。`warmthPct` を省略すると既存の音質設定を維持します。
+- `bus_configure` でグループに親 `outputBusId` と Aux 宛ての `sends` を設定できます。親子は最大 8 階層です。バスステムには最上位グループと直結トラックが含まれ、`includeReturns` でリターンも出力します。
+- `automation_write` の `points` には tick または bar／beat を指定できます。`generator` に startBar、endBar、shape、minValue、maxValue を指定すると拍同期の sine、triangle、saw_up、saw_down、square または区間全体の ramp、exp_rise、exp_fall、s_curve を生成します。同時指定した明示点を優先します。
+
+Surge XT 1.3.4 と既存の CLAP Host v9 を用意し、`npm run demo:odyssey -- .tmp/Prismatic-Odyssey` を実行します。
+48 小節の「Prismatic Odyssey」は 124〜132 BPM、4/4 → 6/8 → 7/8 → 4/4 で進行します。
+新規出力先には Musepack、素材付き IR v2、24-bit WAV、ディザー付き 16-bit WAV、FLAC、MIDI、トラック／バス別ステム ZIP、音響解析 JSON が保存されます。
