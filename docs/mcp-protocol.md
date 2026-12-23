@@ -329,3 +329,5 @@ Surge XT 1.3.4 と既存の CLAP Host v9 を用意し、`npm run demo:odyssey --
 
 ### M16 tempo
 `audio_detect_tempo` reads path or assetId (CLAP only accepts path). Default and dryRun return beat/downbeat grids, meter, BPM candidates and stability without editing. applyToTransport, optional applyMeter and Web/Hybrid alignClip {trackId,startBar,alignToDownbeat} share one undo. audio_clip_write, audio_slice, audio_to_midi and harmony_plan support autoDetectBpm when sourceBpm is absent.
+
+Web/Hybrid `audio_separate_stems` takes path or assetId. 2stem_hpss splits drums and harmonic material, 3stem also isolates bass (default crossover 170 Hz), 4stem_spatial adds a center lead estimate. dryRun returns measurements only. startBar, outputBusId, namePrefix and muteSourceTrackId customize a single undoable placement of portable 24-bit WAV tracks.

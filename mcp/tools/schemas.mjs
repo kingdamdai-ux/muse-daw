@@ -122,6 +122,11 @@ export const toolSchemas = [
   ['sampler_configure', 'Play local WAV or FLAC samples across pitch and velocity zones.',
     object({ trackId: string, zones: { ...defs.instrumentSpec.properties.zones,
       items: object({ path: string, ...defs.samplerZone.properties }, ['path']) } }, ['trackId', 'zones'])],
+  ['audio_separate_stems', 'Separate a mix into aligned 24-bit audio tracks or preview their energy.',
+    { ...object({ path: string, assetId: string, mode: choice('2stem_hpss','3stem','4stem_spatial'),
+      bassCutoffHz: { type: 'number', minimum: 60, maximum: 350 }, startBar: bar, outputBusId: string,
+      muteSourceTrackId: string, namePrefix: string, dryRun: boolean }),
+      anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
   ['audio_detect_tempo', 'Detect tempo, beats and meter. Optionally align transport and a warped clip.',
     { ...object({ path: string, assetId: string, minBpm: { type: 'number', minimum: 30, maximum: 300 },
       maxBpm: { type: 'number', minimum: 40, maximum: 320 }, preferredBpm: { type: 'number', minimum: 30, maximum: 300 },
@@ -198,7 +203,7 @@ export const toolSchemas = [
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.filter(tool => !['audio_pitch_correct', 'audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => !['audio_separate_stems', 'audio_pitch_correct', 'audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
     case 'track_comp':
       return { ...tool, description: 'Assemble MIDI takes.', inputSchema: object({ ...comp,

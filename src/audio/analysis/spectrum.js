@@ -41,7 +41,17 @@ export function createRealFft(size){
   for (let i = 1; i < size; i++){
     reversed[i] = (reversed[i >> 1] >> 1) + (i % 2) * half;
   }
-  return { real, imaginary, read(samples, start, window, frames){
+  return { real, imaginary, inverseMasked(re, im, mask){
+    // IFFT = conjugate(FFT(conjugate(X))) / size. Only the real output is needed.
+    for (let i=0; i<size; i++){
+      const bin = Math.min(i,size-i);
+      real[reversed[i]] = re[bin]*mask[bin];
+      imaginary[reversed[i]] = (i<=half ? -im[bin] : im[bin])*mask[bin];
+    }
+    transform(real, imaginary, cosine, sine);
+    for (let i=0; i<size; i++) real[i] /= size;
+    return real;
+  }, read(samples, start, window, frames){
     real.fill(0);
     imaginary.fill(0);
     const end = Math.min(window.length, frames - start);

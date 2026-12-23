@@ -72,6 +72,7 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
     sampler_configure: args => store.configureSampler(args),
     audio_pitch_correct: args => store.correctPitch(args),
     harmony_plan: args => store.planHarmony(args),
+    audio_separate_stems: args => store.separate(args),
     audio_detect_tempo: args => store.detectTempo(args),
     audio_to_midi: args => store.transcribe({ ...(!tools.some(t => t.name === 'audio_slice') && { patchId: 'basic-sine' }), ...args }),
     audio_slice: args => store.slice(args),

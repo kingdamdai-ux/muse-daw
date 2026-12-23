@@ -1,3 +1,5 @@
+import { separateAudioStems } from '../src/audio/dsp/stem-separate.js';
+import { encodeWav } from '../src/audio/render-engine.js';
 import { detectAudioTempo } from '../src/audio/analysis/tempo.js';
 import { correctAudioChannels, measurePitchDeviation, correctionSchedule } from '../src/audio/dsp/pitch-correct.js';
 import { generateChordProgression, inferHarmonyFromTracks } from '../src/core/harmony.js';
@@ -7,7 +9,7 @@ import { keyAtBar, scalePitchClasses } from '../src/core/harmony.js';
 import { transcribeAudioToMidi, extractGrooveFromOnsets } from '../src/audio/analysis/pitch.js';
 import { inspectAudio } from './audio-files.mjs';
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { loadProject, saveProject, tempAssets } from './project-files.mjs';
@@ -51,6 +53,45 @@ export class SessionStore {
     const { asset, file, hash } = await inspectAudio(path);
     if (assetId && asset.uri !== uri) throw new Error('Audio asset changed');
     return { asset, file, hash, ...await decodeAudioFilePcm(file) };
+  }
+
+  async separate({ path, assetId, mode = '3stem', bassCutoffHz, startBar = 1, outputBusId,
+    muteSourceTrackId, namePrefix = 'Remix', dryRun }) {
+    const session = this.#session, doc = session.getProject();
+    const { channels, sampleRate, frames } = await this.#source(doc, path, assetId);
+    const { stems } = separateAudioStems(channels, sampleRate, { mode, bassCutoffHz });
+    const report = { sampleRate, durationSec: frames/sampleRate, mode, stems: stems.map(({ channels, ...meta }) => meta) };
+    if (dryRun) return report;
+    const edits = [], paths = [], files = [];
+    this.#dir ??= await tempAssets();
+    try {
+      for (const [i, stem] of stems.entries()) {
+        const file = join(this.#dir, randomUUID() + '.wav');
+        files.push(file);
+        const wav = encodeWav({ length: frames, sampleRate, numberOfChannels: channels.length,
+          getChannelData: c => stem.channels[c] }, 'pcm24');
+        await writeFile(file, new Uint8Array(await wav.arrayBuffer()));
+        const { asset, hash } = await inspectAudio(file);
+        paths.push([asset.uri,file]);
+        const trackId = 'stem-' + stem.key + '-' + randomUUID().slice(0,8);
+        edits.push({ command: 'configureTrack', params: { action: 'add', trackId, kind: 'audio',
+          name: namePrefix + ' ' + stem.label, role: stem.role, outputBusId } });
+        edits.push({ command: 'writeAudioClip', params: { trackId, asset, assetId: 'audio-' + hash.slice(0,12), startBar } });
+        report.stems[i].trackId = trackId;
+      }
+      if (muteSourceTrackId) edits.push({ command: 'setChannelStrip', params: { trackId: muteSourceTrackId, mute: true } });
+      if (session !== this.#session || !isDeepStrictEqual(doc,session.getProject())) throw new Error('Project changed during separation');
+      const results = session.applyBatch(edits);
+      report.stems.forEach((stem,i) => {
+        const { assetId, clipId } = results[2*i+1];
+        Object.assign(stem,{ assetId, clipId });
+      });
+      for (const [uri,file] of paths) this.#assetPaths.set(uri,file);
+      return report;
+    } catch (error) {
+      await Promise.all(files.map(file => rm(file,{ force:true })));
+      throw error;
+    }
   }
 
   async detectTempo({ path, assetId, applyToTransport, applyMeter, alignClip, dryRun, ...options }) {

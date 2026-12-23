@@ -1702,3 +1702,24 @@ test('M15 console badges and live dynamics survive a browser Musepack download',
   assert.deepEqual(project.master.inserts.map(i => i.type),['gate-expander','de-esser']);
   assert.deepEqual(errors,[]);
 });
+
+test('Separated stems render after Musepack reload',async t=>{
+  const store = new SessionStore(), fresh = new SessionStore(), backend = new WebHeadlessBackend();
+  const dir = await fs.mkdtemp(join(tmpdir(),'muse-separated-'));
+  t.after(async ()=>{
+    await Promise.all([store.dispose(),fresh.dispose(),backend.dispose(),fs.rm(dir,{recursive:true,force:true})]);
+  });
+  const call = createToolHandler(store,backend);
+  await call('track_configure',{action:'add',trackId:'tone'});
+  await call('clip_write',{trackId:'tone',startBar:1,endBar:1,notes:[{pitch:60,tick:0,duration:2000,velocity:100}]});
+  const { assetId } = await call('track_bounce',{sourceId:'tone',startBar:1,endBar:1});
+  const { stems } = await call('audio_separate_stems',{assetId});
+  for (const track of store.session.getProject().tracks)
+    if (!stems.some(s=>s.trackId===track.id)) store.session.setChannelStrip({trackId:track.id,mute:true});
+  const path = join(dir,'split.musepack.zip');
+  await store.manage({action:'save',path});
+  await fresh.manage({action:'load',path});
+  const report = await createToolHandler(fresh,backend)('audio_analyze_mix',{startBar:1,endBar:1,includeStems:true});
+  assert.equal(report.stems.length,3);
+  assert.ok(Number.isFinite(report.master.integratedLufs));
+});
