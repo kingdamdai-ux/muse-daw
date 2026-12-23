@@ -1,4 +1,7 @@
-import { CHORD_TYPES, SCALES, midiName, DRUM_PITCH } from './constants.js';
+import { keyAtBar, keyAtTick, scalePitchClasses, parseChordIntervals, activeChordsInRange } from './harmony-context.js';
+export { keyAtBar, keyAtTick, scalePitchClasses, parseChordIntervals, activeChordsInRange };
+import { developMotif } from './motif.js';
+import { SCALES, midiName, DRUM_PITCH } from './constants.js';
 import { clipRange, measureMap, midiTimelinePoint } from './timeline.js';
 import { findRouteAPatch } from './patch-catalog.js';
 
@@ -6,59 +9,27 @@ const pc = n => ((n % 12) + 12) % 12;
 const nearest = (root, center) => center + pc(root - center + 6) - 6;
 const ascending = (a, b) => a - b;
 
-export function keyAtBar({ harmony }, bar){
-  let key = harmony.initialKey, last = 0;
-  for (const point of harmony.modulations ?? []){
-    if (point.bar <= bar && point.bar >= last) { last = point.bar; key = point; }
-  }
-  return { root: key.root, scale: key.scale };
-}
-
-export function keyAtTick(project, tick){
-  return keyAtBar(project, midiTimelinePoint(measureMap(project), tick));
-}
-
-export function scalePitchClasses(root, scale){
-  return new Set((scale === 'off' ? [] : SCALES[scale]).map(n => pc(root + n)));
-}
-
-const aliases = { maj: 'major', m: 'minor', min: 'minor', 7: 'dominant7', dom7: 'dominant7',
-  maj7: 'major7', M7: 'major7', m7: 'minor7', min7: 'minor7', dim: 'diminished' };
-const tensions = {
-  m9: [0,3,7,10,14], maj9: [0,4,7,11,14], 9: [0,4,7,10,14], 11: [0,4,7,10,14,17],
-  m11: [0,3,7,10,14,17], 13: [0,4,7,10,14,17,21], add9: [0,4,7,14], madd9: [0,3,7,14],
-  6: [0,4,7,9], m6: [0,3,7,9], sus2: [0,2,7], sus4: [0,5,7], '7sus4': [0,5,7,10],
-  dim7: [0,3,6,9], m7b5: [0,3,6,10], aug: [0,4,8], '7b9': [0,4,7,10,13], '7#9': [0,4,7,10,15], 5: [0,7],
-};
-
-export function parseChordIntervals(quality){
-  const intervals = CHORD_TYPES[aliases[quality] ?? quality]?.intervals ?? tensions[quality];
-  if (!Array.isArray(intervals)) throw new Error('Unknown chord quality: ' + quality);
-  return [...intervals];
-}
-
-export function activeChordsInRange(project, start, end){
-  const selected = (project.harmony.chords ?? []).filter(c => c.tick < end && c.tick + c.duration > start)
-    .sort((a, b) => a.tick - b.tick);
-  if (selected.length) return selected.map(c => {
-    const tick = Math.max(c.tick, start);
-    return { ...c, tick, duration: Math.min(end, c.tick + c.duration) - tick };
-  });
-  const map = measureMap(project), chords = [];
-  for (let i = 0; i < map.length - 1; i++){
-    const tick = Math.max(map[i].tick, start), duration = Math.min(map[i + 1].tick, end) - tick;
-    if (duration <= 0) continue;
-    const { root, scale } = keyAtBar(project, i + 1);
-    chords.push({ tick, duration, root, quality: SCALES[scale]?.includes(3) ? 'minor' : 'major' });
-  }
-  return chords;
-}
-
 export function voiceChordProgression(chords, { voicing = 'close', registerMidi = 60 } = {}){
   let previous;
   return chords.map(({ root, quality, bass }) => {
     let intervals = parseChordIntervals(quality);
     if (voicing === 'shell' && intervals.length > 3) intervals = [0, intervals[1], intervals[3]];
+    if (voicing === 'spread'){
+      const low = nearest(bass ?? root, registerMidi-12);
+      const middle = [intervals[1],intervals[3] ?? 10].map(n=>nearest(root+n,low+14)).sort(ascending);
+      const top = nearest(root+(intervals[4] ?? intervals[2] ?? 7),low+27);
+      return [low,...middle,top];
+    }
+    if (voicing === 'quartal'){
+      const fourth = intervals.includes(4) ? 6 : 5;
+      const choices = [0,1,2,3].map(i=>{
+        const base = nearest(root,registerMidi-8)+12*(i-1);
+        return [base,base+fourth,base+fourth+5,base+fourth+10];
+      }).filter(v=>v[0]>=0 && v[3]<=127);
+      const motion = v=>v.reduce((s,p,i)=>s+Math.abs(p-(previous?.[i] ?? registerMidi)),0);
+      previous = choices.sort((a,b)=>motion(a)-motion(b))[0];
+      return previous;
+    }
     const classes = intervals.map(pc).sort(ascending);
     let best, cost = Infinity;
     for (let low = registerMidi - 24; low <= registerMidi + 12; low++){
@@ -171,6 +142,10 @@ export function generateHarmonyClip(project, options){
     return { notes: notes.sort((a, b) => a.tick - b.tick), controllers };
   }
   const chords = activeChordsInRange(project, start, end);
+  if (pattern === 'motif_develop'){
+    developMotif(project,measures,options,add);
+    return { notes, controllers };
+  }
   if (pattern === 'melody' || pattern === 'countermelody'){
     melodyPart(project, measures, chords, options, add);
     return { notes, controllers };
@@ -180,7 +155,15 @@ export function generateHarmonyClip(project, options){
     const { tick, duration, root, quality } = chord, stop = tick + duration;
     const beat = measures[midiTimelinePoint(measures, tick) - 1].beatTicks;
     const pitches = voices[i];
-    if (pattern === 'chords'){
+    if (pattern === 'ostinato'){
+      const step = Math.max(1,Math.round((options.rateBeats ?? .5)*beat));
+      const intervals = parseChordIntervals(quality), pedal = nearest(chord.bass ?? root,registerMidi);
+      const upper = [intervals[2] ?? 7,intervals[1],intervals[3] ?? 12];
+      for (let t=tick,j=0; t<stop; t+=step,j++){
+        const pitch = j%2 ? nearest(root,registerMidi)+upper[(j>>1)%3] : pedal;
+        add(t,pitch,Math.min(stop-t,Math.max(1,Math.round(step*gatePct/100))),(velocity ?? 96)*(j%2 ? .78 : 1));
+      }
+    } else if (pattern === 'chords'){
       const stride = rhythm === 'half' ? Math.ceil(duration / 2) : rhythm === 'offbeat' ? beat :
         rhythm === 'syncopated' ? Math.round(beat * 1.5) : duration;
       for (let t = tick + (rhythm === 'offbeat' ? beat / 2 : 0); t < stop; t += stride){

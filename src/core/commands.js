@@ -1,3 +1,4 @@
+import { transformMotif } from './motif.js';
 import { generateAutomationPoints } from './automation.js';
 import { compTrack } from './comping.js';
 import { editArrangement } from './arrangement.js';
@@ -429,7 +430,7 @@ function importMidiData(project, { parsed, targetTrackId, startBar = 1, mode = '
 
 function transformClips(project, { trackId, startBar, endBar, targetStartBar = startBar, repeatCount = 1,
   mode = 'replace_range', transposeSemitones = 0, velocityScale = 1, velocityOffset = 0,
-  quantizeGridBeats, quantizeStrength = 1 }){
+  quantizeGridBeats, quantizeStrength = 1, targetTrackId = trackId, ...variation }){
   const track = findTrack(project, trackId);
   const measures = measureMap(project);
   const range = clipRange(measures, startBar, endBar);
@@ -438,6 +439,7 @@ function transformClips(project, { trackId, startBar, endBar, targetStartBar = s
       targetStartBar + span * repeatCount - 1 > project.transport.totalBars) throw new RangeError('Invalid repeat count or destination range');
   if (!['merge', 'replace_range'].includes(mode)) throw new Error('Invalid transform mode');
   if (!(quantizeStrength >= 0 && quantizeStrength <= 1)) throw new RangeError('Invalid quantize strength');
+  const destination = findTrack(project,targetTrackId);
   const source = readNotes(project, { trackId, startBar, endBar });
   const audio = track.clips.filter(c => c.audioAssetId && !c.notes && inRange(c.startTick, range));
   const notes = source.notes.filter(n => inRange(n.tick, range)).map(n => {
@@ -458,20 +460,21 @@ function transformClips(project, { trackId, startBar, endBar, targetStartBar = s
     const dest = clipRange(measures, first, first + span - 1);
     const shift = dest.start - range.start;
     if (mode === 'replace_range'){
-      track.clips = track.clips.filter(c => !c.audioAssetId || c.notes || !overlaps(c.startTick, c.durationTicks, dest));
+      destination.clips = destination.clips.filter(c => !c.audioAssetId || c.notes || !overlaps(c.startTick, c.durationTicks, dest));
     }
     const shifted = p => ({ ...p, tick: p.tick + shift });
     const controllers = Object.fromEntries(Object.entries(source.controllers).map(([k, lane]) => [k, lane.points.map(shifted)]));
-    if (notes.some(n => n.tick + shift + n.duration > measures.at(-1).tick)) throw new RangeError('Note exceeds arrangement');
-    writeClipNotes(project, { trackId, startBar: first, endBar: first + span - 1, mode, notes: notes.map(shifted), controllers });
+    const placed = Object.keys(variation).length ? transformMotif(project,notes,range,dest,variation) : notes.map(shifted);
+    if (placed.some(n => n.tick + n.duration > measures.at(-1).tick)) throw new RangeError('Note exceeds arrangement');
+    writeClipNotes(project, { trackId: targetTrackId, startBar: first, endBar: first + span - 1, mode, notes: placed, controllers });
     for (const clip of audio){
-      const copy = { ...clip, id: nextId(trackId + '-clip', new Set(track.clips.map(c => c.id))), startTick: clip.startTick + shift };
+      const copy = { ...clip, id: nextId(targetTrackId + '-clip', new Set(destination.clips.map(c => c.id))), startTick: clip.startTick + shift };
       if (copy.startTick + copy.durationTicks > measures.at(-1).tick) throw new RangeError('Audio exceeds arrangement');
       if (transposeSemitones) copy.pitchCents = (clip.pitchCents ?? 0) + 100 * transposeSemitones;
-      track.clips.push(copy);
+      destination.clips.push(copy);
     }
   }
-  track.clips.sort((a, b) => a.startTick - b.startTick);
+  destination.clips.sort((a, b) => a.startTick - b.startTick);
 }
 
 function configureSampler(project, { trackId, zones, assets }){
