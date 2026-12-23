@@ -89,7 +89,7 @@ export async function inspectExportAudio(buffer, arrangementSeconds, track = nul
  * Computes objective acoustic metrics (LUFS, True Peak, Sample Peak, RMS, Crest Factor, DC Offset, Stereo Correlation)
  * from channel Float32Arrays. Serves both headless regression testing and future MCP `audio_analyze_mix`.
  */
-export function measureObjectiveAudioMetrics(channels, sampleRate){
+export function measureObjectiveAudioMetrics(channels, sampleRate, onMeter){
   var numChannels = channels.length;
   var frames = channels[0]?.length ?? 0;
   if (!numChannels || !frames){
@@ -109,6 +109,7 @@ export function measureObjectiveAudioMetrics(channels, sampleRate){
   var meter = new LoudnessMeter(sampleRate, numChannels, true);
   meter.push(channels, 0, frames, true);
   var loudness = meter.read();
+  onMeter?.(meter);
 
   return {
     integratedLufs: loudness.integrated,

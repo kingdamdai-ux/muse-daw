@@ -12249,6 +12249,8 @@ const ROUTE_EFFECT_LABELS = [
   ['dynamic-eq', 'ダイナミックEQ'],
   ['gate-expander', 'ゲート / エキスパンダー'],
   ['de-esser', 'ディエッサー'],
+  ['multiband-compressor', 'マルチバンドコンプレッサー'],
+  ['stereo-phaser', 'ステレオフェイザー'],
 ];
 
 function dynamicsBadges(inserts = []){
@@ -12256,6 +12258,9 @@ function dynamicsBadges(inserts = []){
   for (const fx of inserts){
     if (!fx.enabled) continue;
     if (fx.type === 'gate-expander') items.push({ kind: fx.type, text: fx.sidechainSourceId ? 'Trance Gate' : 'Gate' });
+    if (fx.type === 'multiband-compressor') items.push({ kind: fx.type, text: fx.sidechainSourceId ? 'Multiband SC' : 'Multiband' });
+    if (fx.type === 'stereo-phaser') items.push({ kind: fx.type, text: 'Stereo Phaser' });
+    if (fx.type === 'dynamic-eq' && fx.params?.maxBoostDb > 0) items.push({ kind: fx.type, text: 'Dynamic Boost' });
     if (fx.type === 'de-esser') items.push({ kind: fx.type, text: 'De-Esser' });
   }
   return items;
@@ -12263,7 +12268,7 @@ function dynamicsBadges(inserts = []){
 
 function formatRouteInsertBadges(inserts = []){
   const names = new Map(ROUTE_EFFECT_LABELS);
-  const items = inserts.filter(insert => insert?.enabled && !['gate-expander','de-esser'].includes(insert.type)).map(insert => {
+  const items = inserts.filter(insert => insert?.enabled && !['gate-expander','de-esser','multiband-compressor','stereo-phaser'].includes(insert.type)).map(insert => {
     if (insert.type === 'vca-compressor' && Number.isFinite(insert.params?.mixPct) && insert.params.mixPct < 100){
       return { kind: insert.type, text: 'VCA コンプレッサー (Mix ' + Math.round(insert.params.mixPct) + '%)' };
     }
@@ -12314,7 +12319,7 @@ function mountRouteTrackEffects(track, editor, field = 'routeEffects', onChange 
     bindRouteParameters(parameters, effectParameterRanges(type), { ...existing()?.params }, (name, value) => {
       update({ params: { ...existing()?.params, [name]: value } });
     });
-    if (['gate-expander', 'de-esser', 'saturator', 'stereo-chorus', 'stereo-delay', 'stereo-imager', 'bus-limiter'].includes(type)){
+    if (['multiband-compressor', 'stereo-phaser', 'dynamic-eq', 'gate-expander', 'de-esser', 'saturator', 'stereo-chorus', 'stereo-delay', 'stereo-imager', 'bus-limiter'].includes(type)){
       for (const numeric of parameters.querySelectorAll('input')){
         const slider = document.createElement('input');
         slider.type = 'range';

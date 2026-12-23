@@ -34,7 +34,7 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 
 ---
 
-## 2. MCP ツールセット（Web / Hybrid 32件、CLAP 25件）
+## 2. MCP ツールセット（Web / Hybrid 34件、CLAP 26件）
 
 ### 2.1 プロジェクト・楽曲構成（Project & Arrangement）
 
@@ -82,11 +82,13 @@ Windows x64、x64 版 Node.js、Chromium と [CLAP の専用登録](codex/milest
 
 | ツール名 | 主な引数 | 戻り値・役割 |
 |---|---|---|
-| `audio_analyze_mix` | `startBar?`, `endBar?`, `includeStems?: boolean`, `includeMasking?: boolean`, `includeSections?: boolean` | マスターとステムの音響指標を返し、指定時は帯域が重なる区間も報告 |
+| `audio_detect_tempo` | `path` / `assetId`, `alignClip?`, `applyToTransport?`, `applyMeter?`, `dryRun?` | 拍位置とテンポを推定 |
+| `audio_separate_stems` | `path` / `assetId`, `mode?`, `startBar?`, `dryRun?` | 位相整合ステムを生成 |
+| `audio_analyze_mix` | `includeDelivery?`, `startBar?`, `endBar?`, `includeStems?: boolean`, `includeMasking?: boolean`, `includeSections?: boolean` | マスターとステムの音響指標を返し、指定時は帯域が重なる区間も報告 |
 | `audio_ab_compare` | `baselineSnapshotId`, `startBar?`, `endBar?` | スナップショット時点の音響計測値と現在値の差分（LUFS変化、帯域別エネルギー差、ダイナミクス変化）を返却 |
 | `midi_import` | `path`, `targetTrackId?`, `startBar?`, `mode?`, `importTransport?`, `importHarmony?`, `transposeSemitones?` | Format 0/1（4 MiB 以下）を960 PPQNに変換。既定は append_tracks。対象指定時は merge または replace_range。拍子変更は小節境界に対応 |
 | `clip_transform` | `trackId`, `startBar`, `endBar`, `targetStartBar?`, `repeatCount?`, `mode?`, `transposeSemitones?`, `velocityScale?`, `velocityOffset?`, `quantizeGridBeats?`, `quantizeStrength?` | MIDI・CC・音声を1〜64回複製・変換。バッチ対応 |
-| `audio_auto_master` | `targetLufs?`, `ceilingDbtp?`, `referencePath?`, `toneMatchStrength?`, `sideHighpassHz?`, `startBar?`, `endBar?` | web/hybrid のマスター設定を最大5回の測定で調整 |
+| `audio_auto_master` | `profile?`, `targetLufs?`, `ceilingDbtp?`, `referencePath?`, `toneMatchStrength?`, `sideHighpassHz?`, `startBar?`, `endBar?` | web/hybrid のマスター設定を最大5回の測定で調整 |
 | `audio_compare_reference` | `referencePath`, `startBar?`, `endBar?`, `maxSeconds?` | ローカル WAV/FLAC 基準音源を保存せずに解析し、LUFS 正規化後の 7 帯域スペクトル差分・LRA 差・Crest 差・低域サイド／位相相関差を返却 |
 | `audio_clip_write` | `trackId`, `path`, `startBar`, `beat?`, `assetId?`, `durationBeats?`, `audioOffsetSec?`, `reverse?`, `pitchCents?`, `pan?`, `gainDb?`, `fadeInSec?`, `fadeOutSec?`, `mode?` | web/hybrid の audio トラックに WAV/FLAC を配置 |
 | `audio_export` | `outputPath`, `format: "wav16" \| "wav24_48k" \| "wav32f" \| "flac24" \| "mp3" \| "midi"`, `stems?: boolean`, `includeReturns?: boolean`, `stemMode?: "tracks" \| "buses"`, `dither?: boolean`, `startBar?`, `endBar?` | マスター音声・ステムZIP・標準MIDIファイルを書き出し |
@@ -290,7 +292,7 @@ equal-power overlap when both have handles. Adjust `crossfadeMs` and `fadeShape`
 
 ### M14 — Aurora Continuum
 
-Web／Hybrid は 32 件、CLAP は下記の共通 25 件を公開します。
+Web／Hybrid は 34 件、CLAP は下記の共通 26 件を公開します。
 
 | 用途 | 共通ツール |
 | --- | --- |
@@ -299,9 +301,9 @@ Web／Hybrid は 32 件、CLAP は下記の共通 25 件を公開します。
 | トラックとテイク | `track_configure`, `track_comp`, `midi_import`, `audio_to_midi` |
 | クリップ | `clip_read`, `clip_write`, `clip_generate`, `clip_transform` |
 | ミキシング | `automation_write`, `bus_configure`, `mixer_set_channel`, `master_set_chain` |
-| 解析と書き出し | `audio_analyze_mix`, `audio_ab_compare`, `audio_compare_reference`, `audio_export` |
+| 解析と書き出し | `audio_analyze_mix`, `audio_ab_compare`, `audio_compare_reference`, `audio_detect_tempo`, `audio_export` |
 
-Web／Hybrid の追加 7 件は `audio_pitch_correct`、`sampler_configure`、`audio_slice`、`track_bounce`、`audio_clip_write`、`audio_auto_mix`、`audio_auto_master` です。
+Web／Hybrid の追加 8 件は `audio_separate_stems`、 `audio_pitch_correct`、`sampler_configure`、`audio_slice`、`track_bounce`、`audio_clip_write`、`audio_auto_mix`、`audio_auto_master` です。
 CLAP の `audio_to_midi` はファイル指定、`track_comp` は MIDI テイクのみに対応します。
 
 `catalog_search_sounds` に `patchId` と `paramQuery` を渡すと、登録済みの `synth:*` 名を検索できます。
@@ -327,7 +329,13 @@ Surge XT 1.3.4 と既存の CLAP Host v9 を用意し、`npm run demo:odyssey --
 48 小節の「Prismatic Odyssey」は 124〜132 BPM、4/4 → 6/8 → 7/8 → 4/4 で進行します。
 新規出力先には Musepack、素材付き IR v2、24-bit WAV、ディザー付き 16-bit WAV、FLAC、MIDI、トラック／バス別ステム ZIP、音響解析 JSON が保存されます。
 
-### M16 tempo
-`audio_detect_tempo` reads path or assetId (CLAP only accepts path). Default and dryRun return beat/downbeat grids, meter, BPM candidates and stability without editing. applyToTransport, optional applyMeter and Web/Hybrid alignClip {trackId,startBar,alignToDownbeat} share one undo. audio_clip_write, audio_slice, audio_to_midi and harmony_plan support autoDetectBpm when sourceBpm is absent.
 
-Web/Hybrid `audio_separate_stems` takes path or assetId. 2stem_hpss splits drums and harmonic material, 3stem also isolates bass (default crossover 170 Hz), 4stem_spatial adds a center lead estimate. dryRun returns measurements only. startBar, outputBusId, namePrefix and muteSourceTrackId customize a single undoable placement of portable 24-bit WAV tracks.
+### M16 — Astral Convergence
+
+- `audio_detect_tempo` は WAV／FLAC の `path` または `assetId` から BPM、半速・倍速候補、拍と小節頭の秒位置、拍子、安定度を返します。既定は読み取り専用です。`applyToTransport` と `applyMeter` で曲に反映し、`alignClip: {trackId, startBar}` で頭出しワープ配置まで一度に取り消せます。CLAP は path 指定のみで配置には非対応です。`audio_clip_write`、`audio_slice`、`audio_to_midi`、`harmony_plan` は `sourceBpm` 未指定時に `autoDetectBpm: true` で推定できます。
+- Web／Hybrid の `audio_separate_stems` は `2stem_hpss`（打楽器と持続音）、`3stem`（既定、低域も分離）、`4stem_spatial`（さらに中央のリード成分を推定）に対応します。`bassCutoffHz` の既定は 170 Hz です。`startBar`、`outputBusId`、`namePrefix`、`muteSourceTrackId` で 24-bit WAV の配置と元トラックのミュートをまとめて指定できます。両ツールとも `dryRun: true` はファイルや履歴を変更しません。
+- `clip_transform` の `diatonicSteps: 2` は配置先の調で 3 度上に移高し、短 9 度の衝突を回避します。`targetTrackId` で別トラックへ複製でき、`invert`、`retrograde`、`timeScale`、`octaveDoubling` も併用できます。`clip_generate` の `motif_develop` は `referenceTrackId` の動機を小節長に合わせ、sequence、call_response、embellish の各変奏を生成します。刻みには `ostinato`、和音配置には `quartal` と `spread` を選べます。
+- `multiband-compressor` は `sidechainSourceId` で外部キーの帯域別圧縮に対応します。`stereo-phaser` は左右の位相差を調整できます。`dynamic-eq` は `maxBoostDb` が正のとき上向きに動作します。既定値は 0 です。
+- `audio_analyze_mix({ includeDelivery: true })` でのみ `delivery` に 400 ms 最大 LUFS と Spotify、Apple Music、YouTube、EBU R128、Club の目標差、減衰量、True Peak 判定を追加します。`audio_auto_master` の `profile` は streaming、apple_music、ebu_r128、club_loud、dynamic_film から選びます。目標 LUFS、ピーク上限、帯域圧縮、温かさ、サイド低域カットは個別指定が優先されます。
+
+Surge XT 1.3.4 と CLAP Host v9 を用意し、`npm run demo:astral -- .tmp/Astral-Convergence` に新しい出力先を指定します。52 小節で 120 から 128 BPM に加速し、4/4 → 3/4 → 7/8 → 4/4 と変化します。音源付きプロジェクト、Musepack、WAV、FLAC、MIDI、トラック／バス別ステムと配信判定付き解析 JSON を保存します。

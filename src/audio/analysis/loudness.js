@@ -52,6 +52,7 @@ export class LoudnessMeter {
     this.peak = 0;
     this.windows = [];
     this.shortTermMax = -Infinity;
+    this.momentaryMax = -Infinity;
     // Only offline meters retain the absolute-gated 3 s windows.
     this.rangeEnergies = collectRange ? [] : null;
     // 0.01 LU histogram keeps memory bounded across long renders while preserving gating accuracy.
@@ -99,6 +100,7 @@ export class LoudnessMeter {
     if (this.windows.length < 4) return;
     var block = this.windows.slice(-4).reduce((sum, energy) => sum + energy, 0) / 4;
     var loudness = this.lufs(block);
+    if (Number.isFinite(loudness)) this.momentaryMax = Math.max(this.momentaryMax, loudness);
     if (loudness < -70) return;
     var bin = Math.round(loudness * 100);
     var entry = this.blocks.get(bin);

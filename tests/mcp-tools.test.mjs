@@ -220,3 +220,17 @@ test('autoDeEss targets bright stems only when requested', async () => {
   store.session.undo();
   assert.equal(active(),0);
 });
+
+test('Mastering profiles resolve targets and respect explicit overrides',async()=>{
+  for (const [profile,target] of Object.entries({apple_music:-16,ebu_r128:-23,dynamic_film:-18,streaming:-14,club_loud:-9.5})){
+    const levels = [-20,target];
+    const call = createToolHandler(new SessionStore(),{analyzeMix:async()=>({
+      master:{integratedLufs:levels.shift(),truePeakDbtp:-2}
+    })});
+    const result = await call('audio_auto_master',{profile,glueMultiband:false,warmthPct:7});
+    assert.equal(result.profile,profile);
+    assert.equal(result.master.quality.saturation.warmth,7);
+    assert.ok(!result.master.multiband?.enabled);
+    assert.equal(result.iterations,1);
+  }
+});

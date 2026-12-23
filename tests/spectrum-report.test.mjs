@@ -130,3 +130,25 @@ test('phase warnings use score beats and bar contours exclude post-roll', async 
   const mono = await buildMixAnalysisReport({ project, endBar: 2, sampleRate: 48000, masterChannels: [left, left] });
   assert.ok(!mono.bars && !mono.master.findings.some(f => f.kind === 'phase-cancellation'));
 });
+
+test('Delivery is opt-in, leaves master untouched and rejects silence',async()=>{
+  const sampleRate = 48000;
+  for (const amplitude of [0,.3]){
+    const signal = Float32Array.from({length:sampleRate},(_,i)=>amplitude*Math.sin(i*Math.PI/24));
+    const options = { masterChannels:[signal,signal], sampleRate, startBar:1,endBar:1 };
+    const original = await buildMixAnalysisReport(options);
+    assert.deepEqual(await buildMixAnalysisReport({...options,includeDelivery:false}),original);
+    const {delivery,...rest} = await buildMixAnalysisReport({...options,includeDelivery:true});
+    assert.deepEqual(rest,original);
+    assert.equal(Object.keys(delivery.targets).length,5);
+    if (amplitude){
+      assert.ok(Number.isFinite(delivery.momentaryMaxLufs));
+      assert.equal(delivery.targets.spotify.penaltyDb,Math.min(0,-14-original.master.integratedLufs));
+      assert.equal(delivery.targets.ebu_r128.targetLufs,-23);
+    } else {
+      assert.equal(delivery.momentaryMaxLufs,-Infinity);
+      assert.equal(JSON.parse(JSON.stringify(delivery)).momentaryMaxLufs,null);
+      assert.ok(Object.values(delivery.targets).every(t=>!t.compliant));
+    }
+  }
+});

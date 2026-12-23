@@ -104,12 +104,13 @@ export async function buildMixAnalysisReport({
   endBar = 1,
   arrangementSeconds,
   stems = [],
-  project, includeSections = false, includeBarMetrics = false, barFrames,
+  project, includeSections = false, includeBarMetrics = false, includeDelivery = false, barFrames,
 }){
   const length = masterChannels[0]?.length ?? 0;
   const durationSec = length / sampleRate;
+  let momentaryMaxLufs = -Infinity;
   const { shortTermLufs, phaseCorrelation, ...metrics } =
-    measureObjectiveAudioMetrics(masterChannels, sampleRate);
+    measureObjectiveAudioMetrics(masterChannels, sampleRate, meter => { momentaryMaxLufs = meter.momentaryMax; });
   const boundaries = (includeSections || includeBarMetrics) && barBoundaries(project, masterChannels, sampleRate, startBar, endBar, barFrames);
   const locate = project && findingLocator(project, sampleRate, startBar, endBar, barFrames);
   async function inspect(channels, track = null){
@@ -125,6 +126,7 @@ export async function buildMixAnalysisReport({
   return {
     range: { startBar, endBar, sampleRate, durationSec },
     ...(includeSections && { sections: measureSections(project, masterChannels, sampleRate, startBar, endBar, boundaries) }),
+    ...(includeDelivery === true && { delivery: deliveryReport(metrics, momentaryMaxLufs) }),
     ...(includeBarMetrics && { bars: measureBars(masterChannels, sampleRate, startBar, boundaries) }),
     master: {
       ...metrics,
@@ -152,4 +154,17 @@ export async function buildMixAnalysisReport({
       };
     })),
   };
+}
+
+function deliveryReport({ shortTermMaxLufs, integratedLufs, truePeakDbtp, lraLu }, momentaryMaxLufs){
+  const targets = {};
+  for (const [key,targetLufs,maxTruePeakDbtp] of [
+    ['spotify',-14,-1], ['apple_music',-16,-1], ['youtube',-14,-1], ['ebu_r128',-23,-1], ['club_loud',-9.5,-.8],
+  ]){
+    const deltaLu = Number.isFinite(integratedLufs) ? integratedLufs-targetLufs : null;
+    const truePeakPass = truePeakDbtp<=maxTruePeakDbtp+.05;
+    targets[key] = { targetLufs, maxTruePeakDbtp, deltaLu, penaltyDb: deltaLu===null ? 0 : Math.min(0,-deltaLu),
+      truePeakPass, compliant: deltaLu!==null && truePeakPass && Math.abs(deltaLu)<=(key==='club_loud' ? 1.2 : 1) };
+  }
+  return { momentaryMaxLufs, shortTermMaxLufs, integratedLufs, truePeakDbtp, lraLu, targets };
 }

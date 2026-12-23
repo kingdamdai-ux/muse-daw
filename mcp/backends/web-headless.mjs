@@ -87,12 +87,16 @@ export class WebHeadlessBackend extends AudioBackendAdapter {
     const page = await this.#getPage();
     const temporaryPath = outputPath + '.' + randomUUID() + '.tmp';
     try {
+      // Changing sample rates (e.g. 24-bit to 16-bit) can require a full
+      // offline pass before the first download event, even for a single WAV.
+      const bars = (options.endBar ?? project.transport?.totalBars ?? 1) - (options.startBar ?? 1) + 1;
+      const renderTimeout = Math.max(120000, bars * 6000);
       // Register before rendering, then wait for the Blob download to finish.
       const [{ reused, ...metadata }, download] = await Promise.all([
         page.evaluate(args => window.__MUSE_HEADLESS__.downloadRender(args),
           { ...options, project: this.#resolveProject(project) }),
         // A stem archive renders each bus and return before the first download event.
-        page.waitForEvent('download', { timeout: options.stems ? 600000 : 120000 }),
+        page.waitForEvent('download', { timeout: options.stems ? Math.max(600000, renderTimeout) : renderTimeout }),
       ]);
       if (reused) this.masterReuseCount++;
       await download.saveAs(temporaryPath);

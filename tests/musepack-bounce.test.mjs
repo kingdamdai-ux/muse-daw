@@ -170,3 +170,26 @@ test('M15 browser archive reopens with tuned clips and nested group sends in a f
   assert.deepEqual(fresh.session.getProject(),project);
   assert.deepEqual(project,s.getProject());
 });
+
+test('M16 browser Musepack round trip preserves separated WAVs and keyed inserts',async t=>{
+  const { writeMusepack, readMusepack } = await import('../src/ui/project-v2.js');
+  const dir = await mkdtemp(join(tmpdir(),'muse-astral-')), store = new SessionStore();
+  t.after(async()=>{await store.dispose(); await rm(dir,{recursive:true,force:true});});
+  const pcm = Float32Array.from({length:48000},(_,i)=>.2*Math.sin(i*.01)+.1*Math.sin(i*.11)+(i%3000?0:.3));
+  const wav = encodeWav({length:pcm.length,sampleRate:48000,numberOfChannels:2,getChannelData:()=>pcm},'pcm24');
+  const path = join(dir,'mix.wav');
+  await writeFile(path,new Uint8Array(await wav.arrayBuffer()));
+  const {stems} = await store.separate({path});
+  store.session.setChannelStrip({trackId:stems[2].trackId,inserts:[
+    {id:'duck',type:'multiband-compressor',enabled:true,sidechainSourceId:stems[1].trackId},
+    {id:'color',type:'stereo-phaser',enabled:true},{id:'air',type:'dynamic-eq',enabled:true,params:{maxBoostDb:4}},
+  ]});
+  const bundle = join(dir,'mix.musepack.zip');
+  await store.manage({action:'save',path:bundle});
+  const {project,assets} = await readMusepack(new Blob([await readFile(bundle)]));
+  const result = await readMusepack(new Blob([await writeMusepack(project,{packAssets:assets})]));
+  assert.deepEqual(result.project,store.session.getProject());
+  assert.equal(assets.size,3);
+  assert.deepEqual(result.assets,assets);
+  assert.doesNotMatch(JSON.stringify(project),/data:|pluginId|bindings|\.clap|file:/);
+});

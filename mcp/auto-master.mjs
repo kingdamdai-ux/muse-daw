@@ -23,9 +23,18 @@ function masterEq(eq, delta, strength, sideHz) {
   return { enabled: true, bands: bands.slice(0, 8) };
 }
 
-export async function autoMaster(session, analyzeMix, {
+const profiles = {
+  streaming: { targetLufs:-14, ceilingDbtp:-1, glueMultiband:true, warmthPct:18 },
+  apple_music: { targetLufs:-16, ceilingDbtp:-1, glueMultiband:false },
+  ebu_r128: { targetLufs:-23, ceilingDbtp:-1, glueMultiband:false },
+  club_loud: { targetLufs:-9.5, ceilingDbtp:-.8, glueMultiband:true, warmthPct:32, sideHighpassHz:110 },
+  dynamic_film: { targetLufs:-18, ceilingDbtp:-1.5, glueMultiband:false },
+};
+
+export async function autoMaster(session, analyzeMix, options) {
+  const { profile,
   targetLufs = -13, ceilingDbtp = -1, referencePath, toneMatchStrength = 0.5, sideHighpassHz, glueMultiband = false, warmthPct, ...range
-}) {
+  } = { ...profiles[options.profile], ...options };
   const project = session.getProject();
   const measure = master => analyzeMix({ ...range, project: { ...project, master }, includeStems: false });
   const initial = await measure(project.master);
@@ -71,7 +80,7 @@ export async function autoMaster(session, analyzeMix, {
     if (Math.abs(error) <= 0.3 && peak <= ceilingDbtp + 0.05) {
       if (!isDeepStrictEqual(session.getProject(), project)) throw new Error('Project changed during mastering');
       session.setMasterChain(master);
-      return { before, after, master: session.getProject().master, iterations };
+      return { ...(profile && { profile }), before, after, master: session.getProject().master, iterations };
     }
     if (peak > ceilingDbtp + 0.05) ceiling = Math.max(-6, ceiling - (peak - ceilingDbtp) - 0.05);
     const slope = previous && drive !== previous.drive ? (lufs - previous.lufs) / (drive - previous.drive) : 1;

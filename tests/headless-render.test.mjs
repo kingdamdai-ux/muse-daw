@@ -1745,3 +1745,46 @@ test('External multiband key, dynamic boost and stereo phaser render in Chromium
   assert.ok(await render([fx('dynamic-eq',{frequencyHz:82,maxBoostDb:6,thresholdDb:-50})])>base+2);
   assert.ok(Math.abs(await render([fx('stereo-phaser',{})])-base)>.1);
 });
+
+test('M16 live controls and timeline badges persist through Musepack',async t => {
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer();
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(async () => { await browser.close(); server.close(); });
+  const page = await browser.newPage(), errors = [];
+  page.on('pageerror',e => errors.push(e.message));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/index.html');
+  const { session:s } = new SessionStore();
+  s.configureBus({ busId:'room', kind:'aux', inserts:[{ id:'echo',type:'stereo-delay',enabled:true }] });
+  s.configureBus({ busId:'band', sends:[{busId:'room',gainDb:-10}] });
+  s.configureBus({ busId:'voices', outputBusId:'band' });
+  s.writeAutomation({ targetId:'band',param:'send:room',generator:{ startBar:1,endBar:1,shape:'sine',minValue:0,maxValue:1 } });
+  s.configureTrack({ action:'add',trackId:'pulse' });
+  s.configureTrack({ action:'add',trackId:'vocal',kind:'audio', outputBusId:'voices' });
+  s.setChannelStrip({ trackId:'vocal',inserts:[
+    {id:'mb',type:'multiband-compressor',enabled:true,sidechainSourceId:'pulse'},
+    {id:'rotate',type:'stereo-phaser',enabled:true},
+    {id:'air',type:'dynamic-eq',enabled:true,params:{maxBoostDb:5}}] });
+  s.writeAudioClip({ trackId:'vocal',startBar:1,assetId:'a',asset:{kind:'audio',uri:'assets/vocal.wav',durationSec:1},
+    pitchCorrection:{enabled:true,strengthPct:90,followProjectKey:true} });
+  const doc = s.getProject();
+  await page.setInputFiles('#projectFile',{ name:'console.muse.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(doc)) });
+  await page.waitForFunction(() => !document.getElementById('btnProjectImport').disabled);
+  assert.match(await page.locator('#projectFileStatus').textContent(),/インポートしました/);
+  const labels = (await page.locator('.route-badge').allTextContents()).join(' ');
+  for (const badge of ['Pitch Corrected','Multiband SC','Stereo Phaser','Dynamic Boost','Subgroup','Group Send']) assert.ok(labels.includes(badge),labels);
+  for (const [fx,count] of [['multiband-compressor',12],['stereo-phaser',7],['dynamic-eq',7]]){
+    const editor = page.locator('#masterRouteEditor [data-route-effect="'+fx+'"]');
+    assert.equal(await editor.locator('input[type="range"]').count(),count);
+    await editor.locator('input[type="checkbox"]').evaluate(el => el.click());
+  }
+  const [download] = await Promise.all([page.waitForEvent('download',{timeout:5000}),page.click('#btnProjectExportMusepack')]);
+  const { readMusepack } = await import('../src/ui/project-v2.js');
+  const { project } = await readMusepack(new Blob([await fs.readFile(await download.path())]));
+  assert.deepEqual(project.buses.find(b => b.id === 'band'),doc.buses[1]);
+  assert.equal(project.buses.find(b => b.id === 'voices').outputBusId,'band');
+  assert.deepEqual(project.tracks[1].clips,doc.tracks[1].clips);
+  assert.deepEqual(project.master.inserts.map(i => i.type),['multiband-compressor','stereo-phaser','dynamic-eq']);
+  assert.deepEqual(errors,[]);
+});

@@ -19,7 +19,7 @@ const clip = { trackId: string, ...range };
 const compSegment = { ...range, beat: position.beat, endBeat: position.beat, sourceTrackId: string };
 const comp = { targetTrackId: string, name: string, patchId: string, muteSources: boolean, mode: choice('replace_range', 'merge') };
 const compSegments = items => ({ ...array(items), minItems: 1, maxItems: 128 });
-const analysis = { ...range, includeSections: boolean, includeBarMetrics: boolean, includeStems: boolean, includeMasking: boolean };
+const analysis = { ...range, includeSections: boolean, includeBarMetrics: boolean, includeDelivery: boolean, includeStems: boolean, includeMasking: boolean };
 const action = choice('create', 'load', 'save', 'snapshot', 'restore');
 const note = object(
   { ...defs.noteEvent.properties, ...position, durationBeats: positive }, ['pitch', 'velocity'],
@@ -194,7 +194,7 @@ export const toolSchemas = [
       balanceRoles: boolean, autoHighpass: boolean, autoMonoBass: boolean, autoDeEss: boolean, unmask: boolean,
       maxDynamicEqTracks: { ...integer, maximum: 16 } })],
   ['audio_auto_master', 'Match loudness and true peak in one undoable edit, optionally matching a WAV or FLAC reference.',
-    object({ ...range, glueMultiband: boolean, warmthPct: { type: 'number', minimum: 0, maximum: 100 }, targetLufs: { type: 'number', minimum: -24, maximum: -6 },
+    object({ ...range, profile: choice('streaming','apple_music','ebu_r128','club_loud','dynamic_film'), glueMultiband: boolean, warmthPct: { type: 'number', minimum: 0, maximum: 100 }, targetLufs: { type: 'number', minimum: -24, maximum: -6 },
       ceilingDbtp: { type: 'number', minimum: -6, maximum: -0.1 }, referencePath: string,
       toneMatchStrength: { type: 'number', minimum: 0, maximum: 1 },
       sideHighpassHz: { type: 'number', minimum: 20, maximum: 300 } })],
@@ -231,7 +231,7 @@ export const clapToolSchemas = toolSchemas.filter(tool => !['audio_separate_stem
       return {
         ...tool,
         description: 'Measure the CLAP master WAV over inclusive bars (default: full song). Set includeStems=true to measure all unmuted tracks before master gain, regardless of solo. No masking.',
-        inputSchema: object({ ...range, includeSections: boolean, includeBarMetrics: boolean, includeStems: boolean,
+        inputSchema: object({ ...range, includeSections: boolean, includeBarMetrics: boolean, includeDelivery: boolean, includeStems: boolean,
           includeMasking: { ...boolean, const: false } }),
       };
     case 'audio_ab_compare':
