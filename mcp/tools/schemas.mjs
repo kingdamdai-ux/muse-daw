@@ -122,10 +122,17 @@ export const toolSchemas = [
   ['sampler_configure', 'Play local WAV or FLAC samples across pitch and velocity zones.',
     object({ trackId: string, zones: { ...defs.instrumentSpec.properties.zones,
       items: object({ path: string, ...defs.samplerZone.properties }, ['path']) } }, ['trackId', 'zones'])],
+  ['audio_detect_tempo', 'Detect tempo, beats and meter. Optionally align transport and a warped clip.',
+    { ...object({ path: string, assetId: string, minBpm: { type: 'number', minimum: 30, maximum: 300 },
+      maxBpm: { type: 'number', minimum: 40, maximum: 320 }, preferredBpm: { type: 'number', minimum: 30, maximum: 300 },
+      applyToTransport: boolean, applyMeter: boolean, dryRun: boolean,
+      alignClip: object({ trackId: string, startBar: bar, beat: position.beat, durationBeats: positive,
+        alignToDownbeat: boolean, mode: choice('replace_range', 'merge') }, ['trackId']) }),
+      anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
   ['audio_to_midi', 'Transcribe monophonic audio or extract a sixteenth-note groove. Use dryRun to preview.',
     { ...object({ path: string, assetId: string, mode: choice('melodic', 'drums', 'groove_only'),
       sensitivity: { type: 'number', minimum: 0, maximum: 1 }, maxHits: { ...bar, maximum: 256 }, targetTrackId: string,
-      patchId: string, name: string, startBar: bar, sourceBpm: { type: 'number', minimum: 20, maximum: 400 },
+      patchId: string, name: string, startBar: bar, autoDetectBpm: boolean, sourceBpm: { type: 'number', minimum: 20, maximum: 400 },
       minFreqHz: { type: 'number', minimum: 20, maximum: 2000 }, maxFreqHz: { type: 'number', minimum: 80, maximum: 4200 },
       clarityThreshold: { type: 'number', minimum: 0.5, maximum: 0.99 }, minNoteMs: { type: 'number', minimum: 20, maximum: 1000 },
       includeDetune: boolean, snapToKey: boolean, extractGroove: boolean, grooveSteps: { ...integer, minimum: 2, maximum: 16 },
@@ -135,7 +142,7 @@ export const toolSchemas = [
     { ...object({ path: string, assetId: string, trackId: string, target: choice('sampler', 'timeline'),
       mode: choice('transients', 'grid'), sensitivity: { type: 'number', minimum: 0, maximum: 1 },
       minSliceMs: { type: 'number', minimum: 20, maximum: 2000 }, maxSlices: { ...bar, maximum: 64 },
-      sliceBeats: positive, sourceBpm: { type: 'number', minimum: 20, maximum: 400 },
+      sliceBeats: positive, autoDetectBpm: boolean, sourceBpm: { type: 'number', minimum: 20, maximum: 400 },
       startBar: bar, rootStartPitch: { ...integer, maximum: 115 }, oneShot: boolean, writeMidiPattern: boolean,
       insertMode: choice('replace_range', 'merge'), dryRun: boolean }),
       anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
@@ -151,7 +158,7 @@ export const toolSchemas = [
   ['audio_clip_write', 'Place a local WAV or FLAC on an audio track. The default duration is the remaining source length.',
     { ...object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
       durationBeats: positive, mode: choice('merge', 'replace_range'),
-      ...fields(defs.clip, 'pitchCorrection', 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec', 'fadeShape') }, ['trackId', 'startBar']), anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
+      autoDetectBpm: boolean, ...fields(defs.clip, 'pitchCorrection', 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec', 'fadeShape') }, ['trackId', 'startBar']), anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
   ['midi_import', 'Import a local format 0 or 1 MIDI file at 960 PPQN.',
     object({ path: string, targetTrackId: string, startBar: bar, mode: choice('append_tracks', 'merge', 'replace_range'),
       importTransport: boolean, importHarmony: boolean, transposeSemitones: { type: 'integer' } }, ['path'])],
@@ -161,7 +168,7 @@ export const toolSchemas = [
       extensionLevel: choice('triads','sevenths','extended'), harmonicRhythmBars: { type: 'number', enum: [0.5,1,2] },
       secondaryDominants: boolean, tritoneSub: boolean, modalInterchange: boolean, cadence: choice('authentic','plagal','deceptive','half'),
       seed: { type: 'integer' }, trackIds: array(string), harmonicRhythmBeats: positive, path: string, assetId: string,
-      sourceBpm: { type: 'number', minimum: 20, maximum: 400 } }, ['mode'])],
+      autoDetectBpm: boolean, sourceBpm: { type: 'number', minimum: 20, maximum: 400 } }, ['mode'])],
   ['harmony_analyze', 'Read note ranges, scale and chord membership and dissonances.', object({ ...range, trackIds: array(string) })],
   ['clip_read', 'Read notes and controller points in a one-based inclusive bar range.',
     object(clip, ['trackId', 'startBar', 'endBar'])],
@@ -199,6 +206,11 @@ export const clapToolSchemas = toolSchemas.filter(tool => !['audio_pitch_correct
     case 'harmony_plan': {
       const { assetId, ...properties } = tool.inputSchema.properties;
       return { ...tool, inputSchema: object(properties, ['mode']) };
+    }
+    case 'audio_detect_tempo':
+    {
+      const { assetId, alignClip, ...properties } = tool.inputSchema.properties;
+      return { ...tool, inputSchema: object(properties, ['path']) };
     }
     case 'audio_to_midi': {
       const { assetId, ...properties } = tool.inputSchema.properties;

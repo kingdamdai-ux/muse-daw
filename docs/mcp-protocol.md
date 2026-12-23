@@ -326,3 +326,6 @@ Surge XT 1.3.4 と Release ホストを準備して `npm run demo:aurora -- .tmp
 Surge XT 1.3.4 と既存の CLAP Host v9 を用意し、`npm run demo:odyssey -- .tmp/Prismatic-Odyssey` を実行します。
 48 小節の「Prismatic Odyssey」は 124〜132 BPM、4/4 → 6/8 → 7/8 → 4/4 で進行します。
 新規出力先には Musepack、素材付き IR v2、24-bit WAV、ディザー付き 16-bit WAV、FLAC、MIDI、トラック／バス別ステム ZIP、音響解析 JSON が保存されます。
+
+### M16 tempo
+`audio_detect_tempo` reads path or assetId (CLAP only accepts path). Default and dryRun return beat/downbeat grids, meter, BPM candidates and stability without editing. applyToTransport, optional applyMeter and Web/Hybrid alignClip {trackId,startBar,alignToDownbeat} share one undo. audio_clip_write, audio_slice, audio_to_midi and harmony_plan support autoDetectBpm when sourceBpm is absent.

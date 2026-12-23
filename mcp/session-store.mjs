@@ -1,3 +1,4 @@
+import { detectAudioTempo } from '../src/audio/analysis/tempo.js';
 import { correctAudioChannels, measurePitchDeviation, correctionSchedule } from '../src/audio/dsp/pitch-correct.js';
 import { generateChordProgression, inferHarmonyFromTracks } from '../src/core/harmony.js';
 import { detectAudioHarmony } from '../src/audio/analysis/chroma.js';
@@ -50,6 +51,32 @@ export class SessionStore {
     const { asset, file, hash } = await inspectAudio(path);
     if (assetId && asset.uri !== uri) throw new Error('Audio asset changed');
     return { asset, file, hash, ...await decodeAudioFilePcm(file) };
+  }
+
+  async detectTempo({ path, assetId, applyToTransport, applyMeter, alignClip, dryRun, ...options }) {
+    const session = this.#session, doc = session.getProject();
+    const { channels, sampleRate, frames, asset, file, hash } = await this.#source(doc, path, assetId);
+    const timing = detectAudioTempo(channels, sampleRate, options);
+    const report = { sampleRate, durationSec: frames/sampleRate, ...timing, beatCount: timing.beatsSec.length };
+    if (dryRun || (!applyToTransport && !alignClip)) return report;
+    const edits = [];
+    if (applyToTransport) edits.push({ command: 'setArrangementStructure',
+      params: { initialBpm: timing.bpm, ...(applyMeter && { initialTimeSignature: timing.meter }) } });
+    if (alignClip) {
+      const { trackId, alignToDownbeat, ...placement } = alignClip;
+      if (!doc.tracks.some(t => t.id === trackId)) edits.push({ command: 'configureTrack',
+        params: { action: 'add', trackId, name: trackId, kind: 'audio' } });
+      edits.push({ command: 'writeAudioClip', params: { trackId, startBar: 1, ...placement,
+        asset, assetId: assetId ?? 'audio-' + hash.slice(0,12), warp: true, sourceBpm: timing.bpm,
+        audioOffsetSec: alignToDownbeat === false ? timing.firstBeatSec : timing.firstDownbeatSec } });
+    }
+    if (session !== this.#session || !isDeepStrictEqual(doc, session.getProject())) throw new Error('Project changed during detection');
+    const results = session.applyBatch(edits);
+    if (alignClip) {
+      report.clip = results.at(-1);
+      if (asset.uri.startsWith('muse-asset://')) this.#assetPaths.set(asset.uri, file);
+    }
+    return report;
   }
 
   async correctPitch({ trackId, clipId, startBar = 1, endBar, path, assetId, dryRun,
@@ -107,7 +134,7 @@ export class SessionStore {
     else if (mode === 'infer_midi') plan = inferHarmonyFromTracks(doc, options);
     else {
       const { channels, sampleRate } = await this.#source(doc, path, assetId);
-      const bpm = sourceBpm ?? tempoAtTick(doc, start);
+      const bpm = sourceBpm ?? (options.autoDetectBpm ? detectAudioTempo(channels, sampleRate).bpm : tempoAtTick(doc, start));
       plan = detectAudioHarmony(channels, sampleRate, { bpm, harmonicRhythmBeats });
       const at = s => Math.min(end, start + Math.round(s * bpm * 16));
       plan.chords = plan.chords.map(({ startSec, endSec, ...c }) =>
@@ -140,8 +167,8 @@ export class SessionStore {
     const session = this.#session, doc = session.getProject();
     const measures = measureMap(doc);
     const { start, end } = clipRange(measures, startBar, doc.transport.totalBars);
-    const bpm = sourceBpm ?? tempoAtTick(doc, start);
     const { channels, sampleRate, frames } = await this.#source(doc, path, assetId);
+    const bpm = sourceBpm ?? (options.autoDetectBpm ? detectAudioTempo(channels, sampleRate).bpm : tempoAtTick(doc, start));
     const notes = [], edits = [], onsets = [];
     let groove, trackId = targetTrackId;
     const drums = mode === 'drums' && transcribeDrumsToMidi(channels, sampleRate, options);
@@ -186,7 +213,7 @@ export class SessionStore {
     assetId ??= 'audio-' + hash.slice(0, 12);
     const measures = measureMap(doc);
     const { start, end } = clipRange(measures, startBar, doc.transport.totalBars);
-    const bpm = sourceBpm ?? tempoAtTick(doc, start);
+    const bpm = sourceBpm ?? (options.autoDetectBpm ? detectAudioTempo(channels, sampleRate).bpm : tempoAtTick(doc, start));
     const slices = detectAudioSlices(channels, sampleRate, { ...options, bpm });
     if (!slices.length) throw new Error('No audio slices detected');
     const report = { sampleRate, durationSec: frames / sampleRate, sliceCount: slices.length, slices };
@@ -229,7 +256,16 @@ export class SessionStore {
     return { ...report, trackId, assetId };
   }
 
-  async writeAudioClip({ path, ...params }) {
+  async writeAudioClip({ path, autoDetectBpm, ...params }) {
+    if (autoDetectBpm && params.sourceBpm === undefined) {
+      const session = this.#session, doc = session.getProject();
+      const { channels, sampleRate, asset, hash, file } = await this.#source(doc, path, path ? undefined : params.assetId);
+      if (session !== this.#session || !isDeepStrictEqual(doc, session.getProject())) throw new Error('Project changed during detection');
+      const result = session.writeAudioClip({ ...params, asset, assetId: params.assetId ?? 'audio-' + hash.slice(0,12),
+        sourceBpm: detectAudioTempo(channels, sampleRate).bpm });
+      if (asset.uri.startsWith('muse-asset://')) this.#assetPaths.set(asset.uri, file);
+      return result;
+    }
     if (!path) return this.#session.writeAudioClip(params);
     const { file, hash, asset } = await inspectAudio(path);
     const assetId = params.assetId ?? 'audio-' + hash.slice(0, 12);
