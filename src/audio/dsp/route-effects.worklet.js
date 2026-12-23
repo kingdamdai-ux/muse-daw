@@ -1,3 +1,5 @@
+import { createMultibandCompressor } from './multiband-compressor.js';
+import { createStereoPhaser } from './stereo-phaser.js';
 import { createGateExpander } from './gate-expander.js';
 import { createDeEsser } from './de-esser.js';
 import { createStereoDelay } from './stereo-delay.js';
@@ -14,6 +16,7 @@ import { createSaturator } from './saturator.js';
 import { effectParameterRanges } from '../../core/effect-params.js';
 
 const processors = {
+  'multiband-compressor': createMultibandCompressor, 'stereo-phaser': createStereoPhaser,
   'gate-expander': createGateExpander, 'de-esser': createDeEsser,
   'stereo-delay': createStereoDelay,
   'stereo-imager': createStereoImager, 'bus-limiter': createBusLimiter,

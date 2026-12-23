@@ -1723,3 +1723,25 @@ test('Separated stems render after Musepack reload',async t=>{
   assert.equal(report.stems.length,3);
   assert.ok(Number.isFinite(report.master.integratedLufs));
 });
+
+test('External multiband key, dynamic boost and stereo phaser render in Chromium',async t=>{
+  const store = new SessionStore(), backend = new WebHeadlessBackend();
+  t.after(()=>backend.dispose());
+  const call = createToolHandler(store,backend);
+  for (const trackId of ['bass','kick']){
+    await call('track_configure',{action:'add',trackId});
+    await call('clip_write',{trackId,startBar:1,endBar:1,notes:[{pitch:40,tick:0,duration:3700,velocity:120}]});
+  }
+  const render = async inserts=>{
+    await call('mixer_set_channel',{trackId:'bass',inserts});
+    return (await call('audio_analyze_mix',{startBar:1,endBar:1,includeStems:true})).stems[0].integratedLufs;
+  };
+  const fx = (type,params)=>({type,params,id:'test',enabled:true});
+  const base = await render([]);
+  const keyed = [{...fx('multiband-compressor',{lowThresholdDb:-50}),sidechainSourceId:'kick'}];
+  assert.ok(await render(keyed)<base-2);
+  await call('mixer_set_channel',{trackId:'kick',mute:true});
+  assert.ok(Math.abs(await render(keyed)-base)<.25);
+  assert.ok(await render([fx('dynamic-eq',{frequencyHz:82,maxBoostDb:6,thresholdDb:-50})])>base+2);
+  assert.ok(Math.abs(await render([fx('stereo-phaser',{})])-base)>.1);
+});

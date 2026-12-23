@@ -31,7 +31,9 @@ export function createDynamicEq(sampleRate, params, { externalSidechain = false 
       const coefficient = power > envelope ? attack : release;
       envelope = power + coefficient * (envelope - power);
       if (counter === 0) {
-        const cut = Math.min(maxCutDb, Math.max(0, 10 * Math.log10(envelope) - thresholdDb));
+        const cut = params.maxBoostDb > 0
+          ? -Math.min(params.maxBoostDb, Math.max(0, 10 * Math.log10(envelope) - thresholdDb))
+          : Math.min(maxCutDb, Math.max(0, 10 * Math.log10(envelope) - thresholdDb));
         if (cut !== previousCut || alpha !== previousAlpha || cosine !== previousCosine) {
           previousAlpha = alpha;
           previousCosine = cosine;

@@ -1,7 +1,17 @@
-export const AUX_WEB_EFFECTS = ['gate-expander', 'de-esser', 'stereo-chorus', 'stereo-imager', 'stereo-delay', 'saturator', 'vca-compressor', 'dynamic-eq', 'bus-limiter'];
+export const AUX_WEB_EFFECTS = ['multiband-compressor', 'stereo-phaser', 'gate-expander', 'de-esser', 'stereo-chorus', 'stereo-imager', 'stereo-delay', 'saturator', 'vca-compressor', 'dynamic-eq', 'bus-limiter'];
 export const FDN_ROOM = 'fdn-room';
 
 const effects = {
+  'multiband-compressor': {
+    lowCrossoverHz:[160,40,800], highCrossoverHz:[2800,800,12000],
+    lowThresholdDb:[-20,-60,0], midThresholdDb:[-20,-60,0], highThresholdDb:[-22,-60,0],
+    ratio:[3,1,20], attackMs:[10,.2,100], releaseMs:[120,10,1000],
+    lowGainDb:[0,-18,18], midGainDb:[0,-18,18], highGainDb:[0,-18,18], mixPct:[100,0,100],
+  },
+  'stereo-phaser': {
+    stages:[6,2,12], rateHz:[.4,.02,8], depthPct:[75,0,100], centerHz:[900,100,6000],
+    feedbackPct:[40,-90,90], stereoPhaseDeg:[90,0,180], mixPct:[50,0,100],
+  },
   'gate-expander': {
     thresholdDb: [-36,-80,0], rangeDb: [-40,-80,0], ratio: [4,1,20], hysteresisDb: [3,0,12],
     attackMs: [1.5,0.1,50], holdMs: [40,0,500], releaseMs: [120,5,1000],
@@ -46,6 +56,7 @@ const effects = {
     sustainDb: [0, -12, 12],
   },
   'dynamic-eq': {
+    maxBoostDb: [0, 0, 18],
     frequencyHz: [250, 20, 18000],
     q: [1.4, 0.2, 12],
     thresholdDb: [-24, -60, 0],
@@ -71,6 +82,9 @@ export function effectParameterRanges(type) {
 
 export function normalizeEffectParams(type, params = {}, path = type) {
   const controls = effects[type];
+  if (type === 'multiband-compressor' && (params.lowCrossoverHz ?? 160) >= (params.highCrossoverHz ?? 2800)){
+    throw new Error(path + ': lowCrossoverHz must be below highCrossoverHz');
+  }
   if (type === 'gate-expander' && (params.lowCutHz ?? 80) >= (params.highCutHz ?? 12000)){
     throw new Error(path + ': lowCutHz must be below highCutHz');
   }
@@ -86,7 +100,7 @@ export function normalizeEffectParams(type, params = {}, path = type) {
   }));
 }
 
-export const SIDECHAINABLE_EFFECTS = new Set(['gate-expander', 'de-esser', 'clap-fx', 'dynamic-eq', 'vca-compressor']);
+export const SIDECHAINABLE_EFFECTS = new Set(['multiband-compressor', 'gate-expander', 'de-esser', 'clap-fx', 'dynamic-eq', 'vca-compressor']);
 
 export function validateEffectSettings(project) {
   const groups = (project.buses ?? []).filter(bus => bus.kind === 'group');

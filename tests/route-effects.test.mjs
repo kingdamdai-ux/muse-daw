@@ -1,3 +1,5 @@
+import { createMultibandCompressor } from '../src/audio/dsp/multiband-compressor.js';
+import { createStereoPhaser } from '../src/audio/dsp/stereo-phaser.js';
 import { createStereoDelay } from '../src/audio/dsp/stereo-delay.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -299,4 +301,55 @@ test('de-esser suppresses sibilance and preserves the 200 Hz fundamental', async
   const level = (x,f) => x.subarray(12000).reduce((n,v,i) => n+v*tone(i,f),0);
   const delta = f => 20*Math.log10(level(out,f)/level(dry,f));
   assert.ok(Math.abs(delta(200)) < 0.2 && delta(7500) < -4);
+});
+
+const wave = hz=>Float32Array.from({length:48000},(_,i)=>Math.sin(2*Math.PI*i*hz/48000));
+const level = signal=>10*Math.log10(signal.slice(24000).reduce((a,x)=>a+x*x,0)/24000);
+
+test('Multiband unity reconstruction, independent external key and crossover validation',()=>{
+  assert.throws(()=>normalizeEffectParams('multiband-compressor',{lowCrossoverHz:800,highCrossoverHz:800}),/lowCrossover/);
+  const key = wave(80);
+  for (const hz of [80,160,2000,2800,8000]){
+    const x = wave(hz);
+    function run(params,sidechain){
+      const y = new Float32Array(x.length);
+      createMultibandCompressor(48000,normalizeEffectParams('multiband-compressor',params),
+        {externalSidechain:true})([x],[y],sidechain);
+      return y;
+    }
+    assert.deepEqual(run({mixPct:0},[key]),x);
+    for (const y of [run({ratio:1},[key]),run({},[]),run({},[new Float32Array(x.length)])])
+      assert.ok(Math.abs(level(y)-level(x))<.05);
+    const delta = level(run({lowThresholdDb:-28},[key]))-level(x);
+    if (hz===80) assert.ok(delta<-4,delta);
+    if (hz>=2000) assert.ok(Math.abs(delta)<.25,delta);
+  }
+});
+
+test('Stereo phaser decorrelates broadband material without DC and bypasses exactly',()=>{
+  const x = Float32Array.from({length:48000},(_,i)=>.4*Math.sin(i*i*.014));
+  const y = [x.slice(),x.slice()];
+  const params = normalizeEffectParams('stereo-phaser',{mixPct:0});
+  const run = createStereoPhaser(48000,params);
+  run([x,x],y);
+  assert.deepEqual(y,[x,x]);
+  params.mixPct = 50;
+  run([x,x],y);
+  const dot = (a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
+  assert.ok(dot(...y)/Math.sqrt(dot(y[0],y[0])*dot(y[1],y[1]))<.98);
+  for (const signal of y) assert.ok(Math.abs(signal.reduce((s,v)=>s+v,0)/signal.length)<.005);
+});
+
+test('Dynamic boost is opt-in for self and external detection',()=>{
+  const x = wave(1000);
+  const params = normalizeEffectParams('dynamic-eq',{frequencyHz:1000,q:5});
+  const run = (maxBoostDb,key,input=x)=>{
+    const y = new Float32Array(x.length);
+    createDynamicEq(48000,{...params,maxBoostDb},{externalSidechain:!!key})([input],[y],key);
+    return y;
+  };
+  assert.deepEqual(run(0),run(undefined));
+  assert.deepEqual(run(6,[]),x);
+  for (const key of [undefined,[x]]) assert.ok(level(run(6,key))-level(x)>5.9);
+  assert.ok(Math.abs(level(run(6,[x],wave(100)))-level(x))<.1);
 });
