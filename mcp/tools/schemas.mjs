@@ -131,6 +131,14 @@ export const toolSchemas = [
   ['sampler_configure', 'Play local WAV or FLAC samples across pitch and velocity zones.',
     object({ trackId: string, zones: { ...defs.instrumentSpec.properties.zones,
       items: object({ path: string, ...defs.samplerZone.properties }, ['path']) } }, ['trackId', 'zones'])],
+  ['ir_configure', 'Synthesize or import a portable impulse response for an Aux bus.',
+    object({ busId:string, name:string, gainDb:{type:'number',minimum:-120,maximum:24}, path:string,
+      space:choice('hall','plate','chamber','cathedral','spring'), seed:{type:'integer'}, dryRun:boolean,
+      decaySec:{type:'number',minimum:.15,maximum:12}, preDelayMs:{type:'number',minimum:0,maximum:200},
+      sizePct:{type:'number',minimum:10,maximum:100}, dampingHz:{type:'number',minimum:800,maximum:18000},
+      lowDecayRatio:{type:'number',minimum:.4,maximum:1.8}, widthPct:{type:'number',minimum:0,maximum:100},
+      lowCutHz:{type:'number',minimum:20,maximum:1000}, highCutHz:{type:'number',minimum:1000,maximum:20000},
+      mixPct:{type:'number',minimum:0,maximum:100} })],
   ['audio_harmonize', 'Create phase-linked harmony audio tracks or preview pitch targets.',
     { ...object({ path:string, assetId:string, sourceTrackId:string, ...range, avoidClashes:boolean,
       voicing:choice('thirds','triad','choir_4part','octave_double'), outputBusId:string, namePrefix:string, dryRun:boolean,
@@ -229,7 +237,7 @@ export const toolSchemas = [
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.filter(tool => !['audio_harmonize', 'audio_separate_stems', 'audio_pitch_correct', 'audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => !['ir_configure', 'audio_harmonize', 'audio_separate_stems', 'audio_pitch_correct', 'audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
     case 'track_comp':
       return { ...tool, description: 'Assemble MIDI takes.', inputSchema: object({ ...comp,

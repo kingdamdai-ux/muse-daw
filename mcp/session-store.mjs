@@ -1,3 +1,4 @@
+import { measureImpulseResponse, synthesizeImpulseResponse } from '../src/audio/dsp/ir-synth.js';
 import { harmonizeAudioChannels } from '../src/audio/dsp/formant.js';
 import { cleanAudioChannels } from '../src/audio/dsp/audio-clean.js';
 import { separateAudioStems } from '../src/audio/dsp/stem-separate.js';
@@ -79,6 +80,28 @@ export class SessionStore {
       await Promise.all(files.map(({ file }) => rm(file, { force: true })));
       throw error;
     }
+  }
+
+  async configureImpulse({ busId = 'ir-aux', name, gainDb = -10, path, lowCutHz, highCutHz, mixPct, dryRun, ...options }) {
+    const session = this.#session, doc = session.getProject();
+    const bus = doc.buses?.find(b=>b.id===busId);
+    if (bus && bus.kind !== 'aux') throw new Error('Custom impulse configuration requires an Aux bus');
+    const source = path ? await this.#source(doc,path,undefined) :
+      { sampleRate:48000, channels:synthesizeImpulseResponse(options) };
+    const { channels,sampleRate } = source;
+    const metrics = { sampleRate,channels:channels.length,...measureImpulseResponse(channels,sampleRate) };
+    if (dryRun) return metrics;
+    let registered;
+    await this.#commitGeneratedAudio(session,doc,[{ channels,sampleRate,kind:'audio-ir' }],([{ asset,assetId }])=>{
+      registered = assetId;
+      const inserts = (bus?.inserts ?? []).filter(f=>f.id!=='convolver');
+      inserts.push({ id:'convolver',type:'convolution-reverb',enabled:true,assetId,params:{
+        preDelayMs:path ? options.preDelayMs ?? 0 : 0,lowCutHz:lowCutHz ?? 60, highCutHz:highCutHz ?? 16000, mixPct:mixPct ?? 100,
+      } });
+      return [{ command:'registerImpulse',params:{ asset,assetId } },
+        { command:'configureBus',params:{ busId,kind:'aux',name,gainDb,inserts } }];
+    });
+    return { ...metrics,busId,assetId:registered };
   }
 
   async harmonize({ path, assetId, sourceTrackId, startBar = 1, endBar, dryRun, outputBusId,
@@ -431,6 +454,14 @@ export class SessionStore {
         if (!uri?.startsWith('muse-asset://')) continue;
         if (!this.#assetPaths.has(uri)) throw new Error('Missing session audio asset ' + audioAssetId);
         paths.set(uri, this.#assetPaths.get(uri));
+      }
+    }
+    for (const strip of [...project.tracks.map(t=>t.channel),...(project.buses ?? []),project.master]) {
+      for (const effect of strip?.inserts ?? []) {
+        const uri = project.assets?.[effect.assetId]?.uri;
+        if (!uri?.startsWith('muse-asset://')) continue;
+        if (!this.#assetPaths.has(uri)) throw new Error('Missing session impulse response '+effect.assetId);
+        paths.set(uri,this.#assetPaths.get(uri));
       }
     }
     return paths;

@@ -1,7 +1,20 @@
-export const AUX_WEB_EFFECTS = ['multiband-compressor', 'stereo-phaser', 'gate-expander', 'de-esser', 'stereo-chorus', 'stereo-imager', 'stereo-delay', 'saturator', 'vca-compressor', 'dynamic-eq', 'bus-limiter'];
+import { findRouteAPatch } from './patch-catalog.js';
+
+export const AUX_WEB_EFFECTS = ['convolution-reverb', 'stereo-flanger', 'shimmer-reverb', 'multiband-compressor', 'stereo-phaser', 'gate-expander', 'de-esser', 'stereo-chorus', 'stereo-imager', 'stereo-delay', 'saturator', 'vca-compressor', 'dynamic-eq', 'bus-limiter'];
 export const FDN_ROOM = 'fdn-room';
 
 const effects = {
+  'convolution-reverb': {
+    preDelayMs:[0,0,200], lowCutHz:[60,20,1000], highCutHz:[16000,1000,20000], mixPct:[100,0,100],
+  },
+  'stereo-flanger': {
+    delayMs:[2.2,.2,12], depthMs:[1.8,0,8], rateHz:[.35,.02,8], feedbackPct:[55,-92,92],
+    stereoPhaseDeg:[90,0,180], lowCutHz:[100,20,1000], mixPct:[45,0,100],
+  },
+  'shimmer-reverb': {
+    decaySec:[3.2,.4,12], shimmerPct:[45,0,100], pitchSemitones:[12,-12,12],
+    dampingHz:[5500,1000,14000], preDelayMs:[24,0,150], mixPct:[100,0,100],
+  },
   'multiband-compressor': {
     lowCrossoverHz:[160,40,800], highCrossoverHz:[2800,800,12000],
     lowThresholdDb:[-20,-60,0], midThresholdDb:[-20,-60,0], highThresholdDb:[-22,-60,0],
@@ -85,6 +98,8 @@ export function normalizeEffectParams(type, params = {}, path = type) {
   if (type === 'multiband-compressor' && (params.lowCrossoverHz ?? 160) >= (params.highCrossoverHz ?? 2800)){
     throw new Error(path + ': lowCrossoverHz must be below highCrossoverHz');
   }
+  if (type === 'convolution-reverb' && (params.lowCutHz ?? 60) >= (params.highCutHz ?? 16000))
+    throw new Error(path + ': lowCutHz must be below highCutHz');
   if (type === 'gate-expander' && (params.lowCutHz ?? 80) >= (params.highCutHz ?? 12000)){
     throw new Error(path + ': lowCutHz must be below highCutHz');
   }
@@ -155,6 +170,11 @@ export function validateEffectSettings(project) {
   }
   for (const id of dependencies.keys()) visit(id);
 
+  function validateImpulse(effect, path) {
+    if (effect.type !== 'convolution-reverb') return;
+    const asset = effect.assetId === undefined ? findRouteAPatch(effect.preset)?.asset : project.assets?.[effect.assetId];
+    if (asset?.kind !== 'audio-ir' || !/^(assets\/|muse-asset:\/\/)/.test(asset.uri)) throw new Error(path + ': missing portable audio-ir');
+  }
   const validClapFxId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id);
   function validateClapFx(effect, path) {
     if (!validClapFxId(effect.preset)) throw new Error(`${path}.preset: expected portable CLAP effect preset ID`);
@@ -168,6 +188,7 @@ export function validateEffectSettings(project) {
   for (const track of project.tracks) {
     for (const effect of track.channel.inserts ?? []) {
       const path = `track ${track.id} insert ${effect.id}`;
+      validateImpulse(effect,path);
       if (isTrackEffect(effect.type)) normalizeEffectParams(effect.type, effect.params, path);
       if (effect.type === 'clap-fx') validateClapFx(effect, path);
       if (effect.type === 'reverb' && effect.preset === FDN_ROOM) {
@@ -177,6 +198,7 @@ export function validateEffectSettings(project) {
   }
   for (const effect of project.master?.inserts ?? []) {
     const path = 'master insert ' + effect.id;
+    validateImpulse(effect,path);
     if (effect.type === 'clap-fx') validateClapFx(effect, path);
     else if (isTrackEffect(effect.type)) normalizeEffectParams(effect.type, effect.params, path);
     else throw new Error(path + ': unsupported master effect');
@@ -184,6 +206,7 @@ export function validateEffectSettings(project) {
   for (const bus of project.buses ?? []) {
     for (const effect of bus.inserts ?? []) {
       const path = `bus ${bus.id} insert ${effect.id}`;
+      validateImpulse(effect,path);
       if (isTrackEffect(effect.type)) {
         if (bus.kind !== 'group' && !AUX_WEB_EFFECTS.includes(effect.type)) throw new Error(`${path}: ${effect.type} requires a track or group`);
         normalizeEffectParams(effect.type, effect.params, path);

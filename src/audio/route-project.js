@@ -4,12 +4,13 @@ import { hasTimelineAudio, prepareTimelineAudio } from './timeline-audio.js';
 import { DRUM_PITCH } from '../core/constants.js';
 import { findRouteAPatch } from '../core/patch-catalog.js';
 import { prepareBusEffects, prepareMasterEffects, prepareTrackEffects } from './dsp/route-effects.js';
-import { prepareRouteAPatches, prepareRouteAReverb } from './instruments/route-a-patches.js';
+import { prepareRouteAPatches, prepareRouteAReverb, prepareConvolutionImpulses } from './instruments/route-a-patches.js';
 
 export async function prepareProjectRouteAudio(project, tracks, sampleRate, folders = [], assetBase = '/__muse_sync/assets/') {
-  const [instrumentPatches, reverb, timelineAudio] = await Promise.all([
+  const [instrumentPatches, reverb, convolutionImpulses, timelineAudio] = await Promise.all([
     prepareRouteAPatches(project, tracks, sampleRate, assetBase),
-    prepareRouteAReverb(project, sampleRate),
+    prepareRouteAReverb(project, sampleRate, assetBase),
+    prepareConvolutionImpulses(project,sampleRate,assetBase),
     prepareTimelineAudio(project, tracks, assetBase),
   ]);
   const busEffects = prepareBusEffects(project, folders);
@@ -62,7 +63,7 @@ export async function prepareProjectRouteAudio(project, tracks, sampleRate, fold
       .map(f => ({ ...f, params: normalizeEffectParams(f.type, f.params) }));
     return { id, bus, sends, groupSends, effects, buffer, lanes: fromAutomation(bus.automation, Infinity, ['vol', 'pan']) };
   });
-  return { auxRoutes, masterEffects: prepareMasterEffects(project), timelineAudio, instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
+  return { auxRoutes, convolutionImpulses, masterEffects: prepareMasterEffects(project), timelineAudio, instrumentPatches, busEffects, trackEffects, routeSidechains, ...reverb };
 }
 
 export function browserRouteProject(project) {

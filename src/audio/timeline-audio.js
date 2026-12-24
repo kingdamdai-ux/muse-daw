@@ -9,11 +9,11 @@ export function hasTimelineAudio(track){
   return track.kind === 'audio' && track.clips?.some(c => c.audioAssetId && c.notes === undefined);
 }
 
-export function audioAssetLoader(project, assetBase){
+export function audioAssetLoader(project, assetBase, sampleRate = 48000){
   let decoder;
   return async function load(id){
     const asset = project.assets?.[id];
-    if (asset?.kind !== 'audio') throw new Error('Missing timeline audio: ' + id);
+    if (!['audio','audio-ir'].includes(asset?.kind)) throw new Error('Missing timeline audio: ' + id);
     const { uri } = asset;
     const logical = uri.startsWith('muse-asset://');
     const local = assetBase instanceof Map ? assetBase.get(uri) : null;
@@ -31,10 +31,10 @@ export function audioAssetLoader(project, assetBase){
         const hash = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
         if (!uri.startsWith('muse-asset://' + hash + '.')) throw new Error('Timeline audio content changed: ' + id);
       }
-      decoder ??= new OfflineAudioContext(2, 1, 48000);
+      decoder ??= new OfflineAudioContext(2, 1, sampleRate);
       return decoder.decodeAudioData(bytes);
     };
-    return logical ? cachedDecode(url, decode) : decode();
+    return logical ? cachedDecode(sampleRate === 48000 ? url : url + '@' + sampleRate, decode) : decode();
   };
 }
 

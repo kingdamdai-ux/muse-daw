@@ -1746,6 +1746,33 @@ test('External multiband key, dynamic boost and stereo phaser render in Chromium
   assert.ok(Math.abs(await render([fx('stereo-phaser',{})])-base)>.1);
 });
 
+test('Custom impulse renders through native convolver and survives Musepack reload',async t=>{
+  const backend = new WebHeadlessBackend(), store = new SessionStore(), fresh = new SessionStore();
+  const dir = await fs.mkdtemp(join(tmpdir(),'muse-ir-render-'));
+  t.after(async()=>{
+    await Promise.all([backend.dispose(),store.dispose(),fresh.dispose()]);
+    await fs.rm(dir,{recursive:true,force:true});
+  });
+  const call = createToolHandler(store,backend);
+  await call('track_configure',{action:'add',trackId:'probe'});
+  await call('clip_write',{trackId:'probe',startBar:1,endBar:1,
+    notes:[{pitch:60,tick:0,duration:480,velocity:100}]});
+  const config = {space:'cathedral',decaySec:1.3,gainDb:12};
+  const {busId,assetId} = await call('ir_configure',config);
+  await call('mixer_set_channel',{trackId:'probe',sends:[{busId,gainDb:0}]});
+  const analyze = {startBar:1,endBar:1};
+  const before = await call('audio_analyze_mix',analyze);
+  const path = join(dir,'ir.musepack.zip');
+  await store.manage({action:'save',path});
+  await fresh.manage({action:'load',path});
+  const replay = await createToolHandler(fresh,backend)('audio_analyze_mix',analyze);
+  assert.deepEqual(replay,before);
+  assert.equal(fresh.session.getProject().assets[assetId].kind,'audio-ir');
+  await call('bus_configure',{busId,mute:true});
+  const dry = await call('audio_analyze_mix',analyze);
+  assert.notEqual(before.master.integratedLufs,dry.master.integratedLufs);
+});
+
 test('M16 live controls and timeline badges persist through Musepack',async t => {
   const browser = await launchBrowser();
   if (!browser) return t.skip('No Chromium');

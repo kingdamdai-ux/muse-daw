@@ -1,3 +1,5 @@
+import { createStereoFlanger } from './stereo-flanger.js';
+import { createShimmerReverb } from './shimmer-reverb.js';
 import { createMultibandCompressor } from './multiband-compressor.js';
 import { createStereoPhaser } from './stereo-phaser.js';
 import { createGateExpander } from './gate-expander.js';
@@ -16,6 +18,7 @@ import { createSaturator } from './saturator.js';
 import { effectParameterRanges } from '../../core/effect-params.js';
 
 const processors = {
+  'stereo-flanger':createStereoFlanger, 'shimmer-reverb':createShimmerReverb,
   'multiband-compressor': createMultibandCompressor, 'stereo-phaser': createStereoPhaser,
   'gate-expander': createGateExpander, 'de-esser': createDeEsser,
   'stereo-delay': createStereoDelay,

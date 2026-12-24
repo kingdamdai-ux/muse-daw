@@ -928,6 +928,34 @@ function buildGraph(c, withMeters, project, routing = 'mix', insertsReady = fals
     }
   }
   function effectNode(effect, lanes){
+    if (effect.type === 'convolution-reverb') {
+      const input = c.createGain(), output = c.createGain(), dry = c.createGain(), wet = c.createGain();
+      const delay = c.createDelay(.2), low = c.createBiquadFilter(), high = c.createBiquadFilter();
+      const convolver = c.createConvolver(), params = effect.params;
+      const impulse = routeAudio.convolutionImpulses.get(effect.assetId ?? '@preset:' + effect.preset);
+      if (!impulse) throw new Error('Missing prepared impulse response for ' + effect.id);
+      convolver.buffer = impulse;
+      const ratio = value => value/100;
+      const bind = (name, param, transform = v=>v) => {
+        param.value = transform(params[name]);
+        registerParam(lanes,'fx:'+effect.id+':'+name,param,transform);
+      };
+      low.type = 'highpass';
+      high.type = 'lowpass';
+      low.Q.value = high.Q.value = -3;
+      bind('preDelayMs',delay.delayTime,v=>v/1000);
+      bind('lowCutHz',low.frequency);
+      bind('highCutHz',high.frequency);
+      bind('mixPct',wet.gain,ratio);
+      dry.gain.value = 1-ratio(params.mixPct);
+      const mixLane = lanes?.['fx:'+effect.id+':mixPct'];
+      if (mixLane?.length) automated.set(mixLane.slice(),{param:dry.gain,convert:v=>1-ratio(v)});
+      input.connect(dry).connect(output);
+      input.connect(delay).connect(low).connect(high).connect(convolver).connect(wet).connect(output);
+      input.connect = (...args) => output.connect(...args);
+      input.disconnect = (...args) => output.disconnect(...args);
+      return input;
+    }
     const node = createRouteEffectNode(c, effect, reportRouteEffectError);
     if (effect.sidechainSourceId) keyNodes.set(node, effect.sidechainSourceId);
     for (const name of Object.keys(effect.params)){
@@ -3091,6 +3119,20 @@ function wavDuration(project, tracks, loop = null){
   }
   if (project.delayEnabled && project.delayMix > 0 && hasSend('delaySend')){
     tail = Math.max(tail, delayTail(delaySeconds(project), project.delayFeedback));
+  }
+  const effects = [
+    ...tracks.flatMap(t=>project.trackEffects?.get(t) ?? t.routeEffects ?? []),
+    ...[...project.busEffects?.values() ?? []].flat(), ...(project.masterEffects ?? project.masterInserts ?? []),
+    ...(project.auxRoutes?.flatMap(route=>route.effects) ?? []),
+  ];
+  for (const effect of effects) {
+    if (effect.enabled === false || effect.params?.mixPct === 0) continue;
+    const predelay = (effect.params?.preDelayMs ?? 0)/1000;
+    if (effect.type === 'shimmer-reverb') tail = Math.max(tail,instrumentTail+predelay+(effect.params?.decaySec ?? 3.2));
+    if (effect.type === 'convolution-reverb') {
+      const duration = project.convolutionImpulses?.get(effect.assetId ?? '@preset:' + effect.preset)?.duration ?? 0;
+      tail = Math.max(tail,instrumentTail+predelay+duration);
+    }
   }
   var duration = lastSound + tail;
   tracks.forEach(function(track){

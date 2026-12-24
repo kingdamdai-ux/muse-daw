@@ -72,6 +72,7 @@ export function createToolHandler(store, backend, tools = toolSchemas) {
     sampler_configure: args => store.configureSampler(args),
     audio_pitch_correct: args => store.correctPitch(args),
     harmony_plan: args => store.planHarmony(args),
+    ir_configure: args => store.configureImpulse(args),
     audio_harmonize: args => store.harmonize(args),
     audio_clean: args => store.clean(args),
     audio_separate_stems: args => store.separate(args),

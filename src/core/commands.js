@@ -496,6 +496,10 @@ const editors = {
   editArrangement,
   configureSampler,
   importMidiData, transformClips,
+  registerImpulse(project, { assetId, asset }) {
+    if (asset.kind !== 'audio-ir') throw new Error('Expected an impulse response');
+    (project.assets ??= {})[assetId] = asset;
+  },
   replaceAudioSource(project, { trackId, clipId, asset, assetId, trimmedLeadSec }) {
     const clip = findTrack(project, trackId).clips.find(c => c.id === clipId && c.audioAssetId);
     if (!clip) throw new Error('Missing audio clip');

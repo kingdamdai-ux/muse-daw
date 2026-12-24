@@ -36,7 +36,7 @@ async function loadAsset(url) {
   return response;
 }
 
-export async function prepareRouteAReverb(project, sampleRate) {
+export async function prepareRouteAReverb(project, sampleRate, assetBase) {
   const bus = findLegacyAuxBus(project, 'reverb');
   const effect = bus?.inserts?.find(insert => insert.type === 'reverb');
   if (!effect) return null;
@@ -53,6 +53,10 @@ export async function prepareRouteAReverb(project, sampleRate) {
   const name = effect.assetId ?? effect.preset;
   try {
     if (asset?.kind !== 'audio-ir') throw new Error('Missing audio-ir asset');
+    if (asset.uri.startsWith('muse-asset://')) {
+      const reverbImpulse = await audioAssetLoader(project,assetBase,sampleRate)(effect.assetId);
+      return { reverbEnabled:true, reverbImpulse };
+    }
     const url = assetUrl(asset.uri);
     const reverbImpulse = await cachedPromise(irCache, `${sampleRate}:${url.href}`, async () => {
       const response = await loadAsset(url);
@@ -65,6 +69,23 @@ export async function prepareRouteAReverb(project, sampleRate) {
   } catch (error) {
     throw new Error('Could not load reverb IR "' + name + '": ' + error.message, { cause: error });
   }
+}
+
+export const convolutionImpulseKey = effect => effect.assetId ?? '@preset:' + effect.preset;
+
+export async function prepareConvolutionImpulses(project,sampleRate,assetBase) {
+  const assets = { ...project.assets };
+  const load = audioAssetLoader({ assets },assetBase,sampleRate), promises = new Map();
+  for (const strip of [...project.tracks.map(t=>t.channel),...(project.buses ?? []),project.master]) {
+    for (const effect of strip?.inserts ?? []) {
+      if (!effect.enabled || effect.type!=='convolution-reverb') continue;
+      const key = convolutionImpulseKey(effect);
+      if (promises.has(key)) continue;
+      if (!effect.assetId) assets[key]=findRouteAPatch(effect.preset)?.asset;
+      promises.set(key,load(key));
+    }
+  }
+  return new Map(await Promise.all([...promises].map(async ([key,promise])=>[key,await promise])));
 }
 
 // decodeAudioData resamples to the decoder's rate. Keep authored frame offsets
