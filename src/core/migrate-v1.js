@@ -259,6 +259,10 @@ export function migrateV1ToV2(project, { preserveV1Extras = false } = {}){
   for (const folder of project.folders ?? []) ids.set(folder.routeId ?? folder.sourceId, groupId(folder.id));
   for (const target of [...doc.tracks, ...doc.buses, doc.master]){
     for (const fx of (target.channel ?? target).inserts ?? []){
+      if (fx.type === 'convolution-reverb' && fx.assetId !== undefined) {
+        const impulse = project.routeProject?.source?.assets?.[fx.assetId];
+        if (impulse?.kind === 'audio-ir') doc.assets[fx.assetId] = structuredClone(impulse);
+      }
       if (fx.sidechainSourceId && ids.has(fx.sidechainSourceId)) fx.sidechainSourceId = ids.get(fx.sidechainSourceId);
       else if (fx.sidechainSourceId && ![...ids.values()].includes(fx.sidechainSourceId)) delete fx.sidechainSourceId;
     }

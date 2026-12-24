@@ -1760,7 +1760,7 @@ test('Custom impulse renders through native convolver and survives Musepack relo
   const config = {space:'cathedral',decaySec:1.3,gainDb:12};
   const {busId,assetId} = await call('ir_configure',config);
   await call('mixer_set_channel',{trackId:'probe',sends:[{busId,gainDb:0}]});
-  const analyze = {startBar:1,endBar:1};
+  const analyze = {startBar:1,endBar:1,includeStems:false};
   const before = await call('audio_analyze_mix',analyze);
   const path = join(dir,'ir.musepack.zip');
   await store.manage({action:'save',path});
@@ -1813,5 +1813,48 @@ test('M16 live controls and timeline badges persist through Musepack',async t =>
   assert.equal(project.buses.find(b => b.id === 'voices').outputBusId,'band');
   assert.deepEqual(project.tracks[1].clips,doc.tracks[1].clips);
   assert.deepEqual(project.master.inserts.map(i => i.type),['multiband-compressor','stereo-phaser','dynamic-eq']);
+  assert.deepEqual(errors,[]);
+});
+
+test('M17 browser sliders and formant badge preserve portable IR on export',async t=>{
+  const browser = await launchBrowser();
+  if (!browser) return t.skip('No Chromium');
+  const server = createDevServer(), store = new SessionStore();
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const dir = await fs.mkdtemp(join(tmpdir(),'muse-live-ir-'));
+  t.after(async()=>{ await browser.close(); server.close(); await store.dispose(); await fs.rm(dir,{recursive:true,force:true}); });
+  const page = await browser.newPage(), errors = [];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/index.html');
+  const {assetId,busId} = await store.configureImpulse({decaySec:.6});
+  const s = store.session;
+  s.configureTrack({action:'add',trackId:'take',kind:'audio'});
+  s.writeAudioClip({trackId:'take',startBar:1,assetId:'source',
+    asset:{kind:'audio',uri:'assets/instruments/sfz-demo/soft.wav',durationSec:.25},
+    formantCents:120,preserveFormants:true});
+  s.setChannelStrip({trackId:'take',inserts:[{id:'flange',type:'stereo-flanger',enabled:true}],
+    sends:[{busId,gainDb:-12}]});
+  const input = join(dir,'input.musepack.zip');
+  await store.manage({action:'save',path:input});
+  await page.setInputFiles('#projectFile',{name:'session.musepack.zip',mimeType:'application/zip',buffer:await fs.readFile(input)});
+  await page.waitForFunction(()=>document.getElementById('projectFileStatus').textContent.includes('インポート'),null,{timeout:10000})
+    .catch(async error=>{ throw new Error((await page.locator('#projectFileStatus').textContent())+' '+errors.join(' '),{cause:error}); });
+  assert.match(await page.locator('#projectFileStatus').textContent(),/インポートしました/);
+  const badges = (await page.locator('.route-badge').allTextContents()).join(' ');
+  assert.match(badges,/Formant/);
+  assert.match(badges,/Stereo Flanger/);
+  for (const [type,count] of [['stereo-flanger',7],['shimmer-reverb',6],['convolution-reverb',4]]) {
+    const editor = page.locator('#masterRouteEditor [data-route-effect="'+type+'"]');
+    assert.equal(await editor.locator('input[type="range"]').count(),count);
+    await editor.locator('input[type="checkbox"]').evaluate(el=>el.click());
+  }
+  const [download] = await Promise.all([page.waitForEvent('download',{timeout:5000}),page.click('#btnProjectExportMusepack')]);
+  const {readMusepack} = await import('../src/ui/project-v2.js');
+  const {project,assets} = await readMusepack(new Blob([await fs.readFile(await download.path())]));
+  assert.equal(project.tracks[0].clips[0].formantCents,120);
+  assert.equal(project.tracks[0].clips[0].preserveFormants,true);
+  assert.equal(project.buses.find(b=>b.id===busId).inserts[0].assetId,assetId);
+  assert.ok(assets.has(project.assets[assetId].uri));
+  assert.equal(project.master.inserts.length,3);
   assert.deepEqual(errors,[]);
 });

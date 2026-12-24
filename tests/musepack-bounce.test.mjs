@@ -193,3 +193,29 @@ test('M16 browser Musepack round trip preserves separated WAVs and keyed inserts
   assert.deepEqual(result.assets,assets);
   assert.doesNotMatch(JSON.stringify(project),/data:|pluginId|bindings|\.clap|file:/);
 });
+
+test('Browser Musepack preserves convolution IR and formant settings for restored audio',async t=>{
+  const {writeMusepack,readMusepack} = await import('../src/ui/project-v2.js');
+  const dir = await mkdtemp(join(tmpdir(),'muse-ir-browser-')), store = new SessionStore(), fresh = new SessionStore();
+  t.after(async()=>{ await store.dispose(); await fresh.dispose(); await rm(dir,{recursive:true,force:true}); });
+  const call = createToolHandler(store,{});
+  const path = join(dir,'probe.wav'), frames = 48000;
+  const signal = Float32Array.from({length:frames},(_,i)=>.13+.4*Math.sin(2*Math.PI*440*i/48000));
+  const wav = encodeWav({sampleRate:48000,length:frames,numberOfChannels:1,getChannelData:()=>signal},'pcm24');
+  await writeFile(path,new Uint8Array(await wav.arrayBuffer()));
+  const take = await call('audio_clean',{path,trackId:'take'});
+  const {assetId,busId} = await call('ir_configure',{decaySec:.8});
+  await call('audio_clip_write',{trackId:'take',startBar:1,assetId:take.assetId,formantCents:140,preserveFormants:true});
+  await call('mixer_set_channel',{trackId:'take',sends:[{busId,gainDb:-8}],
+    inserts:[{id:'flange',type:'stereo-flanger',enabled:true}]});
+  const original = join(dir,'original.musepack.zip'), output = join(dir,'browser.musepack.zip');
+  await store.manage({action:'save',path:original});
+  const {project,assets} = await readMusepack(new Blob([await readFile(original)]));
+  await writeFile(output,await writeMusepack(project,{packAssets:assets}));
+  await fresh.manage({action:'load',path:output});
+  assert.deepEqual(fresh.session.getProject(),store.session.getProject());
+  assert.equal(project.assets[assetId].kind,'audio-ir');
+  assert.equal(project.tracks[0].clips[0].formantCents,140);
+  assert.equal(project.tracks[0].clips[0].preserveFormants,true);
+  assert.equal(assets.size,2);
+});

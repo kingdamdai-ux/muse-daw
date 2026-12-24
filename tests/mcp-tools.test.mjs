@@ -221,6 +221,37 @@ test('autoDeEss targets bright stems only when requested', async () => {
   assert.equal(active(),0);
 });
 
+test('Section riding measures applied absolute gain lanes in one undo and preserves manual lanes',async()=>{
+  const store = new SessionStore();
+  const master = {integratedLufs:-15,truePeakDbtp:-6};
+  let measured;
+  const call = createToolHandler(store,{analyzeMix:async({project,includeStems})=>{
+    measured = project;
+    return {master,stems:includeStems ? project.tracks.map(t=>({trackId:t.id,integratedLufs:-21})) : []};
+  }});
+  await call('arrangement_set_structure',{totalBars:4,sections:[
+    {id:'intro',name:'Intro',startBar:1,endBar:2},{id:'full',name:'Full',startBar:3,endBar:4}]});
+  for (const [id,role,bar] of [['main','lead',1],['pad','pad',3],['manual','vocal',3]]) {
+    await call('track_configure',{action:'add',trackId:id,role});
+    await call('mixer_set_channel',{trackId:id,gainDb:-10});
+    await call('clip_write',{trackId:id,startBar:bar,endBar:bar,notes:[{bar,pitch:60,velocity:100,duration:480}]});
+    if (id==='main') await call('clip_write',{trackId:id,startBar:3,endBar:3,notes:[{bar:3,pitch:60,velocity:100,duration:480}]});
+  }
+  await call('automation_write',{targetId:'manual',param:'vol',points:[{tick:0,value:.35}]});
+  const before = store.session.getProject();
+  const legacy = await call('audio_auto_mix',{balanceRoles:false,unmask:false});
+  assert.ok(!('sectionRides' in legacy));
+  store.session.undo();
+  const result = await call('audio_auto_mix',{balanceRoles:false,unmask:false,autoSectionRide:true,maxRideDb:2});
+  assert.deepEqual(result.sectionRides.map(r=>r.trackId),['main','pad']);
+  const project = store.session.getProject();
+  assert.deepEqual(project,measured);
+  assert.equal(project.tracks[2].automation.vol.points[0].value,.35);
+  assert.ok(Math.abs(Math.max(...project.tracks[0].automation.vol.points.map(p=>p.value))-10**(-8/20))<1e-10);
+  store.session.undo();
+  assert.deepEqual(store.session.getProject(),before);
+});
+
 test('Mastering profiles resolve targets and respect explicit overrides',async()=>{
   for (const [profile,target] of Object.entries({apple_music:-16,ebu_r128:-23,dynamic_film:-18,streaming:-14,club_loud:-9.5})){
     const levels = [-20,target];

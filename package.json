@@ -5,6 +5,7 @@
   "description": "AI-Native Web DAW (Web Audio API + AudioWorklet + ES Modules)",
   "type": "module",
   "scripts": {
+    "demo:elysian": "node tools/native/elysian-resonance.mjs",
     "demo:astral": "node tools/native/astral-convergence.mjs",
     "demo:odyssey": "node tools/native/prismatic-odyssey.mjs",
     "demo:aurora": "node tools/native/aurora-continuum.mjs",

@@ -425,8 +425,8 @@ test('MCP stdio composes, measures, revises, compares and exports an eight-bar m
   assert.deepEqual(await request('ping'), {});
   const { tools } = await request('tools/list');
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    'arrangement_edit', 'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_auto_master', 'audio_auto_mix', 'audio_clip_write',
-    'audio_clean', 'audio_compare_reference', 'audio_detect_tempo', 'audio_export', 'audio_harmonize', 'audio_pitch_correct', 'audio_separate_stems', 'audio_slice', 'audio_to_midi', 'automation_write', 'browser_preview_sync',
+    'arrangement_edit', 'arrangement_set_structure', 'audio_ab_compare', 'audio_analyze_mix', 'audio_auto_master', 'audio_auto_mix', 'audio_clean', 'audio_clip_write',
+    'audio_compare_reference', 'audio_detect_tempo', 'audio_export', 'audio_harmonize', 'audio_pitch_correct', 'audio_separate_stems', 'audio_slice', 'audio_to_midi', 'automation_write', 'browser_preview_sync',
     'bus_configure', 'catalog_search_sounds', 'clip_generate', 'clip_read', 'clip_transform', 'clip_write', 'harmony_analyze', 'harmony_plan', 'ir_configure', 'master_set_chain', 'midi_import',
     'mixer_set_channel', 'project_batch_edit', 'project_get_overview', 'project_manage', 'sampler_configure', 'track_bounce', 'track_comp', 'track_configure',
   ]);

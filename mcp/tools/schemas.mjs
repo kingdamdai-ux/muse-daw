@@ -221,7 +221,7 @@ export const toolSchemas = [
     object({ referencePath: string, ...range, maxSeconds: positive }, ['referencePath'])],
   ['audio_auto_mix', 'Balance audible tracks by role, filter lows and address masking in one undoable edit.',
     object({ ...range, targetHeadroomDbtp: { type: 'number', minimum: -18, maximum: -3 },
-      balanceRoles: boolean, autoHighpass: boolean, autoMonoBass: boolean, autoDeEss: boolean, unmask: boolean,
+      balanceRoles: boolean, autoHighpass: boolean, autoMonoBass: boolean, autoDeEss: boolean, autoSectionRide:boolean, maxRideDb:{type:'number',minimum:.5,maximum:6}, unmask: boolean,
       maxDynamicEqTracks: { ...integer, maximum: 16 } })],
   ['audio_auto_master', 'Match loudness and true peak in one undoable edit, optionally matching a WAV or FLAC reference.',
     object({ ...range, profile: choice('streaming','apple_music','ebu_r128','club_loud','dynamic_film'), glueMultiband: boolean, warmthPct: { type: 'number', minimum: 0, maximum: 100 }, targetLufs: { type: 'number', minimum: -24, maximum: -6 },

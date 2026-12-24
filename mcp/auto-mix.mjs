@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { clipRange, measureMap } from '../src/core/timeline.js';
 import { findRouteAPatch } from '../src/core/patch-catalog.js';
 
 const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
@@ -43,8 +44,56 @@ function unmaskPairs(parts, findings, limit) {
   }
 }
 
+function sectionRides(project,parts,maxRideDb) {
+  const sections = [...(project.sections ?? [])].sort((a,b)=>a.startBar-b.startBar);
+  if (sections.length<2) return [];
+  const measures = measureMap(project), endOfSong = measures.at(-1).tick;
+  function plays(track,start,end) {
+    return track.clips.some(clip=>clip.audioAssetId ? clip.startTick<end && clip.startTick+clip.durationTicks>start :
+      clip.notes?.some(n=>clip.startTick+n.tick<end && clip.startTick+n.tick+n.duration>start));
+  }
+  const active = project.tracks.filter(t=>parts.has(t.id));
+  const windows = sections.map(section=>{
+    const {start,end} = clipRange(measures,section.startBar,section.endBar);
+    return { start,end,width:measures[section.startBar-1].beatTicks,
+      tracks:new Set(active.filter(t=>plays(t,start,end)).map(t=>t.id)) };
+  });
+  const low = Math.min(...windows.map(w=>w.tracks.size)), high = Math.max(...windows.map(w=>w.tracks.size));
+  if (low===high) return [];
+  const rides = [];
+  for (const track of active) {
+    const priority = parts.get(track.id).priority;
+    if (track.automation?.vol?.points?.length || (priority!==5 && priority>2)) continue;
+    const baseDb = track.channel.gainDb;
+    const dynamic = windows.map(w=>{
+      const density = (w.tracks.size-low)/(high-low);
+      return !density || !w.tracks.has(track.id) ? 0 : priority===5
+        ? Math.min(-baseDb,Math.min(.8,maxRideDb)+density*Math.max(0,maxRideDb-.8))
+        : -Math.min(maxRideDb*.7,.6+density*(maxRideDb*.7-.6));
+    });
+    if (dynamic.every(d=>!d)) continue;
+    // Track volume automation replaces the fader's linear gain.
+    const automation = new Map();
+    const point = (tick,db) => automation.set(tick,{tick,value:10**((baseDb+db)/20),interp:'linear'});
+    point(0,0);
+    for (const [i,w] of windows.entries()) {
+      const previous = windows[i-1];
+      const ramp = Math.min(w.width,Math.floor((w.end-w.start)/2));
+      point(Math.max(0,w.start-ramp),previous?.end===w.start ? dynamic[i-1] : 0);
+      point(w.start+ramp,dynamic[i]);
+      if (windows[i+1]?.start!==w.end) {
+        point(w.end-ramp,dynamic[i]);
+        if (w.end<endOfSong) point(Math.min(w.end+ramp,endOfSong-1),0);
+      }
+    }
+    const points = [...automation.values()].sort((a,b)=>a.tick-b.tick);
+    rides.push({ trackId:track.id,minDb:Math.min(0,...dynamic),maxDb:Math.max(0,...dynamic),points });
+  }
+  return rides;
+}
+
 export async function autoMix(session, analyzeMix, {
-  targetHeadroomDbtp = -6, balanceRoles = true, autoHighpass = true, autoMonoBass = true, autoDeEss = false, unmask = true, maxDynamicEqTracks = 4, ...range
+  targetHeadroomDbtp = -6, balanceRoles = true, autoHighpass = true, autoMonoBass = true, autoDeEss = false, autoSectionRide = false, maxRideDb = 2.5, unmask = true, maxDynamicEqTracks = 4, ...range
 }) {
   const project = session.getProject();
   const measure = project => analyzeMix({ project, ...range, includeStems: true, includeMasking: unmask });
@@ -110,6 +159,11 @@ export async function autoMix(session, analyzeMix, {
   }
 
   // Render before publishing so cancellation or failure leaves undo and redo untouched.
+  const rides = autoSectionRide ? sectionRides(best,parts,maxRideDb) : [];
+  for (const { trackId,points } of rides) {
+    const track = best.tracks.find(t=>t.id===trackId);
+    track.automation = { ...track.automation,vol:{ points } };
+  }
   const after = await measure(best);
   if (!Number.isFinite(after.master.integratedLufs)) throw new Error('Invalid mix result');
   if (!isDeepStrictEqual(session.getProject(), project)) throw new Error('Project changed during mixing');
@@ -120,7 +174,11 @@ export async function autoMix(session, analyzeMix, {
     const changed = Object.entries(channel).filter(([key, value]) => !isDeepStrictEqual(previous[key], value));
     if (changed.length) adjustments.push({ trackId: id, ...Object.fromEntries(changed) });
   }
-  session.applyBatch(adjustments.map(params => ({ command: 'setChannelStrip', params })));
+  session.applyBatch([
+    ...adjustments.map(params => ({ command:'setChannelStrip',params })),
+    ...rides.map(({trackId,points})=>({command:'writeAutomation',params:{targetId:trackId,param:'vol',points}})),
+  ]);
   return { before: before.master, after: after.master, adjustments,
-    maskingBeforeCount: findings.length, maskingAfterCount: after.masking?.findings.length ?? 0 };
+    maskingBeforeCount: findings.length, maskingAfterCount: after.masking?.findings.length ?? 0,
+    ...(autoSectionRide && { sectionRides:rides.map(({points,...ride})=>({...ride,pointCount:points.length})) }) };
 }

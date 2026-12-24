@@ -279,7 +279,7 @@ CLAP v9 のノート別パン、グライド、明るさ、プレッシャーと
 
 ## M14 — Aurora Continuum
 
-Web／Hybrid は 34 件、CLAP は下記の共通 26 件を公開します。
+Web／Hybrid は 37 件、CLAP は下記の共通 27 件を公開します。
 
 | 用途 | 共通ツール |
 | --- | --- |
@@ -288,9 +288,9 @@ Web／Hybrid は 34 件、CLAP は下記の共通 26 件を公開します。
 | トラックとテイク | `track_configure`, `track_comp`, `midi_import`, `audio_to_midi` |
 | クリップ | `clip_read`, `clip_write`, `clip_generate`, `clip_transform` |
 | ミキシング | `automation_write`, `bus_configure`, `mixer_set_channel`, `master_set_chain` |
-| 解析と書き出し | `audio_analyze_mix`, `audio_ab_compare`, `audio_compare_reference`, `audio_detect_tempo`, `audio_export` |
+| 解析と書き出し | `audio_analyze_mix`, `audio_ab_compare`, `audio_clean`, `audio_compare_reference`, `audio_detect_tempo`, `audio_export` |
 
-Web／Hybrid の追加 8 件は `audio_separate_stems`、 `audio_pitch_correct`、`sampler_configure`、`audio_slice`、`track_bounce`、`audio_clip_write`、`audio_auto_mix`、`audio_auto_master` です。
+Web／Hybrid の追加 10 件は `audio_harmonize`、`ir_configure`、 `audio_separate_stems`、 `audio_pitch_correct`、`sampler_configure`、`audio_slice`、`track_bounce`、`audio_clip_write`、`audio_auto_mix`、`audio_auto_master` です。
 CLAP の `audio_to_midi` はファイル指定、`track_comp` は MIDI テイクのみに対応します。
 
 `catalog_search_sounds` に `patchId` と `paramQuery` を渡すと、登録済みの `synth:*` 名を検索できます。
@@ -325,3 +325,11 @@ Surge XT 1.3.4 と既存の CLAP Host v9 を用意し、`npm run demo:odyssey --
 - `audio_analyze_mix({ includeDelivery: true })` でのみ `delivery` に 400 ms 最大 LUFS と Spotify、Apple Music、YouTube、EBU R128、Club の目標差、減衰量、True Peak 判定を追加します。`audio_auto_master` の `profile` は streaming、apple_music、ebu_r128、club_loud、dynamic_film から選びます。目標 LUFS、ピーク上限、帯域圧縮、温かさ、サイド低域カットは個別指定が優先されます。
 
 Surge XT 1.3.4 と CLAP Host v9 を用意し、`npm run demo:astral -- .tmp/Astral-Convergence` に新しい出力先を指定します。52 小節で 120 から 128 BPM に加速し、4/4 → 3/4 → 7/8 → 4/4 と変化します。音源付きプロジェクト、Musepack、WAV、FLAC、MIDI、トラック／バス別ステムと配信判定付き解析 JSON を保存します。
+
+### M17 — 修復と空間処理
+
+`audio_clean` は録音の DC・低域・クリップ・クリック・定常ノイズを処理し、必要に応じて無音をトリムします。CLAP は `path` と `dryRun: true` による診断に対応します。クリップには `formantCents` と `preserveFormants` を設定でき、`audio_harmonize` は既存の単音テイクから転調追従の声部を作ります。
+
+`clip_generate` に `euclidean` と `transition`、`dnb`、`trap_halftime`、`jazz_ride`、`cinematic_taiko` の各ドラム様式と `fillStyle` を追加しました。`ir_configure` は 5 種の合成空間または音声ファイルをポータブルな IR として登録します。インサートには `convolution-reverb`、`stereo-flanger`、`shimmer-reverb` を使えます。`audio_auto_mix` の `autoSectionRide: true` はセクション密度に合わせて `vol` レーンを生成し、既存の手動レーンは保持します。
+
+`npm run demo:elysian -- .tmp/Elysian-Validation <source.musepack.zip>` は、ローカルの Astral Convergence を素材にした 56 小節の検証用編集を書き出します。入力を省略すると `.tmp/Astral-M16-verified/Astral-Convergence.musepack.zip` を使います。新しい出力先を指定してください。

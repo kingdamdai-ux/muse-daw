@@ -12251,6 +12251,9 @@ const ROUTE_EFFECT_LABELS = [
   ['de-esser', 'ディエッサー'],
   ['multiband-compressor', 'マルチバンドコンプレッサー'],
   ['stereo-phaser', 'ステレオフェイザー'],
+  ['stereo-flanger', 'ステレオフランジャー'],
+  ['shimmer-reverb', 'シマーリバーブ'],
+  ['convolution-reverb', '畳み込みリバーブ'],
 ];
 
 function dynamicsBadges(inserts = []){
@@ -12259,6 +12262,8 @@ function dynamicsBadges(inserts = []){
     if (!fx.enabled) continue;
     if (fx.type === 'gate-expander') items.push({ kind: fx.type, text: fx.sidechainSourceId ? 'Trance Gate' : 'Gate' });
     if (fx.type === 'multiband-compressor') items.push({ kind: fx.type, text: fx.sidechainSourceId ? 'Multiband SC' : 'Multiband' });
+    const spatialBadges = { 'stereo-flanger':'Stereo Flanger','shimmer-reverb':'Shimmer Reverb','convolution-reverb':'Custom IR' };
+    if (Object.hasOwn(spatialBadges,fx.type)) items.push({ kind:fx.type,text:spatialBadges[fx.type] });
     if (fx.type === 'stereo-phaser') items.push({ kind: fx.type, text: 'Stereo Phaser' });
     if (fx.type === 'dynamic-eq' && fx.params?.maxBoostDb > 0) items.push({ kind: fx.type, text: 'Dynamic Boost' });
     if (fx.type === 'de-esser') items.push({ kind: fx.type, text: 'De-Esser' });
@@ -12268,7 +12273,7 @@ function dynamicsBadges(inserts = []){
 
 function formatRouteInsertBadges(inserts = []){
   const names = new Map(ROUTE_EFFECT_LABELS);
-  const items = inserts.filter(insert => insert?.enabled && !['gate-expander','de-esser','multiband-compressor','stereo-phaser'].includes(insert.type)).map(insert => {
+  const items = inserts.filter(insert => insert?.enabled && !['gate-expander','de-esser','multiband-compressor','stereo-phaser','stereo-flanger','shimmer-reverb','convolution-reverb'].includes(insert.type)).map(insert => {
     if (insert.type === 'vca-compressor' && Number.isFinite(insert.params?.mixPct) && insert.params.mixPct < 100){
       return { kind: insert.type, text: 'VCA コンプレッサー (Mix ' + Math.round(insert.params.mixPct) + '%)' };
     }
@@ -12309,7 +12314,8 @@ function mountRouteTrackEffects(track, editor, field = 'routeEffects', onChange 
     const existing = () => track[field]?.find(insert => insert.type === type);
     function update(change){
       const previous = existing();
-      const effect = { id: previous?.id ?? type, type, enabled: toggle.checked, params: {}, ...previous, ...change };
+      const effect = { id: previous?.id ?? type, type, enabled: toggle.checked, params: {},
+        ...(type === 'convolution-reverb' && !previous && { preset:'openair-rymer' }), ...previous, ...change };
       track[field] = previous ? track[field].map(insert => insert === previous ? effect : insert)
         : [...(track[field] ?? []), effect];
       onChange?.();
@@ -12319,7 +12325,7 @@ function mountRouteTrackEffects(track, editor, field = 'routeEffects', onChange 
     bindRouteParameters(parameters, effectParameterRanges(type), { ...existing()?.params }, (name, value) => {
       update({ params: { ...existing()?.params, [name]: value } });
     });
-    if (['multiband-compressor', 'stereo-phaser', 'dynamic-eq', 'gate-expander', 'de-esser', 'saturator', 'stereo-chorus', 'stereo-delay', 'stereo-imager', 'bus-limiter'].includes(type)){
+    if (['stereo-flanger','shimmer-reverb','convolution-reverb','multiband-compressor', 'stereo-phaser', 'dynamic-eq', 'gate-expander', 'de-esser', 'saturator', 'stereo-chorus', 'stereo-delay', 'stereo-imager', 'bus-limiter'].includes(type)){
       for (const numeric of parameters.querySelectorAll('input')){
         const slider = document.createElement('input');
         slider.type = 'range';
@@ -13216,6 +13222,7 @@ function hasDspLanes(lanes){
 function mountTimelineRouteBadges(track, section){
   const sourceTrack = track.routeId && state.routeProject?.source?.tracks?.find(item => item.id === track.routeId);
   const items = dynamicsBadges(track.routeEffects ?? sourceTrack?.channel.inserts);
+  if (sourceTrack?.clips.some(c => c.formantCents || c.preserveFormants)) items.push({ kind:'formant',text:'Formant' });
   if (sourceTrack?.clips.some(c => c.pitchCorrection?.enabled)) items.push({ kind:'pitch',text:'Pitch Corrected' });
   if ((track.groove ?? state.groove)?.template === 'custom') items.push({ kind: 'groove', text: 'Custom Groove' });
   if (track.routeEffects?.some(i => i.sidechainSourceId) || sourceTrack?.channel.inserts?.some(i => i.sidechainSourceId)){
