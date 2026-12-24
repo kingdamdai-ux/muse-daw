@@ -126,6 +126,15 @@ export const toolSchemas = [
   ['sampler_configure', 'Play local WAV or FLAC samples across pitch and velocity zones.',
     object({ trackId: string, zones: { ...defs.instrumentSpec.properties.zones,
       items: object({ path: string, ...defs.samplerZone.properties }, ['path']) } }, ['trackId', 'zones'])],
+  ['audio_clean', 'Restore an audio take or preview objective cleanup metrics.',
+    { ...object({ path:string, assetId:string, trackId:string, clipId:string, ...range, removeDc:boolean,
+      highpassHz:{ type:'number', minimum:0, maximum:400 }, declip:boolean,
+      clipThreshold:{ type:'number', minimum:.7, maximum:1 }, declick:boolean,
+      clickSensitivity:{ type:'number', minimum:0, maximum:1 }, denoiseDb:{ type:'number', minimum:0, maximum:30 },
+      noiseProfileSec:{ ...array({ type:'number', minimum:0 }), minItems:2, maxItems:2 },
+      trimSilenceDb:{ type:'number', minimum:-90, maximum:-20 }, padMs:{ type:'number', minimum:0, maximum:250 },
+      mode:choice('replace_range','merge'), dryRun:boolean }),
+      anyOf:[{ required:['path'] },{ required:['assetId'] },{ required:['trackId'] }] }],
   ['audio_separate_stems', 'Separate a mix into aligned 24-bit audio tracks or preview their energy.',
     { ...object({ path: string, assetId: string, mode: choice('2stem_hpss','3stem','4stem_spatial'),
       bassCutoffHz: { type: 'number', minimum: 60, maximum: 350 }, startBar: bar, outputBusId: string,
@@ -215,6 +224,10 @@ export const clapToolSchemas = toolSchemas.filter(tool => !['audio_separate_stem
     case 'harmony_plan': {
       const { assetId, ...properties } = tool.inputSchema.properties;
       return { ...tool, inputSchema: object(properties, ['mode']) };
+    }
+    case 'audio_clean': {
+      const { assetId, trackId, clipId, startBar, endBar, mode, ...properties } = tool.inputSchema.properties;
+      return { ...tool, inputSchema:object({ ...properties, dryRun:{ ...boolean, const:true } },['path','dryRun']) };
     }
     case 'audio_detect_tempo':
     {

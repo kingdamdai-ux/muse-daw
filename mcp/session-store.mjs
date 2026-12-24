@@ -1,3 +1,4 @@
+import { cleanAudioChannels } from '../src/audio/dsp/audio-clean.js';
 import { separateAudioStems } from '../src/audio/dsp/stem-separate.js';
 import { encodeWav } from '../src/audio/render-engine.js';
 import { detectAudioTempo } from '../src/audio/analysis/tempo.js';
@@ -53,6 +54,62 @@ export class SessionStore {
     const { asset, file, hash } = await inspectAudio(path);
     if (assetId && asset.uri !== uri) throw new Error('Audio asset changed');
     return { asset, file, hash, ...await decodeAudioFilePcm(file) };
+  }
+
+  async #commitGeneratedAudio(session, doc, generated, buildEdits) {
+    this.#dir ??= await tempAssets();
+    const files = [];
+    try {
+      for (const { channels, sampleRate, kind = 'audio' } of generated) {
+        const file = join(this.#dir, randomUUID() + '.wav');
+        const entry = { file };
+        files.push(entry);
+        const wav = encodeWav({ length: channels[0].length, sampleRate, numberOfChannels: channels.length,
+          getChannelData: c => channels[c] }, 'pcm24');
+        await writeFile(file, new Uint8Array(await wav.arrayBuffer()));
+        const { hash, asset } = await inspectAudio(file);
+        Object.assign(entry, { asset: { ...asset, kind }, assetId: kind + '-' + hash });
+      }
+      if (session !== this.#session || !isDeepStrictEqual(doc, session.getProject())) throw new Error('Project changed during audio processing');
+      const results = session.applyBatch(buildEdits(files));
+      for (const { asset, file } of files) this.#assetPaths.set(asset.uri, file);
+      return results;
+    } catch (error) {
+      await Promise.all(files.map(({ file }) => rm(file, { force: true })));
+      throw error;
+    }
+  }
+
+  async clean({ path, assetId, trackId, clipId, startBar = 1, endBar, dryRun, mode, ...options }) {
+    const session = this.#session, doc = session.getProject();
+    const { start, end } = clipRange(measureMap(doc), startBar, endBar ?? doc.transport.totalBars);
+    const standalone = path !== undefined || assetId !== undefined;
+    if (standalone && !trackId && !dryRun) throw new Error('Standalone audio requires trackId or dryRun');
+    const track = doc.tracks.find(t => t.id === trackId);
+    if (track && track.kind !== 'audio') throw new Error('Expected an audio track');
+    const clips = standalone ? [null] : track?.clips.filter(c => c.audioAssetId &&
+      (clipId ? c.id === clipId : c.startTick < end && c.startTick+c.durationTicks > start));
+    if (!clips?.length) throw new Error('No matching audio clips');
+    const generated = [], reports = [];
+    for (const clip of clips) {
+      const source = await this.#source(doc, path, clip?.audioAssetId ?? assetId);
+      const result = cleanAudioChannels(source.channels, source.sampleRate, options);
+      generated.push(result);
+      reports.push({ ...(clip && { clipId: clip.id }), sampleRate: source.sampleRate,
+        durationSecBefore: source.frames/source.sampleRate, durationSecAfter: result.durationSec, ...result.metrics });
+    }
+    if (!dryRun) {
+      const results = await this.#commitGeneratedAudio(session, doc, generated, files => {
+        if (standalone) return [
+          ...(!track ? [{ command: 'configureTrack', params: { action:'add', trackId, kind:'audio' } }] : []),
+          { command:'writeAudioClip', params:{ trackId, startBar, mode, ...files[0] } },
+        ];
+        return files.map(({ asset, assetId }, i) => ({ command:'replaceAudioSource',
+          params:{ trackId, clipId:clips[i].id, asset, assetId, trimmedLeadSec:reports[i].trimmedLeadSec } }));
+      });
+      reports.forEach((report,i) => Object.assign(report, results.at(standalone ? -1 : i)));
+    }
+    return standalone ? reports[0] : { trackId, clips: reports };
   }
 
   async separate({ path, assetId, mode = '3stem', bassCutoffHz, startBar = 1, outputBusId,

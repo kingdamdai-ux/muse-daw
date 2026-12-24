@@ -494,6 +494,23 @@ const editors = {
   editArrangement,
   configureSampler,
   importMidiData, transformClips,
+  replaceAudioSource(project, { trackId, clipId, asset, assetId, trimmedLeadSec }) {
+    const clip = findTrack(project, trackId).clips.find(c => c.id === clipId && c.audioAssetId);
+    if (!clip) throw new Error('Missing audio clip');
+    const offset = Math.max(0, (clip.audioOffsetSec ?? 0) - trimmedLeadSec);
+    const rate = clip.stretchRatio ?? (clip.sourceBpm ? tempoAtTick(project,clip.startTick)/clip.sourceBpm
+      : clip.warp ? 1 : 2 ** ((clip.pitchCents ?? 0)/1200));
+    if (offset >= asset.durationSec) throw new Error('Cleanup removed the entire clip source range');
+    let low = 1, high = clip.durationTicks;
+    if (!clip.loop) while (low < high) {
+      const mid = (low+high)>>1;
+      if (secondsBetweenTicks(project,clip.startTick,clip.startTick+mid)*rate < asset.durationSec-offset) low = mid+1;
+      else high = mid;
+    }
+    Object.assign(clip,{ audioAssetId:assetId, audioOffsetSec:offset, durationTicks:clip.loop ? clip.durationTicks : low });
+    (project.assets ??= {})[assetId] = asset;
+    return { clipId, assetId };
+  },
   setAudioPitchCorrection(project, { trackId, clipIds, pitchCorrection }){
     const track = findTrack(project, trackId);
     if (track.kind !== 'audio' || !clipIds.length) throw new Error('Expected audio clips');
