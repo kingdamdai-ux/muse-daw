@@ -24,7 +24,7 @@ function target(midi, key){
   return best;
 }
 
-function runs(channels, rate, { offsetSec = 0, durationSec, keySchedule = [] }){
+export function detectVoicedRuns(channels, rate, { offsetSec = 0, durationSec, keySchedule = [] }){
   const first = Math.round(offsetSec*rate);
   const end = Math.min(channels[0].length, durationSec == null ? Infinity : first+Math.round(durationSec*rate));
   const x = mono(channels.map(c => c.subarray(first,end)));
@@ -48,7 +48,7 @@ function runs(channels, rate, { offsetSec = 0, durationSec, keySchedule = [] }){
 }
 
 export function measurePitchDeviation(channels, rate, options = {}){
-  const groups = runs(channels,rate,options);
+  const groups = detectVoicedRuns(channels,rate,options);
   let total = 0, maxAbsCents = 0, voicedFrameCount = 0, outOfScaleNotes = 0;
   for (const run of groups){
     let outside = 0;
@@ -66,15 +66,21 @@ export function measurePitchDeviation(channels, rate, options = {}){
 
 export function correctAudioChannels(channels, rate, options = {}){
   const { strengthPct = 100, retuneSpeedMs = 25, preserveVibratoPct = 35 } = options;
+  if (!strengthPct || options.enabled === false) return channels.map(c => c.slice());
+  return resynthesizeVoicedRuns(channels,rate,detectVoicedRuns(channels,rate,options),(frame,vibrato) =>
+    frame.midi + strengthPct/100*(frame.note-frame.midi + preserveVibratoPct/100*vibrato),retuneSpeedMs);
+}
+
+export function resynthesizeVoicedRuns(channels, rate, groups, targetPitch, retuneSpeedMs = 25) {
   const output = channels.map(c => c.slice());
-  if (!strengthPct || options.enabled === false) return output;
   const alpha = retuneSpeedMs ? -Math.expm1(-10/retuneSpeedMs) : 1;
-  for (const run of runs(channels,rate,options)){
+  for (const frames of groups){
+    const run = frames.map(f => ({ ...f }));
     const center = run.map(f => f.midi).sort((a,b) => a-b)[run.length>>1];
     let smooth;
     for (const f of run){
       const vibrato = Math.abs(f.midi-center) <= 0.85 ? f.midi-center : 0;
-      const desired = f.midi + strengthPct/100*(f.note-f.midi + preserveVibratoPct/100*vibrato);
+      const desired = targetPitch(f,vibrato);
       smooth = smooth === undefined ? desired : smooth + (desired-smooth)*alpha;
       f.period = rate / (440*2**((f.midi-69)/12));
       f.step = rate / (440*2**((smooth-69)/12));

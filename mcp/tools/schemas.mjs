@@ -126,6 +126,14 @@ export const toolSchemas = [
   ['sampler_configure', 'Play local WAV or FLAC samples across pitch and velocity zones.',
     object({ trackId: string, zones: { ...defs.instrumentSpec.properties.zones,
       items: object({ path: string, ...defs.samplerZone.properties }, ['path']) } }, ['trackId', 'zones'])],
+  ['audio_harmonize', 'Create phase-linked harmony audio tracks or preview pitch targets.',
+    { ...object({ path:string, assetId:string, sourceTrackId:string, ...range, avoidClashes:boolean,
+      voicing:choice('thirds','triad','choir_4part','octave_double'), outputBusId:string, namePrefix:string, dryRun:boolean,
+      voices:{ ...array(object({ diatonicSteps:{ type:'integer', minimum:-14, maximum:14 },
+        semitones:{ type:'number', minimum:-24, maximum:24 }, ...fields(defs.clip,'formantCents','pan'),
+        gainDb:{ type:'number', minimum:-36, maximum:12 }, detuneCents:{ type:'number', minimum:-50, maximum:50 },
+        timingMs:{ type:'number', minimum:-40, maximum:40 } })), minItems:1, maxItems:4 } }),
+      anyOf:[{ required:['path'] },{ required:['assetId'] },{ required:['sourceTrackId'] }] }],
   ['audio_clean', 'Restore an audio take or preview objective cleanup metrics.',
     { ...object({ path:string, assetId:string, trackId:string, clipId:string, ...range, removeDc:boolean,
       highpassHz:{ type:'number', minimum:0, maximum:400 }, declip:boolean,
@@ -167,7 +175,7 @@ export const toolSchemas = [
   ['track_comp', 'Assemble ordered audio or MIDI takes in one undoable edit.',
     object({ ...comp, crossfadeMs: { type: 'number', minimum: 0, maximum: 500 }, alignToTimeline: boolean,
       ...fields(defs.clip, 'fadeShape'), segments: compSegments(object({ ...compSegment, path: string, assetId: string,
-        ...fields(defs.clip, 'pitchCorrection', 'audioOffsetSec', 'gainDb', 'pitchCents') }, ['startBar', 'endBar'])) }, ['segments'])],
+        ...fields(defs.clip, 'pitchCorrection', 'audioOffsetSec', 'gainDb', 'pitchCents', 'formantCents', 'preserveFormants') }, ['startBar', 'endBar'])) }, ['segments'])],
   ['track_bounce', 'Resample one track or group into a timeline audio clip in one edit.',
     object({ sourceId: string, ...range, targetTrackId: string, targetStartBar: bar, mode: choice('post_fader', 'pre_fader', 'dry'),
       insertMode: choice('replace_range', 'merge'), muteSource: boolean, name: string }, ['sourceId'])],
@@ -176,7 +184,7 @@ export const toolSchemas = [
   ['audio_clip_write', 'Place a local WAV or FLAC on an audio track. The default duration is the remaining source length.',
     { ...object({ trackId: string, path: string, assetId: string, startBar: bar, beat: position.beat,
       durationBeats: positive, mode: choice('merge', 'replace_range'),
-      autoDetectBpm: boolean, ...fields(defs.clip, 'pitchCorrection', 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec', 'fadeShape') }, ['trackId', 'startBar']), anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
+      autoDetectBpm: boolean, ...fields(defs.clip, 'pitchCorrection', 'warp', 'stretchRatio', 'sourceBpm', 'loop', 'pitchCents', 'formantCents', 'preserveFormants', 'reverse', 'pan', 'audioOffsetSec', 'gainDb', 'fadeInSec', 'fadeOutSec', 'fadeShape') }, ['trackId', 'startBar']), anyOf: [{ required: ['path'] }, { required: ['assetId'] }] }],
   ['midi_import', 'Import a local format 0 or 1 MIDI file at 960 PPQN.',
     object({ path: string, targetTrackId: string, startBar: bar, mode: choice('append_tracks', 'merge', 'replace_range'),
       importTransport: boolean, importHarmony: boolean, transposeSemitones: { type: 'integer' } }, ['path'])],
@@ -216,7 +224,7 @@ export const toolSchemas = [
 ].map(([name, description, schema]) => ({ name, description, inputSchema: inlineReferences(schema) }));
 
 // Keep tool names stable while advertising the limits of the offline reference host.
-export const clapToolSchemas = toolSchemas.filter(tool => !['audio_separate_stems', 'audio_pitch_correct', 'audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
+export const clapToolSchemas = toolSchemas.filter(tool => !['audio_harmonize', 'audio_separate_stems', 'audio_pitch_correct', 'audio_slice', 'track_bounce', 'audio_auto_mix', 'sampler_configure', 'audio_clip_write', 'audio_auto_master'].includes(tool.name)).map(tool => {
   switch (tool.name) {
     case 'track_comp':
       return { ...tool, description: 'Assemble MIDI takes.', inputSchema: object({ ...comp,

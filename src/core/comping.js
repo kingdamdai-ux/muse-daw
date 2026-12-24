@@ -53,6 +53,8 @@ function audioTake(project, { source, start, end, segment: s }, align, fadeShape
   const take = { ...clip, startTick: start, durationTicks: end - start, audioAssetId: id,
     fadeInSec: 0.003, fadeOutSec: 0.003, fadeShape };
   if (s.pitchCorrection) take.pitchCorrection = s.pitchCorrection;
+  if (s.formantCents !== undefined) take.formantCents = s.formantCents;
+  if (s.preserveFormants !== undefined) take.preserveFormants = s.preserveFormants;
   if (s.pitchCents !== undefined) take.pitchCents = s.pitchCents;
   if (s.gainDb !== undefined) take.gainDb = s.gainDb;
   const rate = take.stretchRatio ?? (take.sourceBpm ? tempoAtTick(project, clip.startTick) / take.sourceBpm :

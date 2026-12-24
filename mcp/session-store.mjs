@@ -1,3 +1,4 @@
+import { harmonizeAudioChannels } from '../src/audio/dsp/formant.js';
 import { cleanAudioChannels } from '../src/audio/dsp/audio-clean.js';
 import { separateAudioStems } from '../src/audio/dsp/stem-separate.js';
 import { encodeWav } from '../src/audio/render-engine.js';
@@ -78,6 +79,38 @@ export class SessionStore {
       await Promise.all(files.map(({ file }) => rm(file, { force: true })));
       throw error;
     }
+  }
+
+  async harmonize({ path, assetId, sourceTrackId, startBar = 1, endBar, dryRun, outputBusId,
+    namePrefix = 'Harmony', ...options }) {
+    const session = this.#session, doc = session.getProject(), map = measureMap(doc);
+    if ([path,assetId,sourceTrackId].filter(x=>x!==undefined).length !== 1) throw new Error('Specify one harmony source');
+    const { start, end } = clipRange(map,startBar,endBar ?? doc.transport.totalBars);
+    const sourceTrack = sourceTrackId && doc.tracks.find(t=>t.id===sourceTrackId && t.kind==='audio');
+    const clip = sourceTrack?.clips.find(c => c.audioAssetId && c.startTick < end && c.startTick+c.durationTicks>start);
+    if (sourceTrackId && !clip) throw new Error('No audio clip in the harmony range');
+    let { channels, sampleRate } = await this.#source(doc,path,clip?.audioAssetId ?? assetId);
+    const startTick = Math.max(start,clip?.startTick ?? start);
+    const first = Math.round(sampleRate*((clip?.audioOffsetSec ?? 0)+secondsBetweenTicks(doc,clip?.startTick ?? start,startTick)));
+    const length = Math.round(sampleRate*secondsBetweenTicks(doc,startTick,Math.min(end,clip ? clip.startTick+clip.durationTicks : end)));
+    channels = channels.map(x=>x.subarray(first,first+length));
+    const report = harmonizeAudioChannels(doc,channels,sampleRate,{ ...options,startTick,dryRun });
+    const { voices, ...meta } = report;
+    if (dryRun) return { ...meta, voiceCount:voices.length, voices };
+    const placement = map.findLastIndex(m=>m.tick<=startTick);
+    const trackIds = voices.map(()=> 'harmony-'+randomUUID().slice(0,12));
+    const results = await this.#commitGeneratedAudio(session,doc,voices.map(v=>({...v,sampleRate})),files =>
+      files.flatMap(({ asset,assetId },i)=>{
+        const trackId = trackIds[i], { pan, gainDb, label } = voices[i];
+        return [
+          { command:'configureTrack', params:{ action:'add',trackId,kind:'audio',role:'vocal',outputBusId,name:namePrefix+' '+label } },
+          { command:'setChannelStrip', params:{ trackId,pan,gainDb } },
+          { command:'writeAudioClip', params:{ trackId,asset,assetId,startBar:placement+1,
+            startTick } },
+        ];
+      }));
+    return { ...meta, voiceCount:voices.length, tracks:voices.map(({ meanTargetMidi,pan,gainDb },i)=>
+      ({ ...results[3*i+2], trackId:trackIds[i], meanTargetMidi,pan,gainDb })) };
   }
 
   async clean({ path, assetId, trackId, clipId, startBar = 1, endBar, dryRun, mode, ...options }) {

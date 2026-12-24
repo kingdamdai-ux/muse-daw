@@ -170,8 +170,8 @@ function checkRangeTick(tick, range){
 }
 
 export function writeAudioClip(project, {
-  trackId, assetId, asset, startBar, beat = 1, durationBeats, durationTicks: ticks,
-  warp, stretchRatio, sourceBpm, loop, pitchCents, reverse, pan, audioOffsetSec = 0, gainDb = 0, fadeShape, pitchCorrection, fadeInSec = 0, fadeOutSec = 0, mode = 'replace_range',
+  trackId, assetId, asset, startBar, beat = 1, startTick: absoluteTick, durationBeats, durationTicks: ticks,
+  warp, stretchRatio, sourceBpm, loop, pitchCents, formantCents, preserveFormants, reverse, pan, audioOffsetSec = 0, gainDb = 0, fadeShape, pitchCorrection, fadeInSec = 0, fadeOutSec = 0, mode = 'replace_range',
 }){
   const track = findTrack(project, trackId);
   if (track.kind !== 'audio') throw new Error('Audio clips require an audio track');
@@ -182,7 +182,9 @@ export function writeAudioClip(project, {
   asset ??= existing;
   if (asset?.kind !== 'audio' || audioOffsetSec >= asset.durationSec) throw new Error('Missing audio or invalid offset');
   const measures = measureMap(project);
-  const startTick = tickAtBeat(measures, startBar, beat);
+  const startTick = absoluteTick ?? tickAtBeat(measures, startBar, beat);
+  if (!Number.isSafeInteger(startTick) || startTick < 0 || startTick >= measures.at(-1).tick)
+    throw new RangeError('Invalid audio clip start');
   if (stretchRatio !== undefined && sourceBpm !== undefined) throw new Error('Specify stretchRatio or sourceBpm');
   const warped = warp || stretchRatio !== undefined || sourceBpm !== undefined;
   const rate = warped ? stretchRatio ?? (sourceBpm ? tempoAtTick(project, startTick) / sourceBpm : 1)
@@ -210,7 +212,7 @@ export function writeAudioClip(project, {
   if (mode === 'replace_range') track.clips = track.clips.filter(c => !overlaps(c.startTick, c.durationTicks, range));
   (project.assets ??= {})[assetId] = asset;
   track.clips.push({ id, startTick, durationTicks: ticks, audioAssetId: assetId, audioOffsetSec, gainDb, fadeInSec, fadeOutSec, ...(fadeShape && { fadeShape }), ...(pitchCorrection && { pitchCorrection }),
-    ...definedFields({ warp, stretchRatio, sourceBpm, loop }),
+    ...definedFields({ warp, stretchRatio, sourceBpm, loop, formantCents, preserveFormants }),
     ...(pitchCents !== undefined && { pitchCents }), ...(reverse && { reverse }), ...(pan !== undefined && { pan }) });
   track.clips.sort((a, b) => a.startTick - b.startTick);
   return { clipId: id, assetId, startTick, durationTicks: ticks };

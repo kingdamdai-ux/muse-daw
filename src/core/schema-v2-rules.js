@@ -511,6 +511,8 @@ export const projectV2Rules = {
         },
         audioAssetId: { type: "string" },
         pitchCents: { type: "number", minimum: -2400, maximum: 2400 },
+        formantCents: { type: "number", minimum: -1200, maximum: 1200 },
+        preserveFormants: { type: "boolean" },
         reverse: { type: "boolean" },
         pan: { type: "number", minimum: -1, maximum: 1 },
         warp: { type: "boolean" },

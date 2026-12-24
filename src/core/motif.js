@@ -10,7 +10,7 @@ function scaleAt(project,tick){
   return scale==='off' ? midi : midi.filter(p=>classes.has(pc(p)));
 }
 
-function degreePitch(project,tick,pitch,steps,avoid){
+export function degreePitch(project,tick,pitch,steps,avoid){
   const scale = scaleAt(project,tick);
   const index = scale.indexOf(closest(scale,pitch))+steps;
   const target = scale[Math.max(0,Math.min(scale.length-1,index))];
