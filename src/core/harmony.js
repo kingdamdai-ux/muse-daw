@@ -1,5 +1,6 @@
 import { keyAtBar, keyAtTick, scalePitchClasses, parseChordIntervals, activeChordsInRange } from './harmony-context.js';
 export { keyAtBar, keyAtTick, scalePitchClasses, parseChordIntervals, activeChordsInRange };
+import { fillDrums, modernDrumHits, writeEuclidean, writeTransition } from './rhythm.js';
 import { developMotif } from './motif.js';
 import { SCALES, midiName, DRUM_PITCH } from './constants.js';
 import { clipRange, measureMap, midiTimelinePoint } from './timeline.js';
@@ -54,7 +55,7 @@ function drumPart(track, measures, options, add){
   const { patchId, zones } = track.instrument;
   const pitches = patchId === 'user-sampler' ? Array.from({ length: 128 }, (_, n) => n)
     .filter(n => zones?.some(z => (z.lowPitch ?? 0) <= n && (z.highPitch ?? 127) >= n && z.trigger !== 'release'))
-    : patchId === 'sfz-acoustic-kit' ? [36,38,42,45,46,47,49,50,51] : Object.values(DRUM_PITCH);
+    : patchId === 'sfz-acoustic-kit' ? [36,38,42,...(style === 'jazz_ride' ? [44] : []),45,46,47,49,50,51] : Object.values(DRUM_PITCH);
   if (!pitches.length) throw new Error('Configure sampler zones before generating drums');
   for (let bar = startBar; bar <= endBar; bar++){
     const { tick, beats, beatTicks } = measures[bar - 1];
@@ -63,13 +64,21 @@ function drumPart(track, measures, options, add){
       const key = pitches.reduce((a, p) => Math.abs(p - pitch) < Math.abs(a - pitch) ? p : a);
       add(tick + Math.round(b * beatTicks), key, Math.round(beatTicks / 5), velocity * level);
     };
+    const modern = ['dnb','trap_halftime','jazz_ride','cinematic_taiko'].includes(style);
+    const fill = fillEveryBars && (bar-startBar+1)%fillEveryBars===0;
+    if (modern) {
+      for (const [position,pitch,level] of modernDrumHits(style,beats,ghostNotes)) hit(position,pitch,level);
+      if (fill) fillDrums(options.fillStyle ?? 'tom_cascade',beats,hit);
+      continue;
+    }
+    if (fill && options.fillStyle) fillDrums(options.fillStyle,beats,hit);
     for (let i = 0; i < beats; i++){
       if (style === 'four_on_floor' || i === 0 || (style === 'pop_rock' && i === 2)) hit(i, 36, 1);
       if (style === 'breakbeat' && i === 1) hit(i + 0.5, 36, 0.88);
       if (style === 'half_time' ? i === 2 : i % 2) hit(i, 38, 0.94);
       hit(i + 0.5, i === beats - 1 ? 46 : 42, 0.68);
       if (ghostNotes && i % 2 === 0) hit(i + 0.75, 38, 0.35);
-      if (fillEveryBars && (bar - startBar + 1) % fillEveryBars === 0 && i >= beats / 2){
+      if (fill && !options.fillStyle && i >= beats / 2){
         hit(i + 0.25, 38, 0.75);
         hit(i + 0.75, i === beats - 1 ? 45 : 50, 0.9);
       }
@@ -132,10 +141,16 @@ export function generateHarmonyClip(project, options){
   const measures = measureMap(project);
   const { start, end } = clipRange(measures, startBar, endBar);
   const notes = [], controllers = {};
-  function add(tick, pitch, duration, level){
+  function add(tick, pitch, duration, level, expression){
     if (tick >= end || duration <= 0) return;
     notes.push({ tick, pitch: Math.min(127, Math.max(0, pitch)), duration: Math.min(end - tick, duration),
-      velocity: Math.min(127, Math.max(1, Math.round(level))), ...(articulation && { articulation }) });
+      velocity: Math.min(127, Math.max(1, Math.round(level))), ...(articulation && { articulation }), ...expression });
+  }
+  const track = project.tracks.find(t=>t.id===trackId);
+  if (pattern === 'euclidean' || pattern === 'transition') {
+    if (pattern === 'euclidean') writeEuclidean(project,track,measures,start,end,options,add);
+    else writeTransition(project,track,measures,start,end,options,add,controllers);
+    return { notes:notes.sort((a,b)=>a.tick-b.tick), controllers };
   }
   if (pattern === 'drums'){
     drumPart(project.tracks.find(t => t.id === trackId), measures, options, add);
