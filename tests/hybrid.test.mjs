@@ -680,49 +680,74 @@ test('Astral Convergence: separation, delivery and 52-bar Musepack replay', { ti
   assert.ok(delta < 0.05);
 });
 
-test('Elysian Resonance validation: restoration and spatial mix on a 56-bar edit', {timeout:3600000}, async t=>{
-  const {access} = await import('node:fs/promises');
-  const {resolve} = await import('node:path');
-  const {defaultSource,renderElysianValidation} = await import('../tools/native/elysian-resonance.mjs');
-  const source = resolve(process.env.MUSE_ELYSIAN_SOURCE ?? defaultSource);
-  try { await access(source); } catch (error) {
-    if (process.env.MUSE_ELYSIAN_SOURCE || error.code!=='ENOENT') throw error;
-    return t.skip('The 56-bar edit uses an existing local Musepack. Set MUSE_ELYSIAN_SOURCE to its path.');
-  }
-  const local = await mkdtemp(join(tmpdir(),'Muse M17 ')), store = new SessionStore(), fresh = new SessionStore();
-  const backend = new HybridBackend({mapPath:await registerSurge(local,{includeEffects:true})});
-  t.after(async()=>{
+test('Elysian Resonance: restoration, formant choir, custom IR and 56-bar Musepack replay', { timeout: 3600000 }, async t => {
+  const { createElysianResonance } = await import('../tools/native/elysian-resonance.mjs');
+  const { unpackZipBytes } = await import('../src/core/zip.js');
+  const local = await mkdtemp(join(tmpdir(), 'Muse M17 ')), store = new SessionStore(), fresh = new SessionStore();
+  const backend = new HybridBackend({ mapPath: await registerSurge(local, { includeEffects: true }) });
+  t.after(async () => {
     await backend.dispose();
     await store.dispose();
     await fresh.dispose();
-    await rm(local,{recursive:true,force:true});
+    await rm(local, { recursive: true, force: true });
   });
-  const dir = process.env.MUSE_ELYSIAN_TEST_OUTPUT ?? join(local,'mix');
-  const file = suffix=>join(dir,'Elysian-Validation'+suffix);
-  const result = await renderElysianValidation(createToolHandler(store,backend),source,dir);
-  const doc = validateProjectV2(JSON.parse(await readFile(file('.muse.json'),'utf8')));
-  assert.equal(doc.transport.totalBars,56);
-  assert.ok(doc.tracks.length>=16);
-  assert.equal(result.bars.length,56);
-  assert.ok(result.mixing.sectionRides.length>0);
-  assert.ok(result.harmonies.tracks.every(({trackId})=>doc.tracks.find(t=>t.id===trackId)?.kind==='audio'));
-  assert.equal(doc.assets[result.impulse.assetId].kind,'audio-ir');
+  const dir = process.env.MUSE_ELYSIAN_TEST_OUTPUT ?? join(local, 'mix');
+  const file = suffix => join(dir, 'Elysian-Resonance' + suffix);
+  const result = await createElysianResonance(createToolHandler(store, backend), dir);
+  const doc = validateProjectV2(JSON.parse(await readFile(file('.muse.json'), 'utf8')));
+  const pack = await unpackZipBytes(await readFile(file('.musepack.zip')));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(pack.get('project.muse.json'))), doc);
   assert.doesNotMatch(JSON.stringify(doc), /bindings|pluginId|__muse_|file:|[a-z]:[\\/](?!\/)|\/tmp\/|base64|\.clap\b/i);
-  const lift = Math.max(...result.sections.map(s=>s.integratedLufs))-result.sections[0].integratedLufs;
-  t.diagnostic(JSON.stringify({lift,lufs:result.master.integratedLufs,peak:result.master.truePeakDbtp}));
-  assert.ok(lift>=4.5 && Math.abs(result.master.integratedLufs+14)<=.4 && result.master.truePeakDbtp<=-.95);
+  assert.equal(doc.transport.initialBpm, 118);
+  assert.equal(doc.transport.tempoMap.at(-1).bpm, 126);
+  assert.equal(doc.transport.totalBars, 56);
+  assert.deepEqual(doc.transport.timeSignatures, [
+    { bar: 25, numerator: 5, denominator: 4 },
+    { bar: 33, numerator: 7, denominator: 8 },
+    { bar: 41, numerator: 4, denominator: 4 },
+  ]);
+  assert.deepEqual(doc.harmony.modulations, [
+    { bar: 17, root: 8, scale: 'lydian' },
+    { bar: 33, root: 1, scale: 'major' },
+    { bar: 43, root: 5, scale: 'major' },
+  ]);
+  assert.ok(doc.tracks.length >= 15);
+  const active = doc.tracks.filter(tr => !tr.channel.mute);
+  assert.equal(result.stems.length, active.length);
+  assert.equal(result.bars.length, 56);
+  assert.ok(result.bars[24].durationSec > result.bars[23].durationSec && result.bars[32].durationSec < result.bars[24].durationSec);
+  assert.ok(result.mixing.sectionRides.length > 0);
+  assert.ok(active.some(tr => tr.automation?.vol?.points.length >= 4));
+  assert.ok(active.some(tr => tr.kind === 'audio' && tr.clips.some(c => c.formantCents === 120 && c.preserveFormants === true)));
+  assert.ok(result.harmonies.tracks.every(({ trackId }) => active.some(tr => tr.id === trackId && tr.kind === 'audio')));
+  assert.equal(doc.assets[result.impulse.assetId].kind, 'audio-ir');
+  assert.match(doc.assets[result.impulse.assetId].uri, /^muse-asset:/);
+  assert.ok(doc.buses.some(b => b.inserts?.some(f => f.enabled && f.type === 'convolution-reverb' && f.assetId === result.impulse.assetId)));
+  assert.ok(doc.buses.some(b => b.inserts?.some(f => f.enabled && f.type === 'shimmer-reverb')));
+  assert.ok(active.some(tr => tr.channel.inserts?.some(f => f.enabled && f.type === 'stereo-flanger')));
+  const lift = Math.max(...result.sections.map(s => s.integratedLufs)) - result.sections[0].integratedLufs;
+  t.diagnostic(JSON.stringify({ lift, lufs: result.master.integratedLufs, peak: result.master.truePeakDbtp }));
+  assert.ok(lift >= 4.5 && Math.abs(result.master.integratedLufs + 14) <= 0.4 && result.master.truePeakDbtp <= -0.95);
   assert.ok(result.delivery.targets.spotify.compliant && result.delivery.targets.youtube.compliant);
-  assert.ok(!result.master.findings.some(f=>f.kind==='phase-cancellation' || (f.kind==='peak' && f.value>=1)));
-  assert.deepEqual(result.harmony.findings.filter(f=>f.kind==='avoid_b9'),[]);
+  assert.ok(!result.master.findings.some(f => f.kind === 'phase-cancellation' || (f.kind === 'peak' && f.value >= 1)));
+  assert.deepEqual(result.harmony.findings.filter(f => f.kind === 'avoid_b9'), []);
   const wav = await readFile(file('.wav'));
-  for (const [suffix,format] of [['.wav',24],['-16bit-dithered.wav',16]]) assert.equal((await readFile(file(suffix))).readUInt16LE(34),format);
-  for (const suffix of ['-stems.zip','-bus-stems.zip'])
-    for (const stem of readStemArchive(await readFile(file(suffix))).values()) assert.equal(stem.length,wav.length);
-  const replay = createToolHandler(fresh,backend);
-  await replay('project_manage',{action:'load',path:file('.musepack.zip')});
-  assert.deepEqual(fresh.session.getProject(),doc);
-  const {master} = await replay('audio_analyze_mix',{});
-  const delta = Math.abs(master.integratedLufs-result.master.integratedLufs);
-  t.diagnostic('Musepack LU delta '+delta);
-  assert.ok(delta<.05);
+  assert.equal(wav.readUInt32LE(24), 48000);
+  for (const [suffix, format] of [['.wav', 24], ['-16bit-dithered.wav', 16]]) {
+    assert.equal((await readFile(file(suffix))).readUInt16LE(34), format);
+  }
+  assert.equal((await readFile(file('.flac'))).toString('ascii', 0, 4), 'fLaC');
+  assert.equal((await readFile(file('.mid'))).readUInt16BE(12), 960);
+  for (const [suffix, count] of [['-stems.zip', active.length], ['-bus-stems.zip', 7]]) {
+    const archive = readStemArchive(await readFile(suffix === '-stems.zip' ? file('-stems.zip') : file('-bus-stems.zip')));
+    assert.equal(archive.size, count);
+    for (const stem of archive.values()) assert.equal(stem.length, wav.length);
+  }
+  const replay = createToolHandler(fresh, backend);
+  await replay('project_manage', { action: 'load', path: file('.musepack.zip') });
+  assert.deepEqual(fresh.session.getProject(), doc);
+  const { master } = await replay('audio_analyze_mix', { startBar: 1, endBar: 56, includeStems: false });
+  const delta = Math.abs(master.integratedLufs - result.master.integratedLufs);
+  t.diagnostic('Musepack LU delta ' + delta);
+  assert.ok(delta < 0.05);
 });

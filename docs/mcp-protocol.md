@@ -340,10 +340,10 @@ Surge XT 1.3.4 と既存の CLAP Host v9 を用意し、`npm run demo:odyssey --
 
 Surge XT 1.3.4 と CLAP Host v9 を用意し、`npm run demo:astral -- .tmp/Astral-Convergence` に新しい出力先を指定します。52 小節で 120 から 128 BPM に加速し、4/4 → 3/4 → 7/8 → 4/4 と変化します。音源付きプロジェクト、Musepack、WAV、FLAC、MIDI、トラック／バス別ステムと配信判定付き解析 JSON を保存します。
 
-### M17 — 修復と空間処理
+### M17 — Elysian Resonance
 
 `audio_clean` は録音の DC・低域・クリップ・クリック・定常ノイズを処理し、必要に応じて無音をトリムします。CLAP は `path` と `dryRun: true` による診断に対応します。クリップには `formantCents` と `preserveFormants` を設定でき、`audio_harmonize` は既存の単音テイクから転調追従の声部を作ります。
 
 `clip_generate` に `euclidean` と `transition`、`dnb`、`trap_halftime`、`jazz_ride`、`cinematic_taiko` の各ドラム様式と `fillStyle` を追加しました。`ir_configure` は 5 種の合成空間または音声ファイルをポータブルな IR として登録します。インサートには `convolution-reverb`、`stereo-flanger`、`shimmer-reverb` を使えます。`audio_auto_mix` の `autoSectionRide: true` はセクション密度に合わせて `vol` レーンを生成し、既存の手動レーンは保持します。
 
-`npm run demo:elysian -- .tmp/Elysian-Validation <source.musepack.zip>` は、ローカルの Astral Convergence を素材にした 56 小節の検証用編集を書き出します。入力を省略すると `.tmp/Astral-M16-verified/Astral-Convergence.musepack.zip` を使います。新しい出力先を指定してください。
+Surge XT 1.3.4 と CLAP Host v9 を用意し、`npm run demo:elysian -- .tmp/Elysian-Resonance` に新しい出力先を指定します。56 小節で 118 から 126 BPM に加速し、4/4 → 5/4 → 7/8 → 4/4（F minor → Ab lydian → Db major → F major）で進行します。カスタム `audio-ir` とハーモニートラックを同梱した Musepack、IR v2、WAV、FLAC、MIDI、トラック／バス別ステム ZIP、配信判定付き解析 JSON を保存します。
